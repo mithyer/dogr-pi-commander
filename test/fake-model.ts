@@ -4,7 +4,7 @@ import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
 /** One prepared answer: a text, a call of a tool, an error status, or silence until the request is given up. */
-export type Answer = { text: string } | { tool: string; args: object } | { status: number } | "hang";
+export type Answer = { text: string; after?: number } | { tool: string; args: object } | { status: number } | "hang";
 
 /** A running service. */
 export interface FakeModel {
@@ -30,6 +30,7 @@ export async function fakeModel(answers: Answer[]): Promise<FakeModel> {
     requests.push(body);
     const answer = answers[requests.length - 1] ?? { text: "nothing more" };
     if (answer === "hang") return;
+    if ("text" in answer && answer.after) await new Promise((done) => setTimeout(done, answer.after));
     if ("status" in answer) {
       response.writeHead(answer.status, { "content-type": "application/json" });
       response.end(JSON.stringify({ error: { message: "made-up refusal" } }));

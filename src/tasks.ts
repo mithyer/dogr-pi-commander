@@ -71,8 +71,8 @@ export type Note =
   | { kind: "started"; pid: number }
   /** The order with this number was taken. */
   | { kind: "took"; order: number; at: number }
-  /** The model failed and this one goes on in its place. */
-  | { kind: "model"; model: string; after: string }
+  /** This model is used in place of the one before: that one failed, or with `back` the agent returned to a model it prefers. */
+  | { kind: "model"; model: string; after: string; back?: boolean }
   /** A run began; the user began it by typing, or the commander by an order. */
   | { kind: "busy"; by: "commander" | "user" }
   /** The user typed into the agent's pane. */
@@ -81,7 +81,7 @@ export type Note =
   | { kind: "refused"; tool: string; reason: string }
   | { kind: "report"; report: Report; at: number }
   /** The agent came to rest. */
-  | { kind: "rest"; why: Rest; error?: string }
+  | { kind: "rest"; why: Rest; error?: string; at?: number }
   /** pi was closed. */
   | { kind: "ended" };
 
@@ -93,6 +93,43 @@ export interface Seen {
   gone: boolean;
   /** The number of the instruction for which it already heard that the agent takes long. */
   late?: number;
+}
+
+/**
+ * Tells which order comes next for an agent.
+ *
+ * @param notes - its notes
+ * @returns the number of the first order it did not take yet
+ */
+// TEST:crew.test.ts[news], worker.test.ts[stop and then an instruction]
+export function nextOrder(notes: Note[]): number {
+  return notes.reduce((next, note) => (note.kind === "took" ? Math.max(next, note.order + 1) : next), 0);
+}
+
+/**
+ * Finds where an agent took its last instruction. Orders that only interrupt or close it do not begin a new piece of work.
+ *
+ * @param notes - its notes
+ * @param orders - its orders
+ * @returns the position of that note, or -1 when it took none
+ */
+// TEST:crew.test.ts[user, report]
+export function lastInstruction(notes: Note[], orders: Order[]): number {
+  return notes.findLastIndex((note) => note.kind === "took" && orders[note.order]?.kind === "instruction");
+}
+
+/**
+ * Reads a file of JSON that another process may have left broken.
+ *
+ * @param file - the path
+ * @returns its value, or undefined when it is missing or cannot be read as JSON
+ */
+function readValue<T>(file: string): T | undefined {
+  try {
+    return JSON.parse(readFileSync(file, "utf8")) as T;
+  } catch {
+    return undefined;
+  }
 }
 
 /**
@@ -169,18 +206,22 @@ export class TaskFolder {
   }
 
   /**
-   * Finds the tasks of a space.
+   * Finds the tasks of a space. A folder whose `task.json` cannot be read is left out, so that one broken file does not stop the work.
    *
    * @param place - the folder with all of them
    * @returns their folders, the oldest first
    */
-  // TEST:tasks.test.ts[create]
+  // TEST:tasks.test.ts[create], crew.test.ts[files]
   static all(place: string): TaskFolder[] {
     if (!existsSync(place)) return [];
     return readdirSync(place)
-      .map((name) => new TaskFolder(join(place, name)))
-      .filter((folder) => existsSync(join(folder.path, "task.json")))
-      .sort((a, b) => a.task().since - b.task().since);
+      .flatMap((name) => {
+        const folder = new TaskFolder(join(place, name));
+        const task = readValue<Task>(join(folder.path, "task.json"));
+        return task ? [{ folder, since: task.since }] : [];
+      })
+      .sort((a, b) => a.since - b.since)
+      .map(({ folder }) => folder);
   }
 
   /** Removes the folder with everything in it. */
@@ -219,10 +260,9 @@ export class TaskFolder {
     this.#append("notes.jsonl", note);
   }
 
-  /** @returns how far the commander got */
+  /** @returns how far the commander got; a file that cannot be read counts as not written, so the news is told again */
   seen(): Seen {
-    const file = join(this.path, "seen.json");
-    return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { notes: 0, gone: false };
+    return readValue<Seen>(join(this.path, "seen.json")) ?? { notes: 0, gone: false };
   }
 
   /** @param seen - how far the commander got now */

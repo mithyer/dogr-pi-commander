@@ -116,9 +116,10 @@ A role holds an ordered list of entries: provider and model, and thinking level.
 | Several models on the same task, then the best result | Not planned: the cost multiplies and choosing costs too |
 
 The models of a task are fixed when it starts. The change to the next one happens in the running session, after pi's own retries failed:
-the next model sees all the work so far. A model that failed is not tried again for the same instruction. When all of them failed, the
-commander is told and the next instruction begins with the first one again: the network may have been the reason, and a debugger would
-otherwise stay on the model of the author. Plain code applies these rules, not the model.
+the next model sees all the work so far. A model that failed is not tried again for the same instruction; the next instruction may try it
+again. When all of them failed, the commander is told and the next instruction begins with the first one again: the network may have been
+the reason. A debugger begins every instruction with its preferred model, so it does not stay on the model of the author. Plain code
+applies these rules, not the model.
 
 The commander has a list of its own (`src/recovery.ts`). Nobody watches over it, so after its last model it also waits and tries again,
 after 1, 3 and 10 minutes, and then stops until the user writes. A message of the user ends the waiting at any time.
@@ -134,7 +135,13 @@ talk -> goal and acceptance -> user agrees -> plan -> code -> check -> report
 - **Waiting costs no tokens.** Plain code follows the workers' states and `dgrs shell watch`, and wakes the model only when an agent
   reported, asks something, stopped without a report, is gone, or is silent for too long.
 - **"Done" is a claim.** A task is finished when its acceptance check passed, not when the agent stopped.
-- **Stopping without a report is not a result.** The agent is asked for the report once, then the task counts as failed.
+- **Stopping without a report is not a result.** The agent is asked for the report once, then the task counts as failed, also for the
+  limit of failures.
+- **The user wins.** An instruction waits while a run the user began is going on. After the user typed into a pane, the commander asks
+  before it instructs, interrupts or closes that agent. What the commander's own instruction led to is still told.
+- **Nothing is said to an interrupted run.** The next order waits until the run is over.
+- **A message pi cannot send** (no login, no model) shows only in the pane, so a run that does not begin within 20 seconds counts as
+  an error of the model.
 - **It survives a restart.** The ledger and the labels on the terminals are enough to find its agents again.
 
 ### Worktree or not (asked; the details are proposed)
@@ -262,7 +269,8 @@ The limits were checked with stand-ins only, not with real models. How it works:
   model costs the user money.
 - **The plan lies with the task**, not in the project, so it cannot end up in a commit. A planner has no shell; otherwise "changes nothing"
   would only be a request.
-- **Rounds** are the reports that say `failed` since the last passed check or the last message of the user. The question comes from plain
+- **Rounds** are the reports that say `failed`, and the runs without a report, since the last passed check or the last message of the
+  user. The question comes from plain
   code before the next start or instruction.
 - **Time** counts from the moment an instruction was taken. The agent is not stopped; the commander hears of it once.
 - Files of agents that are gone are removed 30 days after the task began.

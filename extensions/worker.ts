@@ -4,11 +4,17 @@
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { refuse } from "../src/guard.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
-import { type Report, type Rest, TASK_VAR, TaskFolder } from "../src/tasks.ts";
+import { type Report, type Rest, TASK_VAR, TaskFolder, nextOrder } from "../src/tasks.ts";
 import { oneLine } from "../src/world.ts";
 
 /** How often the agent looks for new orders, in milliseconds. */
 const LOOK_EVERY = 500;
+
+/** How long pi gets to begin a run for a message, in milliseconds. Only tests set the variable. */
+const START_WAIT = Number(process.env.DOGR_COMMANDER_START_WAIT) || 20_000;
+
+/** The reason given when pi did not begin a run: it shows such an error in the pane only and tells nobody. */
+const NOT_STARTED = "The run did not start: pi could not send the message, for example because the model has no login. Its pane says why.";
 
 /** Stands in front of every instruction, because the model sees what the user types in the same way. The worker prompt names it. */
 const FROM_COMMANDER = "[instruction of the commander]";
@@ -74,22 +80,56 @@ export default function worker(pi: ExtensionAPI): void {
   let model = 0;
   /** Its name. */
   let used = task.models[0]?.model ?? "";
+  /** The numbers of the models that failed for the present instruction. */
+  const failed = new Set<number>();
+  /** Set from the moment a message is given to pi until its run begins: the time at which it is given up. */
+  let starting: number | undefined;
+  /** Whether a run was interrupted and is not over yet. */
+  let stopping = false;
+  /** Whether the end of a run is being dealt with. */
+  let settling = false;
 
   /**
-   * Goes to the next model of the task that pi can use.
+   * Uses another of the task's models from now on.
+   *
+   * @param ctx - the context of the event
+   * @param index - its number
+   * @param back - whether the model before did not fail
+   * @returns whether pi can use it
+   */
+  const change = async (ctx: ExtensionContext, index: number, back = false): Promise<boolean> => {
+    const choice = task.models[index]!;
+    if (!(await useModel(pi, ctx, choice))) return false;
+    folder.note({ kind: "model", model: choice.model, after: used, ...(back ? { back } : {}) });
+    used = choice.model;
+    model = index;
+    return true;
+  };
+
+  /**
+   * Goes to the best model of the task that did not fail for this instruction.
    *
    * @param ctx - the context of the event
    * @returns whether there was one
    */
   const nextModel = async (ctx: ExtensionContext): Promise<boolean> => {
-    while (++model < task.models.length) {
-      const choice = task.models[model]!;
-      if (!(await useModel(pi, ctx, choice))) continue;
-      folder.note({ kind: "model", model: choice.model, after: used });
-      used = choice.model;
-      return true;
+    failed.add(model);
+    for (let index = 0; index < task.models.length; index++) {
+      if (failed.has(index)) continue;
+      if (await change(ctx, index)) return true;
+      failed.add(index);
     }
     return false;
+  };
+
+  /**
+   * Returns to a model that stands before the present one in the task's list, if pi can use one.
+   *
+   * @param ctx - the context of the event
+   * @param back - whether the present model did not fail
+   */
+  const toPreferred = async (ctx: ExtensionContext, back: boolean): Promise<void> => {
+    for (let index = 0; index < model; index++) if (await change(ctx, index, back)) return;
   };
 
   /** Starts to count a run anew. */
@@ -100,21 +140,72 @@ export default function worker(pi: ExtensionAPI): void {
     error = undefined;
   };
 
+  /** Writes down that the agent came to rest. */
+  const rest = (why: Rest, reason?: string) => {
+    busy = false;
+    folder.note({ kind: "rest", why, ...(reason ? { error: reason } : {}), at: Date.now() });
+  };
+
+  /**
+   * Gives an instruction of the commander to pi. It is sent through pi instead of typed into the terminal: a text with several lines
+   * stays one message, it cannot mix with what the user is typing, and pi tells the two apart.
+   *
+   * @param ctx - the context of the event
+   * @param text - the instruction
+   */
+  const instruct = async (ctx: ExtensionContext, text: string): Promise<void> => {
+    // Into a run of the commander the text is steered; a new run has to be waited for.
+    const fresh = !busy;
+    if (fresh) {
+      // Nothing else is taken while the model is changed.
+      starting = Number.POSITIVE_INFINITY;
+      // The last model of a debugger is the one of the author, so it does not stay where a failure brought it.
+      if (task.role === "debugger") await toPreferred(ctx, true);
+    }
+    failed.clear();
+    begin("commander");
+    if (fresh) starting = Date.now() + START_WAIT;
+    pi.sendUserMessage(`${FROM_COMMANDER}\n${text}`, { deliverAs: "steer" });
+  };
+
   /** Takes the orders that were not taken yet. The log says which, so an order is never carried out twice. */
   const takeOrders = (ctx: ExtensionContext) => {
-    const taken = folder.notes().filter((note) => note.kind === "took").length;
-    for (const [index, order] of folder.orders().entries()) {
-      if (index < taken) continue;
+    if (settling) return;
+    if (starting !== undefined) {
+      // While pi compacts the session it is not idle, and the run still comes.
+      if (Date.now() < starting || !ctx.isIdle()) return;
+      starting = undefined;
+      rest("error", NOT_STARTED);
+    }
+    // What is said to an interrupted run is lost with it, so the next order waits until the run is over.
+    if (stopping && !ctx.isIdle()) return;
+    stopping = false;
+    const orders = folder.orders();
+    let dropped = false;
+    for (let index = nextOrder(folder.notes()); index < orders.length; index++) {
+      const order = orders[index]!;
+      // A run of the user is not steered by the commander: the user wins, and the instruction waits until that run is over.
+      const waits = order.kind === "instruction" && (busy ? by === "user" : !ctx.isIdle());
+      // Unless an order to stop or to close follows, which takes the waiting instruction with it.
+      const cancelled = waits && orders.slice(index + 1).some((later) => later.kind !== "instruction");
+      if (waits && !cancelled) return;
       folder.note({ kind: "took", order: index, at: Date.now() });
-      if (order.kind === "stop") {
-        ctx.abort();
+      if (cancelled) {
+        dropped = true;
       } else if (order.kind === "end") {
         ctx.shutdown();
+        return;
+      } else if (order.kind === "stop") {
+        if (busy) {
+          stopping = true;
+          ctx.abort();
+          return;
+        }
+        if (dropped) rest("stopped");
       } else {
-        begin("commander");
-        // Sent through pi instead of typed into the terminal: a text with several lines stays one message, it cannot mix with what
-        // the user is typing, and pi tells the two apart.
-        pi.sendUserMessage(`${FROM_COMMANDER}\n${order.text ?? ""}`, { deliverAs: "steer" });
+        // One at a time: the next one has to know whether the run of this one began.
+        void instruct(ctx, order.text ?? "");
+        return;
       }
     }
   };
@@ -140,6 +231,7 @@ export default function worker(pi: ExtensionAPI): void {
   });
 
   pi.on("agent_start", async () => {
+    starting = undefined;
     if (!busy) folder.note({ kind: "busy", by });
     busy = true;
   });
@@ -148,33 +240,46 @@ export default function worker(pi: ExtensionAPI): void {
     error = failureOf(event.messages);
   });
 
-  pi.on("agent_settled", async (event, ctx) => {
-    let why: Rest;
-    if (reported) why = "report";
-    else if (by === "user") why = "user";
-    else if (event.aborted) why = "stopped";
-    else if (error && (await nextModel(ctx))) {
-      // pi tried again on its own before this, so the model or its provider really is of no use now.
+  /**
+   * Deals with the end of a run: another model, a reminder, or rest.
+   *
+   * @param aborted - whether the run was interrupted
+   * @param ctx - the context of the event
+   */
+  const settle = async (aborted: boolean, ctx: ExtensionContext): Promise<void> => {
+    /** Sends a message that begins another run of the same instruction. */
+    const follow = (text: string) => {
+      starting = Date.now() + START_WAIT;
+      pi.sendUserMessage(text);
+    };
+    if (reported) return rest("report");
+    if (by === "user") return rest("user");
+    if (aborted) return rest("stopped");
+    // pi tried again on its own before this, so the model or its provider really is of no use now.
+    if (error && (await nextModel(ctx))) {
       begin("commander");
-      pi.sendUserMessage(GO_ON);
-      return;
-    } else if (error) {
-      why = "error";
+      return follow(GO_ON);
+    }
+    if (error) {
+      const reason = error;
       // Often the network was away and no model is to blame, so the next instruction begins with the preferred one again. Otherwise a
       // debugger would stay on the model of the author.
-      if (task.models.length > 1) {
-        model = -1;
-        await nextModel(ctx);
-      }
+      failed.clear();
+      await toPreferred(ctx, false);
+      return rest("error", reason);
     }
-    else if (reminded) why = "silent";
-    else {
-      reminded = true;
-      pi.sendUserMessage(REMINDER);
-      return;
+    if (reminded) return rest("silent");
+    reminded = true;
+    follow(REMINDER);
+  };
+
+  pi.on("agent_settled", async (event, ctx) => {
+    settling = true;
+    try {
+      await settle(event.aborted, ctx);
+    } finally {
+      settling = false;
     }
-    busy = false;
-    folder.note({ kind: "rest", why, ...(why === "error" ? { error } : {}) });
   });
 
   pi.on("tool_call", async (event) => {

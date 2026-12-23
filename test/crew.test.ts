@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Crew } from "../src/crew.ts";
@@ -176,4 +176,65 @@ test("end: closing an agent is no news, although somebody looks while it closes"
   t.after(() => clearInterval(timer));
   await crew.end("c1");
   assert.deepEqual([told, crew.news(30), crew.list()], [[], [], []]);
+});
+
+test("start: a backend that cannot open a terminal leaves no task behind", async (t) => {
+  const r = crewRig(t);
+  const { crew } = await crewOf(r);
+  await assert.rejects(crew.start({ ...wanted(r, "x"), models: [{ model: "made-up/norun" }] }), /no terminal/);
+  assert.deepEqual([crew.list(), crew.news(0)], [[], []]);
+  assert.equal((await crew.start(wanted(r, "work"))).state, "working", "the folder is free");
+});
+
+test("news: a report is not lost when the user types into the pane right after it", async (t) => {
+  const r = crewRig(t);
+  const { crew } = await crewOf(r);
+  await crew.start(wanted(r, "report typed-after"));
+  await until(() => crew.report("c1").agent.state === "working");
+  const news = crew.news(0);
+  assert.deepEqual(news.map((each) => [each.agent.state, each.outcome, each.late]), [["report", "done", undefined]]);
+  // The run of the user is not late, however long it takes, and is told no second time.
+  assert.deepEqual(crew.news(0), []);
+});
+
+test("user: an interrupt does not wipe out that the user typed", async (t) => {
+  const r = crewRig(t);
+  const { crew } = await crewOf(r);
+  await crew.start(wanted(r, "report user"));
+  await until(() => crew.report("c1").agent.userTyped);
+  crew.interrupt("c1");
+  await until(() => crew.list()[0]!.state === "stopped");
+  assert.equal(crew.report("c1").agent.userTyped, true);
+});
+
+test("report: one of an earlier instruction is marked as such", async (t) => {
+  const r = crewRig(t);
+  const { crew } = await crewOf(r);
+  await crew.start(wanted(r, "report"));
+  await next(crew);
+  assert.equal(crew.report("c1").earlier, undefined);
+  crew.send("c1", "silent");
+  await next(crew);
+  assert.deepEqual([crew.report("c1").report?.outcome, crew.report("c1").earlier], ["done", true]);
+});
+
+test("rounds: an agent that stops without a report counts as failed", async (t) => {
+  const r = crewRig(t);
+  const { crew } = await crewOf(r);
+  await crew.start(wanted(r, "silent"));
+  await next(crew);
+  assert.equal(crew.failedRounds(0), 1);
+});
+
+test("files: a broken task does not take the others with it", async (t) => {
+  const r = crewRig(t);
+  const { crew } = await crewOf(r);
+  await crew.start(wanted(r, "report"));
+  await next(crew);
+  const place = join(r.dir, ".local/state/dogr-pi-commander");
+  const [key] = readdirSync(place);
+  mkdirSync(join(place, key!, "c9"));
+  writeFileSync(join(place, key!, "c9", "task.json"), "{ half");
+  writeFileSync(join(place, key!, "c1", "seen.json"), "");
+  assert.deepEqual(crew.list().map((agent) => agent.task), ["c1"]);
 });

@@ -40,6 +40,9 @@ if (args[1] === "world") {
     spaces.find((space) => space.id.native === native).tabs.push({ label: "new", panes: [pane] });
   }
   process.stdout.write(JSON.stringify(world));
+} else if (args[1] === "run" && argv.includes("made-up/norun")) {
+  say({ ok: false, error: { kind: "failed", message: "made-up: no terminal" } });
+  process.exitCode = 1;
 } else if (args[1] === "run") {
   const native = `t${20 + Object.keys(started).length}`;
   const out = openSync(join(dir, `screen-${native}`), "a");

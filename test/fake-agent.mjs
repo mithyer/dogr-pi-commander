@@ -24,13 +24,18 @@ setInterval(() => {
     folder.note({ kind: "busy", by: "commander" });
     stubborn = order.text.includes("stubborn");
     if (order.text.includes("refused")) folder.note({ kind: "refused", tool: "write", reason: "outside" });
-    if (order.text.includes("silent")) folder.note({ kind: "rest", why: "silent" });
+    if (order.text.includes("silent")) folder.note({ kind: "rest", why: "silent", at: Date.now() });
     const { plan } = folder.task();
     if (plan && order.text.startsWith("plan")) writeFileSync(plan, "a made-up plan");
     if (order.text.includes("report")) {
       const outcome = order.text.includes("failed") ? "failed" : "done";
       folder.note({ kind: "report", report: { outcome, summary: order.text }, at: Date.now() });
-      folder.note({ kind: "rest", why: "report" });
+      folder.note({ kind: "rest", why: "report", at: Date.now() });
+    }
+    // The user takes over right after the report, before the commander has looked.
+    if (order.text.includes("typed-after")) {
+      folder.note({ kind: "user" });
+      folder.note({ kind: "busy", by: "user" });
     }
     if (order.text.includes("user")) folder.note({ kind: "user" });
     if (order.text.includes("crash")) process.exit(1);

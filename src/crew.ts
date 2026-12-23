@@ -7,7 +7,7 @@ import type { Env } from "./backend.ts";
 import { agentCommand } from "./launch.ts";
 import type { Choice, Limits, Role } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
-import { type Note, type Report, type Rest, TaskFolder, tasksPlace } from "./tasks.ts";
+import { type Note, type Order, type Report, type Rest, TaskFolder, lastInstruction, nextOrder, tasksPlace } from "./tasks.ts";
 
 /** How long an agent may take to come up, in milliseconds. */
 const START_LIMIT = 30_000;
@@ -151,7 +151,15 @@ export class Crew {
     const { pi, extension, env } = this.#parts;
     const prompts = ["agent", role].map((name) => join(this.#parts.prompts, `${name}.md`));
     const command = agentCommand({ pi, extension, prompts, role, task: kept.path, choice: models[0]! }, env);
-    const terminal = await this.#scope.startAgent(id, role, folder, command, space);
+    let terminal: string;
+    try {
+      terminal = await this.#scope.startAgent(id, role, folder, command, space);
+    } catch (error) {
+      // Nothing is known to run, so the task must not count as open. Should a pi have come up all the same, the order closes it.
+      kept.order({ kind: "end" });
+      kept.markSeen({ notes: 0, gone: true });
+      throw error;
+    }
     kept.save({ ...kept.task(), terminal });
 
     for (const end = Date.now() + START_LIMIT; Date.now() < end; await wait(200)) {
@@ -221,18 +229,21 @@ export class Crew {
    * Reads what an agent handed over last.
    *
    * @param id - the id of its task
-   * @returns the agent, its last report, the text of its plan, and the tool calls that were refused since the last instruction
+   * @returns the agent, its last report, `earlier` when that report answers an instruction before the last one, the text of its plan, and
+   *   the tool calls that were refused since the last instruction
    */
   // TEST:crew.test.ts[report]
-  report(id: string): { agent: AgentFacts; report?: Report; plan?: string; refused: { tool: string; reason: string }[] } {
+  report(id: string): { agent: AgentFacts; report?: Report; earlier?: true; plan?: string; refused: { tool: string; reason: string }[] } {
     const folder = this.#find(id);
     const notes = folder.notes();
-    const round = notes.slice(notes.findLastIndex((note) => note.kind === "took") + 1);
+    const orders = folder.orders();
+    const round = notes.slice(lastInstruction(notes, orders) + 1);
     const report = notes.findLast((note) => note.kind === "report")?.report;
+    const earlier = report !== undefined && (waits(notes, orders) || !round.some((note) => note.kind === "report"));
     const refused = round.flatMap((note) => (note.kind === "refused" ? [{ tool: note.tool, reason: note.reason }] : []));
     const { plan: file } = folder.task();
     const plan = file && existsSync(file) ? readFileSync(file, "utf8").slice(0, LONGEST_PLAN) : undefined;
-    return { agent: this.#facts(folder), ...(report ? { report } : {}), ...(plan ? { plan } : {}), refused };
+    return { agent: this.#facts(folder), ...(report ? { report } : {}), ...(earlier ? { earlier } : {}), ...(plan ? { plan } : {}), refused };
   }
 
   /**
@@ -252,7 +263,7 @@ export class Crew {
    * @param minutes - how long an agent may work on one instruction
    * @returns the agents that came to rest, are gone, or take too long. A rest after a run the user began is not news: the user was there.
    */
-  // TEST:crew.test.ts[news, late]
+  // TEST:crew.test.ts[news, late], worker.test.ts[user first]
   news(minutes: number): News[] {
     return this.#open().flatMap((folder): News[] => {
       if (this.#ending.has(folder.task().id)) return [];
@@ -261,24 +272,32 @@ export class Crew {
       const fresh = notes.slice(seen.notes);
       const agent = this.#facts(folder);
       const gone = agent.state === "gone";
-      const taken = notes.findLast((note) => note.kind === "took");
-      if (agent.state === "working" && taken && seen.late !== taken.order && Date.now() - taken.at > minutes * 60_000) {
+      const orders = folder.orders();
+      const began = lastInstruction(notes, orders);
+      const taken = notes[began] as Extract<Note, { kind: "took" }> | undefined;
+      // Only the commander's own instruction can be late: a run of the user after it has ended is not.
+      const owed = began > notes.findLastIndex((note) => note.kind === "rest");
+      if (agent.state === "working" && owed && taken && seen.late !== taken.order && Date.now() - taken.at > minutes * 60_000) {
         // Told once per instruction. The notes stay unread, so that what comes next is still news.
         folder.markSeen({ ...seen, late: taken.order });
         return [{ agent, late: minutes }];
       }
       if (fresh.length === 0 && !gone) return [];
       folder.markSeen({ ...seen, notes: notes.length, gone });
-      const rest = fresh.findLast((note) => note.kind === "rest" && note.why !== "user");
-      // An agent that went back to work in the meantime will come to rest again.
-      if (!gone && (!rest || agent.state === "working")) return [];
+      const restAt = notes.findLastIndex((note) => note.kind === "rest" && note.why !== "user");
+      const rest = restAt >= seen.notes ? (notes[restAt] as Extract<Note, { kind: "rest" }>) : undefined;
+      // With more work of the commander under way the agent comes to rest again. That the user took over in the meantime is no such
+      // work: the result of the commander's instruction is told now, or it would never be.
+      if (!gone && (!rest || began > restAt || waits(notes, orders))) return [];
       const report = fresh.findLast((note) => note.kind === "report")?.report;
-      return [{ agent, ...(report ? { outcome: report.outcome } : {}) }];
+      // The news tells how the commander's own work ended, not what the user did there afterwards.
+      const ended = gone || !rest ? agent : { ...agent, state: rest.why, ...(rest.error ? { error: rest.error } : {}) };
+      return [{ agent: ended, ...(report ? { outcome: report.outcome } : {}) }];
     });
   }
 
   /**
-   * Counts the reports that say `failed` since the last check that passed.
+   * Counts the reports that say `failed`, and the runs that ended without a report, since the last check that passed.
    *
    * @param since - the time from which on they count, in milliseconds: when the user last said something
    * @returns the number
@@ -288,7 +307,12 @@ export class Crew {
     const reports = TaskFolder.all(this.#place)
       .flatMap((folder) => {
         const { role } = folder.task();
-        return folder.notes().flatMap((note) => (note.kind === "report" && note.at > since ? [{ role, at: note.at, outcome: note.report.outcome }] : []));
+        return folder.notes().flatMap((note) => {
+          if (note.kind === "report" && note.at > since) return [{ role, at: note.at, outcome: note.report.outcome }];
+          // Stopping without a report, although it was asked for one, is no result: the task counts as failed.
+          if (note.kind === "rest" && note.why === "silent" && (note.at ?? 0) > since) return [{ role, at: note.at!, outcome: "failed" }];
+          return [];
+        });
       })
       .sort((a, b) => a.at - b.at);
     const passed = reports.findLastIndex(({ role, outcome }) => role === "debugger" && outcome === "done");
@@ -344,15 +368,13 @@ export class Crew {
     const notes = folder.notes();
     const last = <K extends Note["kind"]>(kind: K) => notes.findLast((note) => note.kind === kind) as Extract<Note, { kind: K }> | undefined;
     const lastAt = (kind: Note["kind"]) => notes.findLastIndex((note) => note.kind === kind);
-    const taken = notes.filter((note) => note.kind === "took").length;
-    const failedModels = notes.flatMap((note) => (note.kind === "model" ? [note.after] : []));
+    const failedModels = notes.flatMap((note) => (note.kind === "model" && !note.back ? [note.after] : []));
     const orders = folder.orders();
     const pid = last("started")?.pid;
     const rest = last("rest");
     // Without a process id the agent is still coming up; `start` watches over that.
     const gone = folder.seen().gone || lastAt("ended") > lastAt("started") || (pid !== undefined && !processRuns(pid));
-    const waiting = orders.slice(taken).some((order) => order.kind === "instruction");
-    const working = waiting || !rest || lastAt("busy") > lastAt("rest") || this.#justTook(notes, orders);
+    const working = waits(notes, orders) || !rest || lastAt("busy") > lastAt("rest") || this.#justTook(notes, orders);
     const state = gone ? "gone" : working ? "working" : rest.why;
     return {
       task: task.id,
@@ -367,13 +389,18 @@ export class Crew {
       ...(task.startCommit ? { startCommit: task.startCommit } : {}),
       state,
       ...(state === "error" && rest?.error ? { error: rest.error } : {}),
-      userTyped: lastAt("user") > lastAt("took"),
+      // Only a new instruction makes the pane the commander's again; an interrupt does not.
+      userTyped: lastAt("user") > lastInstruction(notes, orders),
     };
   }
 
   /** Tells whether an instruction was taken after the last rest: the run is about to begin. */
-  #justTook(notes: Note[], orders: { kind: string }[]): boolean {
-    const since = notes.slice(notes.findLastIndex((note) => note.kind === "rest") + 1);
-    return since.some((note) => note.kind === "took" && orders[note.order]?.kind === "instruction");
+  #justTook(notes: Note[], orders: Order[]): boolean {
+    return lastInstruction(notes, orders) > notes.findLastIndex((note) => note.kind === "rest");
   }
+}
+
+/** Tells whether an instruction was given that the agent did not take yet. */
+function waits(notes: Note[], orders: Order[]): boolean {
+  return orders.slice(nextOrder(notes)).some((order) => order.kind === "instruction");
 }

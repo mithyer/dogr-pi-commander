@@ -6,22 +6,29 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { Crew } from "../src/crew.ts";
 import { agentCommand } from "../src/launch.ts";
-import type { Choice } from "../src/roles.ts";
-import { type Note, TaskFolder } from "../src/tasks.ts";
+import type { Choice, Role } from "../src/roles.ts";
+import type { SpaceScope } from "../src/scope.ts";
+import { type Note, TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { type Answer, fakeModel } from "./fake-model.ts";
 import { until } from "./fixture.ts";
 
 /** Starts pi as an agent, in a folder of its own, and closes everything after the test. */
-async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ model: "local/fake", thinking: "off" }]) {
+async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ model: "local/fake", thinking: "off" }], role: Role = "coder") {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-worker-")));
   const work = join(dir, "work");
   for (const path of [work, join(dir, "pi")]) mkdirSync(path);
   const model = await fakeModel(answers);
   const provider = { baseUrl: model.url, api: "openai-completions", apiKey: "made-up", models: [{ id: "fake" }, { id: "second" }] };
-  writeFileSync(join(dir, "pi", "models.json"), JSON.stringify({ providers: { local: provider } }));
+  // A provider whose key is a variable that is not set: pi knows its model and has no login for it.
+  const locked = { ...provider, apiKey: "$DGRM_TEST_UNSET", models: [{ id: "shut" }] };
+  writeFileSync(join(dir, "pi", "models.json"), JSON.stringify({ providers: { local: provider, locked } }));
   writeFileSync(join(dir, "pi", "settings.json"), JSON.stringify({ retry: { enabled: false } }));
-  const folder = TaskFolder.create(join(dir, "tasks"), { role: "coder", title: "made-up task", folder: work, models, since: 1 });
+  // The place where a commander of the space "x" would keep it, so that its Crew can read what the real worker wrote.
+  const state = { XDG_STATE_HOME: dir };
+  const folder = TaskFolder.create(tasksPlace(state, "x"), { role, title: "made-up task", folder: work, models, since: 1 });
+  const crew = new Crew({ key: "x" } as SpaceScope, { pi: "/made-up/pi", extension: "/made-up/worker.ts", prompts: "/made-up", env: state });
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
   const [program, ...args] = agentCommand(
     { pi: at("../node_modules/.bin/pi"), extension: at("../extensions/worker.ts"), prompts: [at("../prompts/agent.md"), at("../prompts/coder.md")], role: "coder", task: folder.path, choice: models[0]! },
@@ -30,7 +37,7 @@ async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ mo
   // RPC mode is pi without a screen. It stays open like the normal one, and its prompt command counts as typed by a person.
   const child: ChildProcess = spawn(program!, [...args, "--mode", "rpc"], {
     cwd: work,
-    env: { HOME: dir, PI_OFFLINE: "1" },
+    env: { HOME: dir, PI_OFFLINE: "1", DOGR_COMMANDER_START_WAIT: "3000" },
     stdio: ["pipe", "ignore", "pipe"],
   });
   let errors = "";
@@ -44,9 +51,10 @@ async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ mo
   /** Waits for the next rest and returns the notes without the first one. */
   const rest = async (count = 1): Promise<Note[]> => {
     await until(() => folder.notes().filter((note) => note.kind === "rest").length >= count);
-    return folder.notes().slice(1);
+    // The time of a rest is checked nowhere, so it is left out of the comparisons.
+    return folder.notes().slice(1).map((note) => (note.kind === "rest" ? (({ at: _, ...others }) => others)(note) as Note : note));
   };
-  return { folder, work, dir, model, child, rest, type: (message: string) => child.stdin!.write(`${JSON.stringify({ type: "prompt", message })}\n`) };
+  return { crew, folder, work, dir, model, child, rest, type: (message: string) => child.stdin!.write(`${JSON.stringify({ type: "prompt", message })}\n`) };
 }
 
 const DONE: Answer = { tool: "report", args: { outcome: "done", summary: "made the file", commits: [], checks: [{ command: "ls", passed: true }] } };
@@ -120,7 +128,7 @@ test("error: a failing model is reported with its reason", async (t) => {
 
 test("next model: after a failure the next usable one goes on in the same session", async (t) => {
   const models = [{ model: "local/fake" }, { model: "local/missing" }, { model: "local/second" }];
-  const { folder, model, rest } = await agent(t, [{ status: 400 }, DONE, { status: 400 }], models);
+  const { folder, model, rest } = await agent(t, [{ status: 400 }, DONE, { status: 400 }, DONE], models);
   folder.order({ kind: "instruction", text: "Make it so." });
   const notes = await rest();
   assert.deepEqual(notes.map((note) => note.kind), ["took", "busy", "model", "report", "rest"]);
@@ -130,6 +138,62 @@ test("next model: after a failure the next usable one goes on in the same sessio
   assert.match(model.requests[1]!, /Make it so\.[^]*The model before you failed/);
   folder.order({ kind: "instruction", text: "Again." });
   const later = await rest(2);
-  assert.equal((later.at(-1) as any).why, "error", "after the last one the commander is told");
-  assert.deepEqual(later.at(-2), { kind: "model", model: "local/fake", after: "local/second" }, "and the next instruction gets the first one");
+  // The first model failed for the instruction before, not for this one, so it gets its turn before the commander is told.
+  assert.deepEqual(later.slice(notes.length).map((note) => note.kind), ["took", "busy", "model", "report", "rest"]);
+  assert.deepEqual(later.at(-3), { kind: "model", model: "local/fake", after: "local/second" });
+});
+
+test("next model: after all of them failed the commander is told, and the next instruction gets the first one", async (t) => {
+  const models = [{ model: "local/fake" }, { model: "local/second" }];
+  const { folder, model, rest } = await agent(t, [{ status: 400 }, { status: 400 }, DONE], models);
+  folder.order({ kind: "instruction", text: "Go." });
+  const notes = await rest();
+  assert.equal((notes.at(-1) as any).why, "error");
+  assert.deepEqual(notes.at(-2), { kind: "model", model: "local/fake", after: "local/second" });
+  folder.order({ kind: "instruction", text: "Again." });
+  assert.equal(((await rest(2)).at(-1) as any).why, "report");
+  assert.equal(JSON.parse(model.requests[2]!).model, "fake");
+});
+
+test("next model: a debugger begins every instruction with its preferred one, which is not the author's", async (t) => {
+  const models = [{ model: "local/fake" }, { model: "local/second" }];
+  const { folder, model, rest } = await agent(t, [{ status: 400 }, DONE, DONE], models, "debugger");
+  folder.order({ kind: "instruction", text: "Check." });
+  await rest();
+  folder.order({ kind: "instruction", text: "Check again." });
+  await rest(2);
+  assert.equal(JSON.parse(model.requests[2]!).model, "fake");
+});
+
+test("stop and then an instruction at once: the instruction is carried out after the stop", async (t) => {
+  const { folder, model, rest } = await agent(t, ["hang", DONE]);
+  folder.order({ kind: "instruction", text: "Take long." });
+  await until(() => model.requests.length);
+  folder.order({ kind: "stop" });
+  folder.order({ kind: "instruction", text: "Do the other thing." });
+  const notes = await rest(2);
+  assert.deepEqual(notes.filter((note) => note.kind === "rest"), [{ kind: "rest", why: "stopped" }, { kind: "rest", why: "report" }]);
+  assert.match(model.requests[1]!, /Do the other thing/);
+});
+
+test("not started: a message pi cannot send ends as an error the commander hears", async (t) => {
+  const { folder, crew, rest } = await agent(t, [], [{ model: "locked/shut" }]);
+  folder.order({ kind: "instruction", text: "Go." });
+  const last = (await rest()).at(-1) as any;
+  assert.equal(last.why, "error");
+  assert.match(last.error, /did not start/);
+  assert.equal(crew.list()[0]!.state, "error");
+  assert.equal(crew.news(30)[0]!.agent.state, "error");
+});
+
+test("user first: an instruction waits until the run of the user is over", async (t) => {
+  const { folder, crew, model, rest, type } = await agent(t, [{ text: "Thinking it over.", after: 1500 }, DONE]);
+  await until(() => folder.notes().length);
+  type("A question of mine.");
+  await until(() => model.requests.length);
+  folder.order({ kind: "instruction", text: "Go on." });
+  const notes = await rest(2);
+  assert.deepEqual(notes.filter((note) => note.kind === "rest"), [{ kind: "rest", why: "user" }, { kind: "rest", why: "report" }]);
+  assert.doesNotMatch(model.requests[0]!, /Go on\./);
+  assert.deepEqual(crew.news(30).map((each) => each.outcome), ["done"]);
 });

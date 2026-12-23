@@ -88,6 +88,11 @@ async function inSpace(t: TestContext, settings: object) {
   const before = { ...process.env };
   // The tests may themselves run in a terminal of the other backend, so the backend is named.
   Object.assign(process.env, r.env, handOver(scope.home, "made-up"), { DOGR_COMMANDER_CONFIG: file, DOGR_COMMANDER_BACKEND: "herdr" });
+  // Registered at once, so that a test whose setting up fails does not leave the variables to the next one.
+  t.after(() => {
+    for (const name of Object.keys(process.env)) if (!(name in before)) delete process.env[name];
+    Object.assign(process.env, before);
+  });
   const pi = load();
   const asked: string[] = [];
   /** What the user answers: `confirm` to every yes-or-no question, `picks` to the menus in their order. */
@@ -109,11 +114,7 @@ async function inSpace(t: TestContext, settings: object) {
     },
   };
   await pi.handlers.get("session_start")!({}, ctx);
-  t.after(async () => {
-    await pi.handlers.get("session_shutdown")!({});
-    for (const name of Object.keys(process.env)) if (!(name in before)) delete process.env[name];
-    Object.assign(process.env, before);
-  });
+  t.after(() => pi.handlers.get("session_shutdown")!({}));
   const call = async (name: string, params: object = {}): Promise<string> => (await pi.tools.get(name).execute("1", params, undefined, undefined, ctx)).content[0].text;
   const start = (role: string, instruction: string, more: object = {}) => call("agent_start", { role, title: "made-up", instruction, ...more });
   return { ...pi, file, ctx, user, asked, call, start };
@@ -207,4 +208,16 @@ test("own model: when it fails, the next one of the commander goes on", async (t
   await handlers.get("agent_settled")!({ aborted: false }, ctx);
   assert.deepEqual(models, ["a/one"]);
   assert.match(sent.at(-1)!, /^\[note of dgrm, not a message of the user\]/);
+});
+
+test("user first: a pane the user typed into is neither interrupted nor closed without a yes", async (t) => {
+  const { start, call, user, asked, sent } = await inSpace(t, {});
+  await start("coder", "report user");
+  await until(() => sent.length);
+  user.confirm = false;
+  assert.match(await call("agent_stop", { task: "c1", how: "interrupt" }), /^Not interrupted/);
+  assert.match(await call("agent_stop", { task: "c1", how: "end" }), /^Not ended/);
+  assert.deepEqual(asked, ["The user typed there", "The user typed there"]);
+  user.confirm = true;
+  assert.match(await call("agent_stop", { task: "c1", how: "end" }), /closed/);
 });
