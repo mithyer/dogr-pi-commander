@@ -8,7 +8,7 @@ import type { Env } from "./backend.ts";
 import { agentCommand } from "./launch.ts";
 import type { Choice, Limits, Role } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
-import { type Note, type Order, type Report, type Rest, TaskFolder, lastInstruction, nextOrder, tasksPlace } from "./tasks.ts";
+import { type Note, type Order, type Report, type Rest, TaskFolder, lastInstruction, nextOrder, tasksPlace, type Question, openQuestion } from "./tasks.ts";
 
 /** How long an agent may take to come up, in milliseconds. */
 const START_LIMIT = 30_000;
@@ -62,6 +62,8 @@ export interface AgentFacts {
   error?: string;
   /** Whether the user typed into its pane since the last instruction. */
   userTyped: boolean;
+  /** The tool call that waits for the commander, when one does. */
+  asks?: Question;
 }
 
 /** Something the commander's model has to know. */
@@ -72,6 +74,8 @@ export interface News {
   outcome?: Report["outcome"];
   /** Set when it still works but has reached the time limit: the limit in minutes. */
   late?: number;
+  /** Set when it waits for an answer: the number of the question. */
+  question?: number;
 }
 
 /** How much later than a note a process may seem to have started and still be its writer, in milliseconds: the clock may move. */
@@ -129,6 +133,8 @@ export interface StartWanted {
   title: string;
   /** What the agent is told to do. */
   instruction: string;
+  /** Set when a debugger is also asked to repair what it finds. */
+  fix?: boolean;
   /** The folder it works in. */
   folder: string;
   /** The space of the worktree it works in; left out for the home space. */
@@ -202,12 +208,13 @@ export class Crew {
    */
   // TEST:crew.test.ts[start, broken start]
   async #bringUp(kept: TaskFolder, wanted: StartWanted): Promise<AgentFacts> {
-    const { role, instruction, folder, space, models } = wanted;
+    const { role, instruction, folder, space, models, fix } = wanted;
     const { id } = kept.task();
     // The plan lies with the task and not in the project, so it never ends up in a commit by mistake.
     const plan = role === "planner" ? join(kept.path, "plan.md") : undefined;
     if (plan) kept.save({ ...kept.task(), plan });
-    kept.order({ kind: "instruction", text: plan ? `${instruction}\n\nThe plan file: ${plan}` : instruction });
+    const text = plan ? `${instruction}\n\nThe plan file: ${plan}` : instruction;
+    kept.order({ kind: "instruction", text, ...(fix ? { fix } : {}) });
 
     const { pi, extension, env } = this.#parts;
     const prompts = ["agent", role].map((name) => join(this.#parts.prompts, `${name}.md`));
@@ -263,11 +270,30 @@ export class Crew {
    *
    * @param id - the id of its task
    * @param instruction - the text
+   * @param fix - whether it asks a debugger to repair what it finds
    */
   // TEST:crew.test.ts[news, one writer]
-  send(id: string, instruction: string): void {
+  send(id: string, instruction: string, fix = false): void {
     this.canSend(id);
-    this.#here(id).order({ kind: "instruction", text: instruction });
+    this.#here(id).order({ kind: "instruction", text: instruction, ...(fix ? { fix } : {}) });
+  }
+
+  /**
+   * Decides about a tool call of an agent that waits.
+   *
+   * @param id - the id of its task
+   * @param question - the number of the question
+   * @param allow - whether this one call may run
+   * @param reason - why not, for the agent
+   * @throws Error when the agent is gone or does not wait for this question
+   */
+  // TEST:crew.test.ts[question]
+  answer(id: string, question: number, allow: boolean, reason?: string): void {
+    const folder = this.#here(id);
+    if (openQuestion(folder.notes())?.id !== question) {
+      throw new Error(`${id} does not wait for an answer to question ${question}. Look with task_report.`);
+    }
+    folder.answer({ id: question, allow, ...(reason ? { reason } : {}) });
   }
 
   /**
@@ -386,6 +412,8 @@ export class Crew {
     }
     if (fresh.length === 0 && !gone) return [];
     folder.markSeen({ ...seen, notes: notes.length, gone });
+    const { asks } = agent;
+    if (asks && fresh.some((note) => note.kind === "ask" && note.question.id === asks.id)) return [{ agent, question: asks.id }];
     const restAt = notes.findLastIndex((note) => note.kind === "rest" && note.why !== "user");
     const rest = restAt >= seen.notes ? (notes[restAt] as Extract<Note, { kind: "rest" }>) : undefined;
     // With more work of the commander under way the agent comes to rest again. That the user took over in the meantime is no such
@@ -486,6 +514,7 @@ export class Crew {
     const gone = folder.seen().gone || lastAt("ended") > lastAt("started") || (pid !== undefined && !processRuns(pid, at));
     const working = waits(notes, orders) || !rest || lastAt("busy") > lastAt("rest") || this.#justTook(notes, orders);
     const state = gone ? "gone" : working ? "working" : rest.why;
+    const asks = openQuestion(notes);
     return {
       task: task.id,
       role: task.role,
@@ -501,6 +530,7 @@ export class Crew {
       ...(state === "error" && rest?.error ? { error: rest.error } : {}),
       // Only a new instruction makes the pane the commander's again; an interrupt does not.
       userTyped: lastAt("user") > lastInstruction(notes, orders),
+      ...(state === "working" && asks ? { asks } : {}),
     };
   }
 

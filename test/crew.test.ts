@@ -54,6 +54,25 @@ test("one writer: one agent at a time changes the folder; one that rests is not 
   crew.send("d1", "report");
 });
 
+test("question: a waiting call is told once, shown as the agent wrote it, and answered once", async (t) => {
+  const r = crewRig(t);
+  const { scope, crew } = await crewOf(r);
+  await crew.start(wanted(r, "work"));
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  const question = { id: 1, tool: "bash", what: "curl example.com", reason: "network" };
+  folder.note({ kind: "busy", by: "commander" });
+  folder.note({ kind: "ask", question, at: 1 });
+  assert.deepEqual((await next(crew)).question, 1);
+  assert.deepEqual(crew.news(30), []);
+  assert.deepEqual(crew.report("c1").agent.asks, question);
+  assert.throws(() => crew.answer("c1", 2, true), /does not wait/);
+  crew.answer("c1", 1, false, "no");
+  assert.deepEqual(folder.answers(), [{ id: 1, allow: false, reason: "no" }]);
+  folder.note({ kind: "answered", id: 1, allow: false, by: "commander" });
+  assert.equal(crew.list()[0]!.asks, undefined);
+  assert.throws(() => crew.answer("c1", 1, true), /does not wait/);
+});
+
 test("limit: no more agents than the user allows", async (t) => {
   const r = crewRig(t);
   const { crew } = await crewOf(r);

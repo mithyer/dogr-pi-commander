@@ -41,8 +41,10 @@ extensions, skills and MCP servers, because any of them could bring a tool that 
 
 Then say what you want. A small change goes to one coder; for a larger one a planner writes a plan first and you agree to it before a
 coder starts. Each agent opens in a new tab. Before a coder or a debugger starts next to uncommitted changes or a working agent
-of yours, you are asked. `git push` and other risky commands are refused, and so are `edit` and `write` outside the
-folder. That catches mistakes; it is **not a sandbox**, because a shell command can hide what it does.
+of yours, you are asked. `git push` and other risky commands are refused, and nobody can allow reaching for keys and logins.
+Reading or writing outside the folder, using the network, and a debugger that changes code wait until the commander allows the call;
+it asks you when it cannot tell. That catches mistakes; it is **not a sandbox**, because a shell command or a script can hide what
+it does.
 
 An agent's tab is started by the backend of your space, not by your shell. The commander hands on only `PATH` and
 `PI_CODING_AGENT_DIR`, because every user of the computer can read a command line. So a key that you exported only in the shell

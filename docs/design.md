@@ -82,6 +82,7 @@ kept outside the repository.
 | `task_report` | Reads the last report of a task, the plan of a planner and the refused tool calls | the worker's log and the plan file | yes |
 | `agent_start` | Starts the pi of a role with a task and the models of that role | `shell run`; before it a fixed `git status` through `shell exec` | yes |
 | `agent_send` | Gives an instruction to one of its agents | the worker extension | yes |
+| `agent_answer` | Allows or refuses one tool call of an agent that waits (section 8) | the worker extension | yes |
 | `agent_stop` | Interrupts or ends one of its agents | the worker extension; `shell kill` when it does not react | yes |
 | `project_facts` | Fixed read-only git questions: status, and the commits with their files, since a task began if wanted. A long answer is cut and says so | `shell exec` | yes |
 | `worktree_add` | Makes a branch and its folder for a task that runs next to another one (section 7) | `shell exec` with a fixed command | yes |
@@ -195,12 +196,28 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 
 | Risk | Rule |
 |---|---|
-| An agent writes outside its folder | `edit` and `write` outside its work folder (the home folder or its worktree) are refused and reported. The planner may write only the plan file. |
+| An agent reads or writes outside its folder | The commander is asked (below). The folders for temporary files are free. The planner may write only the plan file. |
+| An agent uses the network, changes the programs of the computer, or a debugger changes code it was not asked to repair | The commander is asked. |
+| An agent reaches for keys and logins, for the files of the commander, or changes what runs later (shell profiles, timed jobs, pi's settings) | Refused, and nobody can allow it. Keys include what the keychain hands out. |
 | An agent runs a harmful command | Known dangerous commands (push, force, publishing, changes through `gh`, removing outside the work folder) are refused and reported; the user decides. The command is read with its quoting, redirections, shell words and the programs that start another one. This catches mistakes, it is **not** a sandbox: a script file, another language or a form that is not recognised can do anything. |
 | Text an agent wrote or read contains instructions | It is data for the commander. Only the user's own messages are orders. |
 | Runaway cost | Limits on agents at once, failed rounds in the space and time per task. Reaching one asks the user. |
 | The user types into an agent's pane | The user wins: the commander stops sending there and asks. |
 | A claim is left behind after a crash | The claim names the commander's terminal; a claim whose terminal is gone may be taken over. |
+
+### Allowing a single call (asked: the commander decides)
+
+A call that is neither free nor refused waits inside the `tool_call` hook of the worker extension. The extension writes the question
+into the log of the task; the commander is woken by a line without any text of the agent, reads the raw command or path with
+`task_report`, and answers with `agent_answer`. The answer goes into `answers.jsonl` of the task and counts for that call only.
+
+- Plain code allows an answer only after `task_report` showed the question, and asks the user first when the user typed into that pane.
+- No answer in ten minutes, an interrupt, or a command too long to be judged: refused.
+- In a run the user began, the user is asked in the agent's own pane.
+- A model judges here, so text that misleads the agent may mislead the commander too. What must never happen is therefore refused by
+  plain code and is not put to anybody.
+- The hook sees the call, not what it does: a script, a changed test or code given to an interpreter (`python3 -c`) can do anything without being asked about. This stops mistakes,
+  it does not contain an agent that works against the user. That needs a sandbox of the system.
 
 ## 9. Milestones (proposed)
 

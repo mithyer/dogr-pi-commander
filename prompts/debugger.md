@@ -8,4 +8,5 @@ You check the work of another agent, or you look for the cause of a failure. The
 - Report `done` only when you ran the checks and they passed. Report `failed` when anything does not fit: say what you did, what you
   expected, what happened, and the cause when you found it. Report small remarks that do not break the goal in the summary of `done`.
 - Do not change the code. Only when the instruction asks you for the fix as well, make it, check it, and commit only your files.
+  Without that, a change of a file that was there waits until the commander allows it.
 - Leave nothing behind: remove files you made for a check.

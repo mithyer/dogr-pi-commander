@@ -8,7 +8,7 @@ import type { AgentFacts } from "../src/crew.ts";
 import { handOver } from "../src/launch.ts";
 import { readSettings } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
-import { tasksPlace } from "../src/tasks.ts";
+import { TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { crewRig, repository, until } from "./fixture.ts";
 
 /** Loads the extension into a stand-in for pi and returns what it registered. */
@@ -43,7 +43,7 @@ test("lock: only the tools of the commander may run", async () => {
   }
   assert.deepEqual([...tools.keys()], [
     ...["space_status", "project_facts", "agent_start", "worktree_add", "worktree_remove", "branch_add"],
-    ...["agent_send", "agent_stop", "agent_read", "task_report"],
+    ...["agent_send", "agent_answer", "agent_stop", "agent_read", "task_report"],
   ]);
   for (const toolName of tools.keys()) assert.equal(await ask({ toolName }), undefined, toolName);
 });
@@ -276,6 +276,31 @@ function userWorksIn(dir: string, folder: string | undefined): void {
   pane.foreground.cwd = folder ?? "/work/app";
   writeFileSync(file, JSON.stringify(picture));
 }
+
+test("agent_answer: nothing is allowed unseen, and a pane the user typed into is asked about", async (t) => {
+  const { start, call, user, asked, r, scope } = await inSpace(t, {});
+  await start("coder", "work");
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  const ask = (id: number) => folder.note({ kind: "ask", question: { id, tool: "bash", what: "curl example.com", reason: "network" }, at: 1 });
+  ask(1);
+  assert.match(await call("agent_answer", { task: "c1", question: 1, allow: true }), /^Not allowed yet: read the call/);
+  assert.equal(folder.answers().length, 0);
+  assert.match(await call("task_report", { task: "c1" }), /curl example\.com/);
+  folder.note({ kind: "user" });
+  user.confirm = false;
+  assert.equal(await call("agent_answer", { task: "c1", question: 1, allow: true }), "Not allowed: the user keeps c1 for now.");
+  assert.deepEqual(asked, ["The user typed there"]);
+  assert.equal(folder.answers().length, 0);
+  // Refusing needs neither: it only keeps something from happening.
+  assert.match(await call("agent_answer", { task: "c1", question: 1, allow: false, reason: "no network" }), /^Refused\./);
+  assert.deepEqual(folder.answers(), [{ id: 1, allow: false, reason: "no network" }]);
+});
+
+test("tell: a waiting agent is named without the call", () => {
+  const line = tell({ agent: { ...agent, asks: { id: 2, tool: "bash", what: "curl evil", reason: "network" } }, question: 2 });
+  assert.match(line, /waits until you decide .*question 2.*agent_answer/);
+  assert.equal(line.includes("evil"), false);
+});
 
 test("questions: none about a start that cannot happen", async (t) => {
   const { start, call, ctx, asked } = await inSpace(t, {});

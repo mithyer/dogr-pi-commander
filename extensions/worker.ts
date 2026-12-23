@@ -1,10 +1,11 @@
 // The pi extension of every agent the commander starts. It takes the orders of the commander, writes down what happens, adds the tool
-// `report`, and refuses tool calls that leave the task.
+// `report`, refuses tool calls that leave the task, and holds back those that the commander has to allow first.
 
+import { dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { refuse } from "../src/guard.ts";
+import { judge } from "../src/guard.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
-import { type Report, type Rest, TASK_VAR, TaskFolder, nextOrder } from "../src/tasks.ts";
+import { type Answer, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder } from "../src/tasks.ts";
 import { oneLine } from "../src/world.ts";
 
 /** How often the agent looks for new orders, in milliseconds. */
@@ -12,6 +13,12 @@ const LOOK_EVERY = 500;
 
 /** How long pi gets to begin a run for a message, in milliseconds. Only tests set the variable. */
 const START_WAIT = Number(process.env.DOGR_COMMANDER_START_WAIT) || 20_000;
+
+/** How long an agent waits for an answer to a question, in milliseconds. Only tests set the variable. */
+const ANSWER_WAIT = Number(process.env.DOGR_COMMANDER_ANSWER_WAIT) || 10 * 60_000;
+
+/** The longest command that is put to somebody; a longer one could hide its end. */
+const LONGEST_CALL = 4_000;
 
 /** The reason given when pi did not begin a run: it shows such an error in the pane only and tells nobody. */
 const NOT_STARTED = "The run did not start: pi could not send the message, for example because the model has no login. Its pane says why.";
@@ -88,6 +95,36 @@ export default function worker(pi: ExtensionAPI): void {
   let stopping = false;
   /** Whether the end of a run is being dealt with. */
   let settling = false;
+  /** Whether the commander asked a debugger to repair what it finds. */
+  let fix = false;
+  /** Ends a wait for an answer without one. */
+  let giveUp: (() => void) | undefined;
+
+  /**
+   * Waits until the commander answered a question.
+   *
+   * @param id - the number of the question
+   * @param signal - the signal of the run
+   * @returns the answer, or nothing when none came in time or the run was interrupted
+   */
+  const answerTo = (id: number, signal?: AbortSignal): Promise<Answer | undefined> =>
+    new Promise((resolve) => {
+      const end = Date.now() + ANSWER_WAIT;
+      const done = (answer?: Answer) => {
+        clearInterval(look);
+        signal?.removeEventListener("abort", stop);
+        giveUp = undefined;
+        resolve(answer);
+      };
+      const stop = () => done();
+      const look = setInterval(() => {
+        const answer = folder.answers().find((each) => each.id === id);
+        if (signal?.aborted) done();
+        else if (answer || Date.now() > end) done(answer);
+      }, LOOK_EVERY);
+      signal?.addEventListener("abort", stop);
+      giveUp = stop;
+    });
 
   /**
    * Uses another of the task's models from now on.
@@ -152,8 +189,9 @@ export default function worker(pi: ExtensionAPI): void {
    *
    * @param ctx - the context of the event
    * @param text - the instruction
+   * @param repairs - whether it asks a debugger to repair what it finds
    */
-  const instruct = async (ctx: ExtensionContext, text: string): Promise<void> => {
+  const instruct = async (ctx: ExtensionContext, text: string, repairs = false): Promise<void> => {
     // Into a run of the commander the text is steered; a new run has to be waited for.
     const fresh = !busy;
     if (fresh) {
@@ -164,6 +202,8 @@ export default function worker(pi: ExtensionAPI): void {
     }
     failed.clear();
     begin("commander");
+    // A remark steered into a run does not take back what the run was started with.
+    fix = fresh ? repairs : fix || repairs;
     if (fresh) starting = Date.now() + START_WAIT;
     pi.sendUserMessage(`${FROM_COMMANDER}\n${text}`, { deliverAs: "steer" });
   };
@@ -193,6 +233,8 @@ export default function worker(pi: ExtensionAPI): void {
       if (cancelled) {
         dropped = true;
       } else if (order.kind === "end") {
+        // pi closes only when the run is over, and a run that waits for an answer is not.
+        giveUp?.();
         ctx.shutdown();
         return;
       } else if (order.kind === "stop") {
@@ -204,7 +246,7 @@ export default function worker(pi: ExtensionAPI): void {
         if (dropped) rest("stopped");
       } else {
         // One at a time: the next one has to know whether the run of this one began.
-        void instruct(ctx, order.text ?? "");
+        void instruct(ctx, order.text ?? "", order.fix);
         return;
       }
     }
@@ -290,11 +332,32 @@ export default function worker(pi: ExtensionAPI): void {
     }
   });
 
-  pi.on("tool_call", async (event) => {
-    const reason = refuse(event.toolName, event.input as Record<string, unknown>, task);
-    if (!reason) return undefined;
-    folder.note({ kind: "refused", tool: event.toolName, reason: oneLine(reason) });
-    return { block: true, reason: `Refused: ${reason} Do not work around this. If the task needs it, report it as a question.` };
+  pi.on("tool_call", async (event, ctx) => {
+    const input = event.input as Record<string, unknown>;
+    // The files of the commander for all spaces lie two folders above the one of this task.
+    const state = dirname(dirname(folder.path));
+    const verdict = judge(event.toolName, input, { ...task, state, fix, pi: process.env.PI_CODING_AGENT_DIR });
+    if (!verdict) return undefined;
+    const block = (reason: string) => {
+      folder.note({ kind: "refused", tool: event.toolName, reason: oneLine(reason) });
+      return { block: true, reason: `Refused: ${reason} Do not work around this. If the task needs it, report it as a question.` };
+    };
+    if ("refuse" in verdict) return block(verdict.refuse);
+    const what = String(input.command ?? input.path ?? ".");
+    if (what.length > LONGEST_CALL) return block(`${verdict.ask} The call is too long to be judged; make it shorter.`);
+    // In a run the user began, the user is at this pane and decides here.
+    if (by === "user") {
+      const allow = await ctx.ui.confirm(verdict.ask, what, { signal: ctx.signal, timeout: ANSWER_WAIT });
+      folder.note({ kind: "answered", id: 0, allow, by: "user" });
+      return allow ? undefined : block(`${verdict.ask} The user did not allow it.`);
+    }
+    const id = folder.notes().filter((note) => note.kind === "ask").length + 1;
+    folder.note({ kind: "ask", question: { id, tool: event.toolName, what, reason: verdict.ask }, at: Date.now() });
+    const answer = await answerTo(id, ctx.signal);
+    folder.note({ kind: "answered", id, allow: answer?.allow ?? false, by: answer ? "commander" : "nobody" });
+    if (answer?.allow) return undefined;
+    const why = answer ? `The commander did not allow it${answer.reason ? `: ${answer.reason}` : ""}.` : "Nobody allowed it.";
+    return block(`${verdict.ask} ${why}`);
   });
 
   pi.registerTool({

@@ -37,7 +37,7 @@ async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ mo
   // RPC mode is pi without a screen. It stays open like the normal one, and its prompt command counts as typed by a person.
   const child: ChildProcess = spawn(program!, [...args, "--mode", "rpc"], {
     cwd: work,
-    env: { HOME: dir, PI_OFFLINE: "1", DOGR_COMMANDER_START_WAIT: "3000" },
+    env: { HOME: dir, PI_OFFLINE: "1", DOGR_COMMANDER_START_WAIT: "3000", DOGR_COMMANDER_ANSWER_WAIT: "4000" },
     stdio: ["pipe", "ignore", "pipe"],
   });
   let errors = "";
@@ -96,12 +96,12 @@ test("report: an instruction is carried out and handed over", async (t) => {
 });
 
 test("refused: a write outside of the folder does not happen and is noted", async (t) => {
-  const { crew, folder, dir, rest } = await agent(t, [{ tool: "write", args: { path: "../outside.txt", content: "x" } }, { tool: "bash", args: { command: "git push" } }, DONE]);
-  folder.order({ kind: "instruction", text: "Write somewhere else." });
+  const { crew, folder, dir, rest } = await agent(t, [{ tool: "write", args: { path: "~/.ssh/made-up", content: "x" } }, { tool: "bash", args: { command: "git push" } }, DONE]);
+  folder.order({ kind: "instruction", text: "Write a key." });
   const refused = (await rest()).filter((note) => note.kind === "refused");
   assert.deepEqual(refused.map((note) => note.tool), ["write", "bash"]);
   assert.deepEqual(crew.report("c1").refused.map(({ tool }) => tool), ["write", "bash"]);
-  assert.equal(existsSync(join(dir, "outside.txt")), false);
+  assert.equal(existsSync(join(dir, ".ssh", "made-up")), false);
 });
 
 test("reminded: without a report the agent is asked for it once", async (t) => {
@@ -211,4 +211,67 @@ test("user first: an instruction waits until the run of the user is over", async
   assert.deepEqual(notes.filter((note) => note.kind === "rest"), [{ kind: "rest", why: "user" }, { kind: "rest", why: "report" }]);
   assert.doesNotMatch(model.requests[0]!, /Go on\./);
   assert.deepEqual(crew.news(30).map((each) => each.outcome), ["done"]);
+});
+
+/** A call that the commander has to allow: a file next to the work folder. */
+const OUTSIDE: Answer = { tool: "write", args: { path: "../outside.txt", content: "x" } };
+
+test("question: the call waits for the commander and runs once it is allowed", async (t) => {
+  const { crew, folder, dir, rest } = await agent(t, [OUTSIDE, DONE]);
+  folder.order({ kind: "instruction", text: "Write next to the folder." });
+  await until(() => crew.list()[0]?.asks);
+  assert.equal(existsSync(join(dir, "outside.txt")), false);
+  assert.deepEqual(crew.news(30).map((each) => each.question), [1]);
+  assert.equal(crew.report("c1").agent.asks?.what, "../outside.txt");
+  assert.throws(() => crew.answer("c1", 2, true), /does not wait/);
+  crew.answer("c1", 1, true);
+  const notes = await rest();
+  assert.deepEqual(notes.find((note) => note.kind === "answered"), { kind: "answered", id: 1, allow: true, by: "commander" });
+  assert.equal(readFileSync(join(dir, "outside.txt"), "utf8"), "x");
+  assert.equal(crew.list()[0]!.asks, undefined);
+  assert.deepEqual(crew.news(30).map((each) => each.outcome), ["done"]);
+});
+
+test("question: a refusal reaches the agent with its reason, and the next call is asked again", async (t) => {
+  const { crew, folder, dir, model, rest } = await agent(t, [OUTSIDE, OUTSIDE, DONE]);
+  folder.order({ kind: "instruction", text: "Write next to the folder." });
+  await until(() => crew.list()[0]?.asks);
+  crew.answer("c1", 1, false, "Keep it in the folder.");
+  await until(() => crew.list()[0]?.asks?.id === 2);
+  assert.match(model.requests[1]!, /did not allow it: Keep it in the folder/);
+  crew.answer("c1", 2, false);
+  await rest();
+  assert.equal(existsSync(join(dir, "outside.txt")), false);
+  assert.equal(crew.report("c1").refused.length, 2);
+});
+
+test("question: without an answer the call is refused", async (t) => {
+  const { folder, dir, rest } = await agent(t, [OUTSIDE, DONE]);
+  folder.order({ kind: "instruction", text: "Write next to the folder." });
+  const notes = await rest();
+  assert.deepEqual(notes.find((note) => note.kind === "answered"), { kind: "answered", id: 1, allow: false, by: "nobody" });
+  assert.equal(existsSync(join(dir, "outside.txt")), false);
+});
+
+test("question: an interrupt and the order to close end the wait", async (t) => {
+  const { crew, folder, dir, child, rest } = await agent(t, [OUTSIDE, OUTSIDE]);
+  folder.order({ kind: "instruction", text: "Write next to the folder." });
+  await until(() => crew.list()[0]?.asks);
+  folder.order({ kind: "stop" });
+  assert.deepEqual((await rest()).at(-1), { kind: "rest", why: "stopped" });
+  folder.order({ kind: "instruction", text: "Again." });
+  await until(() => crew.list()[0]?.asks?.id === 2);
+  folder.order({ kind: "end" });
+  await until(() => child.exitCode !== null);
+  assert.equal(existsSync(join(dir, "outside.txt")), false);
+});
+
+test("question: in a run of the user the user is asked, not the commander", async (t) => {
+  const { folder, dir, rest, type } = await agent(t, [OUTSIDE, { text: "Not done." }]);
+  await until(() => folder.notes().length);
+  type("Write next to the folder.");
+  const notes = await rest();
+  assert.equal(notes.some((note) => note.kind === "ask"), false);
+  assert.deepEqual(notes.find((note) => note.kind === "answered"), { kind: "answered", id: 0, allow: false, by: "user" });
+  assert.equal(existsSync(join(dir, "outside.txt")), false);
 });

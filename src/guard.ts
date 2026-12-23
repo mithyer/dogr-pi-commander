@@ -1,5 +1,5 @@
-// Decides which tool calls of an agent are refused. This catches mistakes. It is NOT a sandbox: a shell command can hide what it does,
-// and a script the agent wrote is not looked into.
+// Decides which tool calls of an agent run, which are refused, and which somebody has to allow first. This catches mistakes. It is NOT a
+// sandbox: a shell command can hide what it does, and a script the agent wrote is not looked into.
 
 import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
@@ -41,8 +41,59 @@ const SHELLS = new Set(["sh", "bash", "zsh", "dash"]);
 const MANAGERS = new Set(["npm", "pnpm", "yarn", "bun", "cargo"]);
 const PUBLIC_WORDS = new Set(["publish", "unpublish", "yank"]);
 
+/** Programs that talk to other computers. */
+const NETWORK = new Set(["curl", "wget", "nc", "ncat", "socat", "ssh", "scp", "sftp", "telnet", "ftp"]);
+
+/** An address of this computer, which `curl` and `wget` may ask without anybody allowing it. */
+const LOCAL = /^(https?:\/\/)?(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?]|$)/;
+
+/** Commands of git that talk to another computer. */
+const REMOTE = new Set(["fetch", "pull", "clone", "ls-remote"]);
+
 /** Every program that is looked at, so that it is also found behind a wrapper. */
-const CHECKED = new Set([...STEERING, ...SHELLS, ...MANAGERS, "git", "gh", "rm", "rmdir", "sudo", "doas", "eval"]);
+const CHECKED = new Set([
+  ...[...STEERING, ...SHELLS, ...MANAGERS, ...NETWORK],
+  ...["git", "gh", "rm", "rmdir", "sudo", "doas", "eval", "rsync", "brew", "security", "crontab", "launchctl"],
+]);
+
+/** Places with passwords and keys, below the home folder. No agent reads or writes them, and nobody can allow it. */
+const SECRETS = [
+  ...[".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".npmrc", ".docker/config.json", ".config/gh", ".config/dogr", "Library/Keychains"],
+  ...[".pi/agent/auth.json", ".pi/agent/models.json", ".pi/agent/mcp.json"],
+];
+
+/** Places below the home folder that decide what runs later. `edit` and `write` never change them. */
+const STARTUP = [
+  ...[".zshrc", ".zshenv", ".zprofile", ".zlogin", ".bashrc", ".bash_profile", ".profile", ".gitconfig", ".config/git", ".pi", ".config/dogr-pi-commander"],
+  "Library/LaunchAgents",
+];
+
+/** Words of `security` that hand out what the keychain holds. */
+const KEYCHAIN_SECRETS = /^(find-(generic|internet)-password|dump-keychain|export)$/;
+
+/** Devices that only take or give a stream. */
+const DEVICES = /^\/dev\/(null|stdin|stdout|stderr|fd\/\d+)$/;
+
+/** What the guard needs to know about the work of an agent. */
+export interface Work extends Pick<Task, "role" | "folder" | "plan"> {
+  /** The folder with the files of the commander for all spaces; no agent changes anything there. */
+  state?: string;
+  /** The folder of pi's settings and logins, when it is not the usual one. */
+  pi?: string;
+  /** Whether the present instruction asks a debugger to fix what it finds. */
+  fix?: boolean;
+}
+
+/** Why a tool call does not simply run: it is refused for good, or somebody has to allow it first. */
+export type Verdict = { refuse: string } | { ask: string };
+
+/** One command of a shell text. */
+interface Command {
+  /** The program and its parameters, as written. */
+  words: string[];
+  /** The targets of its redirections. */
+  targets: { word: string; writes: boolean }[];
+}
 
 /** Git commands that only read, so they may look into another repository. */
 const READING = new Set([
@@ -134,13 +185,13 @@ function absolute(path: string, base: string): string {
  * @param text - the text between the quotes
  * @returns the commands of each, one after the other
  */
-function substitutions(text: string): string[][] {
-  const found: string[][] = [];
+function substitutions(text: string): Command[] {
+  const found: Command[] = [];
   for (let i = 0; i < text.length; i++) {
     if (text[i] === "\\") i++;
     else if (text[i] === "`") {
       const end = text.indexOf("`", i + 1);
-      found.push(...splitCommands(text.slice(i + 1, end < 0 ? text.length : end)));
+      found.push(...splitShell(text.slice(i + 1, end < 0 ? text.length : end)));
       i = end < 0 ? text.length : end;
     } else if (text[i] === "$" && text[i + 1] === "(") {
       let end = i + 2;
@@ -148,7 +199,7 @@ function substitutions(text: string): string[][] {
         if (text[end] === "(") open++;
         else if (text[end] === ")" && --open === 0) break;
       }
-      found.push(...splitCommands(text.slice(i + 2, end)));
+      found.push(...splitShell(text.slice(i + 2, end)));
       i = end;
     }
   }
@@ -156,22 +207,23 @@ function substitutions(text: string): string[][] {
 }
 
 /**
- * Splits a shell text into its commands and their words. Quotes and backslashes are understood; brackets, pipes and `$(` end a
- * command, so that the one inside is seen as well. Redirections and their targets are left out.
+ * Splits a shell text into its commands. Quotes and backslashes are understood; brackets, pipes and `$(` end a command, so that the
+ * one inside is seen as well.
  *
  * @param text - the text
  * @returns the commands; one that stands in double quotes comes before the command that holds it
  */
-// TEST:guard.test.ts[split]
-export function splitCommands(text: string): string[][] {
-  const commands: string[][] = [[]];
+function splitShell(text: string): Command[] {
+  const next = (): Command => ({ words: [], targets: [] });
+  const commands: Command[] = [next()];
   let word: string | undefined;
-  /** Whether the next word is the target of a redirection. */
-  let target = false;
+  /** Set when the next word is the target of a redirection: whether it is written. */
+  let target: boolean | undefined;
   const endWord = () => {
     if (word === undefined) return;
-    if (!target) commands.at(-1)!.push(word);
-    target = false;
+    if (target === undefined) commands.at(-1)!.words.push(word);
+    else commands.at(-1)!.targets.push({ word, writes: target });
+    target = undefined;
     word = undefined;
   };
   for (let i = 0; i < text.length; i++) {
@@ -200,12 +252,18 @@ export function splitCommands(text: string): string[][] {
       // A number right before it names the stream and is no word of the command.
       if (/^\d+$/.test(word ?? "")) word = undefined;
       endWord();
-      while (i + 1 < text.length && "<>&|".includes(text[i + 1]!)) i++;
-      target = true;
+      let writes = char === ">";
+      while (i + 1 < text.length && "<>&|".includes(text[i + 1]!)) writes = text[++i] === ">" || writes;
+      target = writes;
+    } else if (char === "{" && word?.endsWith("$") && /^\{[A-Za-z_]\w*\}/.test(text.slice(i))) {
+      // `${HOME}` is one word. Anything more in the braces can hold a command and is taken apart below.
+      const end = text.indexOf("}", i);
+      word += text.slice(i, end + 1);
+      i = end;
     } else if (";|&\n(){}`".includes(char)) {
       endWord();
-      target = false;
-      commands.push([]);
+      target = undefined;
+      commands.push(next());
     } else if (/\s/.test(char)) {
       endWord();
     } else {
@@ -213,7 +271,18 @@ export function splitCommands(text: string): string[][] {
     }
   }
   endWord();
-  return commands.filter((words) => words.length > 0);
+  return commands.filter(({ words, targets }) => words.length > 0 || targets.length > 0);
+}
+
+/**
+ * Splits a shell text into its commands and their words. Redirections and their targets are left out.
+ *
+ * @param text - the text
+ * @returns the words of each command
+ */
+// TEST:guard.test.ts[split]
+export function splitCommands(text: string): string[][] {
+  return splitShell(text).flatMap(({ words }) => (words.length ? [words] : []));
 }
 
 /**
@@ -249,9 +318,10 @@ function onlyPath(word: string): boolean {
  * @param words - its words after `git`
  * @param folder - the work folder
  * @param at - the folder the command runs in, or undefined when that is not known
+ * @param asks - takes what somebody has to allow first
  * @returns why it is refused, or undefined
  */
-function refuseGit(words: string[], folder: string, at: string | undefined): string | undefined {
+function refuseGit(words: string[], folder: string, at: string | undefined, asks: string[]): string | undefined {
   let i = 0;
   /** The folder git works in, when it is known. */
   let place = at;
@@ -300,6 +370,7 @@ function refuseGit(words: string[], folder: string, at: string | undefined): str
   if (name === "branch" && has("--force", /^-[a-zA-Z]*[DfM]/)) return "Forced changes of a branch are not part of a task.";
   if (name === "worktree" && sub !== "list") return "Only the commander makes and removes worktrees.";
   if (name === "stash" && ["drop", "clear", "pop"].includes(sub)) return "A stash may hold work of the user. Use git stash apply.";
+  if (REMOTE.has(name) || (name === "remote" && sub === "update")) asks.push(`git ${name} goes over the network.`);
   return undefined;
 }
 
@@ -378,22 +449,108 @@ function program(words: string[]): { from: number; piped: boolean } {
 }
 
 /**
+ * Says what stands against touching a path.
+ *
+ * @param path - an absolute path
+ * @param work - the work
+ * @param writes - whether the call is known to change it; a shell command often does not tell
+ * @returns the verdict, or undefined when the path is free
+ */
+function judgePath(path: string, work: Work, writes: boolean): Verdict | undefined {
+  const among = (names: string[]) => names.some((name) => within(path, join(homedir(), name)));
+  const login = work.pi && ["auth.json", "models.json", "mcp.json"].some((name) => within(path, join(work.pi!, name)));
+  if (among(SECRETS) || login) return { refuse: `${path} holds passwords or keys.` };
+  if (work.state && within(path, work.state)) {
+    // The plan of a planner lies there and the others have to read it. Everything else could be used to forge an answer or a claim.
+    return basename(path) === "plan.md" && !writes ? undefined : { refuse: "The files of the commander are not for agents." };
+  }
+  if (DEVICES.test(path) || [work.folder, tmpdir(), "/tmp"].some((root) => within(path, root))) return undefined;
+  if (writes && (among(STARTUP) || (work.pi && within(path, work.pi)))) return { refuse: `${path} decides what runs later.` };
+  return { ask: `${path} is not inside the work folder ${work.folder}.` };
+}
+
+/**
+ * Finds the path that a word of a shell command names, when it can lead out of the work folder.
+ *
+ * @param word - the word
+ * @returns the path as written, or undefined
+ */
+function pathIn(word: string): string | undefined {
+  const text = word
+    .replace(/^-{0,2}[\w-]+=/, "")
+    .replace(/^@/, "")
+    .replace(/^\$(HOME\b|\{HOME\})/, "~");
+  if (text === "~" || text.startsWith("~/")) return text;
+  // A pattern such as `/api/users` starts like a path, but there is no such folder at the top.
+  if (text.startsWith("/")) return existsSync(`/${text.split("/")[1]}`) ? text : undefined;
+  return /(^|\/)\.\.(\/|$)/.test(text) ? text : undefined;
+}
+
+/**
+ * Says why a program needs to be allowed, apart from the paths it names.
+ *
+ * @param name - the program
+ * @param words - its parameters
+ * @returns the reason, or undefined
+ */
+function askProgram(name: string, words: string[]): string | undefined {
+  if (NETWORK.has(name)) {
+    const addresses = words.filter((word) => word.includes("://") || LOCAL.test(word));
+    const fetches = name === "curl" || name === "wget";
+    const local = addresses.length > 0 && addresses.every((word) => LOCAL.test(word));
+    if (fetches && (local || words.every((word) => word.startsWith("-")))) return undefined;
+    return `${name} goes over the network.`;
+  }
+  if (name === "rsync" && words.some((word) => /^[^-/.][^/]*:/.test(word))) return "rsync goes over the network.";
+  const brew = name === "brew" && /^(install|uninstall|upgrade|reinstall|tap)$/.test(words[0] ?? "");
+  if (name === "security" && /^(add-|delete-|set-|import|unlock-keychain|create-keychain)/.test(words[0] ?? "")) {
+    return "This changes the keychain.";
+  }
+  if (name === "launchctl" && !/^(list|print|print-disabled|managername|version|help)?$/.test(words[0] ?? "")) {
+    return "This changes the services of the computer.";
+  }
+  const global = MANAGERS.has(name) && words.some((word) => word === "-g" || word === "--global");
+  return brew || global ? "This changes the programs of the computer." : undefined;
+}
+
+/**
  * Checks a shell text. This is a best effort against mistakes: a script file or another language can do anything.
  *
  * @param text - the text
- * @param folder - the work folder
+ * @param work - the work
+ * @param asks - takes what somebody has to allow first
  * @param start - the folder the text runs in, or undefined when that is not known
  * @returns why it is refused, or undefined
  */
-// TEST:guard.test.ts[commands]
-function refuseShell(text: string, folder: string, start: string | undefined = folder): string | undefined {
+// TEST:guard.test.ts[commands, asked]
+/**
+ * Tells whether a program changes the file that one of its words names. Redirections are told apart by the shell text itself.
+ *
+ * @param name - the program
+ * @param words - its parameters
+ * @param index - which of them
+ * @returns whether that file is written, moved away or changed
+ */
+// TEST:guard.test.ts[keys]
+function written(name: string, words: string[], index: number): boolean {
+  if (["tee", "mv", "truncate", "chmod", "chown", "rm"].includes(name)) return true;
+  if (name === "sed") return words.some((word) => /^(-[a-zE]*i|--in-place)/.test(word));
+  if (name === "dd") return words[index]!.startsWith("of=");
+  // Of these only the destination, which is the last one, is changed.
+  return ["cp", "ln", "install", "rsync"].includes(name) && index === words.findLastIndex((word) => !word.startsWith("-"));
+}
+
+function refuseShell(text: string, work: Work, asks: string[], start: string | undefined = work.folder): string | undefined {
+  const { folder } = work;
   let at: string | undefined = start;
   /** The folders that `pushd` remembered. */
   const stack: (string | undefined)[] = [];
-  for (const words of splitCommands(text)) {
+  for (const { words, targets } of splitShell(text)) {
     const { from, piped } = program(words);
     const name = basename(words[from] ?? "");
     const rest = words.slice(from + 1);
+    /** The folder before this command, which its own words start from. */
+    const here = at;
     let reason: string | undefined;
     if (name === "cd" || name === "pushd") {
       const target = rest.find((word) => !word.startsWith("-")) ?? "~";
@@ -406,7 +563,7 @@ function refuseShell(text: string, folder: string, start: string | undefined = f
     } else if (STEERING.has(name)) {
       reason = "Only the commander steers terminals and agents.";
     } else if (name === "git") {
-      reason = refuseGit(rest, folder, at);
+      reason = refuseGit(rest, folder, at, asks);
     } else if (name === "rm" || name === "rmdir") {
       reason = piped ? "It is not clear what xargs hands to rm. Name the paths." : refuseRemoval(rest, folder, at);
     } else if (MANAGERS.has(name)) {
@@ -417,38 +574,69 @@ function refuseShell(text: string, folder: string, start: string | undefined = f
       }
     } else if (name === "gh") {
       reason = refuseGithub(rest);
+    } else if (name === "security" && KEYCHAIN_SECRETS.test(rest[0] ?? "")) {
+      reason = "The keychain holds passwords and keys.";
+    } else if (name === "crontab" && rest[0] !== "-l") {
+      reason = "A timed job decides what runs later.";
     } else if (name === "eval") {
-      reason = refuseShell(rest.join(" "), folder, at);
+      reason = refuseShell(rest.join(" "), work, asks, at);
     } else if (SHELLS.has(name)) {
       const option = rest.findIndex((word) => /^-[a-z]*c[a-z]*$/.test(word));
-      if (option >= 0) reason = refuseShell(rest.slice(option + 1).find((word) => !/^[-+]/.test(word)) ?? "", folder, at);
+      if (option >= 0) reason = refuseShell(rest.slice(option + 1).find((word) => !/^[-+]/.test(word)) ?? "", work, asks, at);
     }
     if (reason) return reason;
+    const needs = askProgram(name, rest);
+    if (needs) asks.push(needs);
+    // Outside the work folder every plain word can name a file, so each of them is looked at.
+    const away = here !== undefined && ![folder, tmpdir(), "/tmp"].some((root) => within(here, root));
+    const own = words.map((word, i) => ({ word, writes: i > from && written(name, rest, i - from - 1) }));
+    const named = [...own.filter((_each, i) => i !== from), ...targets];
+    for (const { word, writes } of named) {
+      const path = pathIn(word) ?? (away && !word.startsWith("-") ? word : undefined);
+      if (path === undefined) continue;
+      const verdict = judgePath(absolute(path, here ?? folder), work, writes);
+      if (verdict && "refuse" in verdict) return verdict.refuse;
+      if (verdict) asks.push(verdict.ask);
+    }
   }
   return undefined;
 }
 
 /**
- * Checks a tool call of an agent.
+ * Judges a tool call of an agent.
  *
  * @param tool - the name of the tool
  * @param input - its parameters
- * @param task - the role, the work folder and the plan file of the task
- * @returns why the call is refused, or undefined when it may run
+ * @param work - the role, the work folder, the plan file and what else the guard knows
+ * @returns why the call is refused or has to be allowed first, or undefined when it may run
  */
-// TEST:guard.test.ts[tools, planner, files, commands, git data, removal]
-export function refuse(tool: string, input: Record<string, unknown>, task: Pick<Task, "role" | "folder" | "plan">): string | undefined {
-  const { role, folder, plan } = task;
-  if (!agentTools(role).includes(tool)) return `This tool is not available to a ${role}.`;
-  if (tool === "edit" || tool === "write") {
-    const path = absolute(String(input.path ?? ""), folder);
-    if (role === "planner") {
-      return plan && real(path) === real(plan) ? undefined : `A planner writes only its plan file, ${plan}.`;
-    }
-    if (!below(path, folder)) return `${input.path} is not inside the work folder ${folder}.`;
-    // In a worktree .git is a file that names the place of the git data.
-    if (gitData(path, folder)) return "The git data may only be changed by git itself.";
+// TEST:guard.test.ts[tools, planner, files, commands, asked, protected, debugger, git data, removal]
+export function judge(tool: string, input: Record<string, unknown>, work: Work): Verdict | undefined {
+  const { role, folder, plan } = work;
+  if (!agentTools(role).includes(tool)) return { refuse: `This tool is not available to a ${role}.` };
+  if (tool === "report") return undefined;
+  if (tool === "bash") {
+    const asks: string[] = [];
+    const reason = refuseShell(String(input.command ?? ""), work, asks);
+    if (reason) return { refuse: reason };
+    return asks.length ? { ask: asks[0]! } : undefined;
   }
-  if (tool === "bash") return refuseShell(String(input.command ?? ""), folder);
+  const writes = tool === "edit" || tool === "write";
+  const path = absolute(String(input.path ?? (writes ? "" : ".")), folder);
+  if (!writes) return judgePath(path, work, false);
+  if (role === "planner") {
+    return plan && real(path) === real(plan) ? undefined : { refuse: `A planner writes only its plan file, ${plan}.` };
+  }
+  if (within(path, folder) && !below(path, folder)) return { refuse: "That is the work folder itself, not a file." };
+  // In a worktree .git is a file that names the place of the git data.
+  if (below(path, folder) ? gitData(path, folder) : /\/\.git(\/|$)/i.test(real(path))) {
+    return { refuse: "The git data may only be changed by git itself." };
+  }
+  const verdict = judgePath(path, work, true);
+  if (verdict) return verdict;
+  // A new file may be one for a check; changing what is there is the work of the author.
+  if (role === "debugger" && !work.fix && below(path, folder) && (tool === "edit" || existsSync(path))) {
+    return { ask: "A debugger changes code only when the instruction asks for the fix." };
+  }
   return undefined;
 }

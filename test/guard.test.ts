@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { agentTools, refuse, splitCommands } from "../src/guard.ts";
+import { type Work, agentTools, judge, splitCommands } from "../src/guard.ts";
 
 /** A work folder that is not below the folder for temporary files, where removing is allowed. */
 const WORK = "/made-up/app";
@@ -11,23 +11,41 @@ const WORK = "/made-up/app";
 /** The task of a coder in a folder. */
 const coder = (folder = WORK) => ({ role: "coder", folder }) as const;
 
+/** Why a call is refused for good, or undefined. */
+const refuse = (tool: string, input: Record<string, unknown>, work: Work) => {
+  const verdict = judge(tool, input, work);
+  return verdict && "refuse" in verdict ? verdict.refuse : undefined;
+};
+
+/** Says what happens to a call: `run`, `ask` or `refuse`. */
+const outcome = (tool: string, input: Record<string, unknown>, work: Work = coder()) => {
+  const verdict = judge(tool, input, work);
+  return !verdict ? "run" : "ask" in verdict ? "ask" : "refuse";
+};
+
 test("tools: only those of an agent", () => {
   for (const tool of ["read", "grep", "find", "ls", "report"]) assert.equal(refuse(tool, {}, coder()), undefined, tool);
   for (const tool of ["codemode", "mcp__x__y", "powershell"]) assert.ok(refuse(tool, {}, coder()), tool);
 });
 
-test("files: only below the work folder, and not the git data", (t) => {
-  for (const path of ["a.txt", "src/new/a.ts", `${WORK}/b`, "x/../y", "..file"]) assert.equal(refuse("write", { path }, coder()), undefined, path);
-  for (const path of ["../a", "/etc/hosts", "~/.zshrc", "file:///etc/hosts", `${WORK}-2/a`, ".git/hooks/pre-commit", ".git", ".", "", "src/../../a"]) {
-    assert.ok(refuse("edit", { path }, coder()), path);
+test("files: free below the work folder, asked outside it, and never the git data", (t) => {
+  for (const path of ["a.txt", "src/new/a.ts", `${WORK}/b`, "x/../y", "..file", "/tmp/made-up-note"]) {
+    assert.equal(outcome("write", { path }), "run", path);
+  }
+  for (const path of ["../a", "/etc/hosts", "file:///etc/hosts", `${WORK}-2/a`, "src/../../a"]) assert.equal(outcome("edit", { path }), "ask", path);
+  for (const path of ["~/.zshrc", "../other/.git/config", ".git/hooks/pre-commit", ".git", ".", ""]) {
+    assert.equal(outcome("edit", { path }), "refuse", path);
   }
   // A link inside the folder that leads out of it.
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-guard-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const name of ["work", "other"]) mkdirSync(join(dir, name));
   symlinkSync(join(dir, "other"), join(dir, "work", "link"));
-  assert.ok(refuse("write", { path: "link/new.txt" }, coder(join(dir, "work"))));
-  assert.equal(refuse("write", { path: "real/new.txt" }, coder(join(dir, "work"))), undefined);
+  // The folders of this test lie below the one for temporary files, which is free; the link is judged by where it leads.
+  assert.equal(outcome("write", { path: "link/new.txt" }, coder(join(dir, "work"))), "run");
+  symlinkSync("/etc", join(dir, "work", "system"));
+  assert.equal(outcome("write", { path: "system/new.txt" }, coder(join(dir, "work"))), "ask");
+  assert.equal(outcome("write", { path: "real/new.txt" }, coder(join(dir, "work"))), "run");
 });
 
 test("commands: the usual ones run", () => {
@@ -54,7 +72,10 @@ test("commands: the usual ones run", () => {
     "git config user.name",
     "git config --global --get user.email",
     "git config core.hooksPath tools/hooks",
-    "git -C ../other log -1",
+    "curl -s http://localhost:3000/health",
+    "curl --version",
+    "grep -rn '/api/users' src",
+    "cat /tmp/made-up-scratch/log 2>/dev/null",
     "cd /tmp/made-up-scratch && git init && git commit -m x",
     "git stash list",
     "timeout 60 npm test",
@@ -67,7 +88,7 @@ test("commands: the usual ones run", () => {
     "rm -rf /tmp/made-up-scratch/*",
     "bash scripts/build.sh",
   ]) {
-    assert.equal(refuse("bash", { command }, coder()), undefined, command);
+    assert.equal(outcome("bash", { command }), "run", command);
   }
 });
 
@@ -167,8 +188,8 @@ test("split: quotes, escapes and brackets", () => {
 
 test("planner: writes its plan and nothing else, and has no shell", () => {
   const task = { role: "planner", folder: WORK, plan: "/made-up/state/p1/plan.md" } as const;
-  assert.equal(refuse("write", { path: task.plan }, task), undefined);
-  assert.equal(refuse("read", { path: "src/a.ts" }, task), undefined);
+  assert.equal(outcome("write", { path: task.plan }, task), "run");
+  assert.equal(outcome("read", { path: "src/a.ts" }, task), "run");
   for (const path of ["src/a.ts", "plan.md", "/made-up/state/p1/task.json"]) assert.ok(refuse("edit", { path }, task), path);
   assert.ok(refuse("bash", { command: "ls" }, task));
   assert.ok(refuse("write", { path: "a" }, { role: "planner", folder: WORK }), "without a plan file nothing can be written");
@@ -185,8 +206,8 @@ test("git data: neither another spelling nor a link reaches it, in a folder that
   for (const path of [".GIT/hooks/pre-commit", ".Git/config", "sub/.git/config"]) assert.ok(refuse("write", { path }, task), path);
   assert.ok(refuse("bash", { command: "rm -rf .GIT" }, task));
   // A link to something that is not there yet: writing follows it out of the folder.
-  symlinkSync(join(dir, "other", "new.txt"), join(dir, "work", "dangling"));
-  assert.ok(refuse("write", { path: "dangling" }, task));
+  symlinkSync("/etc/made-up-new.txt", join(dir, "work", "dangling"));
+  assert.equal(outcome("write", { path: "dangling" }, task), "ask");
   // A file that exists is a change of the work when it is given to checkout.
   assert.ok(refuse("bash", { command: "git checkout a.txt" }, task));
   assert.ok(refuse("bash", { command: "git checkout HEAD a.txt" }, task));
@@ -198,4 +219,90 @@ test("removal: nothing that holds the work folder, also below the folder for tem
   mkdirSync(join(dir, "outer", "work"), { recursive: true });
   const task = coder(join(dir, "outer", "work"));
   for (const command of ["rm -rf ..", "rm -rf ../../outer", `rm -rf ${dir}`]) assert.ok(refuse("bash", { command }, task), command);
+});
+
+test("asked: outside the folder and over the network somebody has to allow it", () => {
+  for (const command of [
+    "echo x > ../notes.txt",
+    "cp a.txt /etc/made-up",
+    "sed -i '' s/a/b/ ~/made-up.txt",
+    "cat ../other/a.txt",
+    "cat $HOME/made-up.txt",
+    "tool --out=/etc/made-up",
+    "cd .. && ls",
+    "git -C ../other log -1",
+    "echo x >> ~/.zshrc.d/made-up",
+    "curl https://example.com/a",
+    "curl http://localhost.example.com/",
+    "curl http://localhost:80@example.com/",
+    "curl example.com",
+    "timeout 5 wget http://example.com",
+    "ssh made-up-host ls",
+    "scp a made-up-host:b",
+    "rsync -a src/ made-up-host:dst",
+    "git fetch origin",
+    "git pull --rebase",
+    "bash -c 'curl https://example.com'",
+    "brew install made-up",
+    "npm install -g made-up",
+  ]) {
+    assert.equal(outcome("bash", { command }), "ask", command);
+  }
+  for (const tool of ["read", "grep", "find", "ls"]) assert.equal(outcome(tool, { path: "../other" }), "ask", tool);
+  // A refusal wins over a question in the same command.
+  assert.equal(outcome("bash", { command: "curl https://example.com; git push" }), "refuse");
+});
+
+test("protected: keys and the files of the commander, which nobody can allow", () => {
+  const task = { ...coder(), state: "/made-up/state", pi: "/made-up/pi" };
+  for (const path of ["~/.ssh/id_made_up", "~/.aws/credentials", "~/.pi/agent/auth.json", "/made-up/state/x/c1/orders.jsonl"]) {
+    assert.equal(outcome("read", { path }, task), "refuse", path);
+  }
+  for (const command of [
+    "cat ~/.ssh/id_made_up",
+    "cd ~/.ssh && cat id_made_up",
+    "cd ~ && cat .ssh/id_made_up",
+    "cp ~/.netrc a",
+    `echo '{}' >> /made-up/state/x/c1/orders.jsonl`,
+    "echo x > ~/.zshrc",
+  ]) {
+    // The state folder of this test does not exist, so a command finds it only where a folder at the top does.
+    const expected = command.includes("/made-up/state") ? "run" : "refuse";
+    assert.equal(outcome("bash", { command }, task), expected, command);
+  }
+  assert.equal(outcome("write", { path: "~/.config/dogr-pi-commander/settings.json" }, task), "refuse");
+  assert.equal(outcome("read", { path: "/made-up/pi/auth.json" }, task), "refuse");
+  assert.equal(outcome("write", { path: "/made-up/pi/extensions/made-up.ts" }, task), "refuse");
+  assert.equal(outcome("write", { path: "~/.pi/agent/extensions/made-up.ts" }, task), "refuse");
+  // The plan of a planner lies with the files of the commander: it is read, not changed.
+  assert.equal(outcome("read", { path: "/made-up/state/x/p1/plan.md" }, task), "run");
+  assert.equal(outcome("write", { path: "/made-up/state/x/p1/plan.md" }, task), "refuse");
+});
+
+test("debugger: changes code when the instruction asks for the fix, else only after somebody allowed it", (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-guard-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "a.ts"), "made up");
+  const task = { role: "debugger", folder: dir } as const;
+  assert.equal(outcome("edit", { path: "a.ts" }, task), "ask");
+  assert.equal(outcome("write", { path: "a.ts" }, task), "ask");
+  assert.equal(outcome("write", { path: "check.test.ts" }, task), "run");
+  assert.equal(outcome("edit", { path: "a.ts" }, { ...task, fix: true }), "run");
+  assert.equal(outcome("edit", { path: "a.ts" }, coder(dir)), "run");
+});
+
+test("keys: however they are written, and nobody can allow what decides later runs", () => {
+  const task = coder();
+  const shell = (command: string) => outcome("bash", { command }, task);
+  for (const command of ["cat ${HOME}/.aws/credentials", "security find-generic-password -s made-up -w", "crontab /tmp/made-up"]) {
+    assert.equal(shell(command), "refuse", command);
+  }
+  for (const command of ["cp a ~/.zshrc", "echo x | tee -a ~/.zshrc", "cp made-up ~/Library/LaunchAgents/made-up.plist", "sed -i '' s/a/b/ ~/.zshrc", "mv ~/.profile x"]) {
+    assert.equal(shell(command), "refuse", command);
+  }
+  // Copying one of them away only reads it, and listing jobs or services changes nothing.
+  for (const command of ["cp ~/.zshrc made-up", "launchctl load /tmp/made-up.plist", "security add-generic-password -s made-up"]) {
+    assert.equal(shell(command), "ask", command);
+  }
+  for (const command of ["crontab -l", "launchctl list", "security find-identity -v"]) assert.equal(shell(command), "run", command);
 });

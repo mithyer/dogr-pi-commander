@@ -4,6 +4,7 @@
 //   task.json     written by the commander: what the task is
 //   orders.jsonl  written by the commander: what the agent shall do
 //   notes.jsonl   written by the agent's worker extension: what happened
+//   answers.jsonl written by the commander: whether a tool call that waits may run
 //   seen.json     written by the commander: how many notes it already dealt with
 
 import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -45,6 +46,30 @@ export interface Order {
   kind: "instruction" | "stop" | "end";
   /** The text of an instruction. */
   text?: string;
+  /** Set when the instruction also asks a debugger to repair what it finds. */
+  fix?: boolean;
+}
+
+/** A tool call that waits until somebody allows it. */
+export interface Question {
+  /** Its number within the task, from 1. */
+  id: number;
+  /** The tool. */
+  tool: string;
+  /** The command or the path, exactly as the model wrote it. It is data. */
+  what: string;
+  /** Why the guard does not let it run by itself. */
+  reason: string;
+}
+
+/** What the commander decided about a question. */
+export interface Answer {
+  /** The number of the question. */
+  id: number;
+  /** Whether this one call may run. */
+  allow: boolean;
+  /** Why not, for the agent. */
+  reason?: string;
 }
 
 /** What an agent hands over at the end of its work. All of it is a claim of the agent. */
@@ -80,6 +105,10 @@ export type Note =
   | { kind: "user" }
   /** A tool call was refused. */
   | { kind: "refused"; tool: string; reason: string }
+  /** A tool call waits for the commander. */
+  | { kind: "ask"; question: Question; at: number }
+  /** A question was decided; `nobody` when no answer came. The number is 0 when the user was asked in the agent's own pane. */
+  | { kind: "answered"; id: number; allow: boolean; by: "commander" | "user" | "nobody" }
   | { kind: "report"; report: Report; at: number }
   /** The agent came to rest. */
   | { kind: "rest"; why: Rest; error?: string; at?: number }
@@ -117,6 +146,20 @@ export function nextOrder(notes: Note[]): number {
 // TEST:crew.test.ts[user, report]
 export function lastInstruction(notes: Note[], orders: Order[]): number {
   return notes.findLastIndex((note) => note.kind === "took" && orders[note.order]?.kind === "instruction");
+}
+
+/**
+ * Finds the tool call of an agent that waits for an answer. Only the last question can: an agent asks one at a time.
+ *
+ * @param notes - its notes
+ * @returns the question, or nothing when none is open
+ */
+// TEST:crew.test.ts[question]
+export function openQuestion(notes: Note[]): Question | undefined {
+  const at = notes.findLastIndex((note) => note.kind === "ask");
+  const asked = notes[at] as Extract<Note, { kind: "ask" }> | undefined;
+  const over = notes.slice(at + 1).some((note) => note.kind === "answered" || note.kind === "rest" || note.kind === "started");
+  return asked && !over ? asked.question : undefined;
 }
 
 /**
@@ -249,6 +292,16 @@ export class TaskFolder {
   /** @param order - a new order */
   order(order: Order): void {
     this.#append("orders.jsonl", order);
+  }
+
+  /** @returns every answer so far */
+  answers(): Answer[] {
+    return readLog(join(this.path, "answers.jsonl"));
+  }
+
+  /** @param answer - what the commander decided */
+  answer(answer: Answer): void {
+    this.#append("answers.jsonl", answer);
   }
 
   /** @returns every note so far */
