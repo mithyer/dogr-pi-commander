@@ -23,6 +23,28 @@ const LONG = 120;
 /** The document with the claims of all spaces of a machine. Dogr Desktop follows it by this name. */
 const CLAIMS = "dogr-pi-commander";
 
+/** The most lines of one answer of git that reach the model: a long list of files or commits would fill its context. */
+const MOST_LINES = 300;
+/** The most characters of it, for lines that are very long. */
+const MOST_CHARACTERS = 20_000;
+
+/**
+ * Cuts a long text at the end of a line and says how much is left out.
+ *
+ * @param text - the text
+ * @returns the text, or its beginning with a last line that says how many lines are missing
+ */
+// TEST:scope.test.ts[a part that is very long]
+function shorten(text: string): string {
+  const lines = text.split("\n");
+  let kept = 0;
+  for (let length = 0; kept < Math.min(lines.length, MOST_LINES); kept += 1) {
+    length += lines[kept]!.length + 1;
+    if (length > MOST_CHARACTERS) break;
+  }
+  return kept === lines.length ? text : [...lines.slice(0, kept), `[cut: ${lines.length - kept} more lines]`].join("\n");
+}
+
 /**
  * Makes sure that a name can only be a branch, a tag or a commit. Whatever stands here goes to git, where a word like --force is an
  * option and `@{-1}` another branch. Everything else about names git checks itself.
@@ -182,7 +204,7 @@ export class SpaceScope {
       ["log", "--no-color", "--no-ext-diff", "--no-textconv", "--stat", "--format=%h %an: %s", ...range],
     ];
     const answers = await Promise.all(parts.map((words) => this.#git(folder, words)));
-    return answers.map(({ code, stdout, stderr }) => (code === 0 ? stdout : stderr).trim()).join("\n\n");
+    return answers.map(({ code, stdout, stderr }) => shorten((code === 0 ? stdout : stderr).trim())).join("\n\n");
   }
 
   /**

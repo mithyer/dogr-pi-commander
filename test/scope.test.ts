@@ -95,6 +95,15 @@ test("projectFacts: fixed commands that only read, and nothing but a commit id i
   assert.equal(calls.length, 2);
 });
 
+test("projectFacts: a part that is very long is cut and says so", async () => {
+  const lines = Array.from({ length: 5_000 }, (_, i) => `?? made-up-file-${i}`).join("\n");
+  const run = async (args: string[]) => ({ result: { code: 0, stdout: args.includes("status") ? lines : "one commit", stderr: "" } });
+  const scope = new SpaceScope(run, { machine: "local", space: "sp-home" }, "t1", "made-up");
+  const facts = await scope.projectFacts("/work");
+  assert.ok(facts.length < 25_000, String(facts.length));
+  assert.match(facts, /\?\? made-up-file-0\n[^]*made-up-file-\d+\n\[cut: \d+ more lines\]\n\none commit$/);
+});
+
 test("names: nothing that git could take for an option or another branch, and no foreign space", async () => {
   const calls: string[][] = [];
   const run = async (args: string[]) => {
