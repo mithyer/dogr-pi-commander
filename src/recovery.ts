@@ -69,6 +69,14 @@ export function keepGoing(pi: ExtensionAPI, choices: () => Choice[], pauses = PA
   let paused = 0;
   /** Ends the present pause. */
   let timer: NodeJS.Timeout | undefined;
+  /** Counts what makes a retry needless, so that one that is already under way notices it. */
+  let dropped = 0;
+
+  /** Gives up the retry that waits or is under way. */
+  const drop = () => {
+    dropped += 1;
+    clearTimeout(timer);
+  };
 
   /** Forgets the failures. */
   const reset = () => {
@@ -88,11 +96,11 @@ export function keepGoing(pi: ExtensionAPI, choices: () => Choice[], pauses = PA
   const goOn = () => pi.sendMessage({ customType: "commander-retry", content: GO_ON, display: true }, { triggerTurn: true });
 
   // Whatever starts a run during a pause, for example news of an agent, makes the retry needless.
-  pi.on("agent_start", async () => clearTimeout(timer));
-  pi.on("session_shutdown", async () => clearTimeout(timer));
+  pi.on("agent_start", async () => drop());
+  pi.on("session_shutdown", async () => drop());
   pi.on("input", async (event) => {
     if (event.source === "extension") return;
-    clearTimeout(timer);
+    drop();
     reset();
   });
 
@@ -116,6 +124,12 @@ export function keepGoing(pi: ExtensionAPI, choices: () => Choice[], pauses = PA
       return;
     }
     ctx.ui.notify(`No model answers. The next try is in ${Math.ceil(pause / 60_000)} minute(s), or when you write a message.`, "warning");
-    timer = setTimeout(() => void next(ctx).catch(() => undefined).then(goOn), pause);
+    timer = setTimeout(() => {
+      const before = dropped;
+      // Switching takes time. A run, a message or the end of the session in the meantime must not be followed by the retry.
+      void next(ctx).catch(() => undefined).then(() => {
+        if (dropped === before) goOn();
+      });
+    }, pause);
   });
 }

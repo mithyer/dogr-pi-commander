@@ -7,6 +7,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
+import { keepGoing } from "../src/recovery.ts";
 import { type Answer, fakeModel } from "./fake-model.ts";
 import { until } from "./fixture.ts";
 
@@ -65,4 +66,39 @@ test("pause: a message of the user comes first", async (t) => {
   assert.match(model.requests[2]!, /Are you there/);
   await sleep(1_800);
   assert.equal(model.requests.length, 3);
+});
+
+/** A stand-in for pi whose switch to another model takes until the test lets it end. */
+function slow() {
+  const handlers = new Map<string, (event: any, ctx?: any) => Promise<unknown>>();
+  const sent: unknown[] = [];
+  /** Ends the switch that is under way. */
+  let done: (() => void) | undefined;
+  let switching = 0;
+  keepGoing(
+    {
+      on: (name: string, handler: any) => handlers.set(name, handler),
+      setModel: () => new Promise<boolean>((resolve) => ((switching += 1), (done = () => resolve(true)))),
+      setThinkingLevel: () => {},
+      sendMessage: (message: unknown) => sent.push(message),
+    } as any,
+    () => [{ model: "a/one" }],
+    [10],
+  );
+  const ctx = { model: { provider: "a", id: "one" }, modelRegistry: { find: () => ({}) }, ui: { notify: () => {} } };
+  const fire = async (name: string, event: object = {}) => handlers.get(name)!(event, ctx);
+  return { fire, sent, switching: () => switching, done: () => done!() };
+}
+
+test("pause: what happens while the retry switches the model makes it needless", async () => {
+  for (const [name, event] of [["input", { source: "interactive" }], ["agent_start", {}], ["session_shutdown", {}]] as const) {
+    const pi = slow();
+    await pi.fire("agent_end", { messages: [{ role: "assistant", stopReason: "error", errorMessage: "away" }] });
+    await pi.fire("agent_settled", { aborted: false });
+    await until(() => pi.switching() === 1);
+    await pi.fire(name, event);
+    pi.done();
+    await sleep(20);
+    assert.deepEqual(pi.sent, [], name);
+  }
 });
