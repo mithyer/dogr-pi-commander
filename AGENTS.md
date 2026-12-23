@@ -1,0 +1,10 @@
+# Project guidelines
+
+- Read `docs/design.md` first. It separates what the owner asked for, what is only proposed, and what was checked. Keep it current when a decision changes.
+- Write code, comments, documentation and commit messages in English. Use Conventional Commits.
+- Every type, field and function gets a comment; public API documents each parameter and the result. Point to the tests with a `// TEST:<file>[<test>]` line.
+- The commander must never get a tool that edits project files or runs a free command. Adding a tool that changes anything means updating the tool table in `docs/design.md` in the same commit.
+- Every call to `dgrs` goes through the one module that checks the scope. `dgrs` itself does not know about spaces and would act on the whole backend.
+- Test against a scratch backend (`dgrs scratch start`) with its own `DGRS_CONFIG_DIR` and `HOME`, never against a session somebody works in. Do not start a real coding agent in a test without permission: use a scripted stand-in.
+- Never write secrets, real terminal output or a person's paths into code, tests, documents or commits.
+- Run `git diff --check` before committing.
