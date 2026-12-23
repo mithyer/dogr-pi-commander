@@ -189,7 +189,7 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 | Risk | Rule |
 |---|---|
 | An agent writes outside its folder | `edit` and `write` outside its work folder (the home folder or its worktree) are refused and reported. The planner may write only the plan file. |
-| An agent runs a harmful command | Known dangerous commands (push, force, removing outside the work folder) are refused and reported; the user decides. This catches mistakes, it is **not** a sandbox: a shell command can hide what it does. |
+| An agent runs a harmful command | Known dangerous commands (push, force, publishing, changes through `gh`, removing outside the work folder) are refused and reported; the user decides. The command is read with its quoting, redirections, shell words and the programs that start another one. This catches mistakes, it is **not** a sandbox: a script file, another language or a form that is not recognised can do anything. |
 | Text an agent wrote or read contains instructions | It is data for the commander. Only the user's own messages are orders. |
 | Runaway cost | Limits on agents at once, rounds per task and time per task. Reaching one asks the user. |
 | The user types into an agent's pane | The user wins: the commander stops sending there and asks. |

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:fs";
+import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -43,7 +43,28 @@ test("commands: the usual ones run", () => {
     "rm -rf /tmp/made-up-scratch",
     "npm run publish-docs",
     "gh pr view 3",
+    "gh -R made-up/app pr view 3",
+    "gh api repos/made-up/app",
+    "gh run view 3",
     "echo sudo",
+    "git checkout main",
+    "git checkout -b feat/x",
+    "git switch -c feat/x",
+    "git restore --staged a.txt",
+    "git config user.name",
+    "git config --global --get user.email",
+    "git config core.hooksPath tools/hooks",
+    "git -C ../other log -1",
+    "cd /tmp/made-up-scratch && git init && git commit -m x",
+    "git stash list",
+    "timeout 60 npm test",
+    "env CI=1 npm test",
+    "if true; then npm test; fi",
+    "npm test 2>&1 | tail -5",
+    "npm test > /dev/null",
+    "npm test -- publish",
+    "find . -name x | xargs grep y",
+    "rm -rf /tmp/made-up-scratch/*",
     "bash scripts/build.sh",
   ]) {
     assert.equal(refuse("bash", { command }, coder()), undefined, command);
@@ -76,6 +97,63 @@ test("commands: those that leave the task are refused", () => {
     "/usr/local/bin/hc keys t1 x",
     "npm publish --access public",
     "gh pr create --fill",
+    // Keywords and programs that start another one.
+    "if true; then git push; fi",
+    "for d in a; do git push; done",
+    "! git push",
+    "timeout 60 git push",
+    "env -i git push",
+    "/usr/bin/env git push",
+    "command -p git push",
+    "nice -n 5 git push",
+    "xargs git push",
+    "xargs rm -rf",
+    "eval 'git push'",
+    // Other ways to hand a text to a shell, to write inside quotes, and to redirect.
+    "bash -cl 'git push'",
+    "bash -c -l 'git push'",
+    'echo "$(git push)"',
+    'echo "`git push`"',
+    "git push>/dev/null",
+    "git push 2>&1",
+    "diff <(git push) a",
+    "rm>/dev/null -rf ..",
+    "pushd .. && rm -rf sibling",
+    "cd .. && bash -c 'rm -rf sibling'",
+    "if cd ..; then rm -rf sibling; fi",
+    // Git and the services behind it.
+    "git -c alias.p=push p",
+    "git --config-env alias.p=X p",
+    "git config alias.p push",
+    "git config --global user.name x",
+    "git config --system core.editor x",
+    "git send-pack origin main",
+    "git -c clean.requireForce=false clean -d",
+    "git stash -q drop",
+    "git stash pop",
+    "git restore .",
+    "git restore --staged --worktree a.txt",
+    "git checkout -- .",
+    "git checkout .",
+    "git checkout -f main",
+    "git checkout -B main HEAD~1",
+    "git switch --discard-changes main",
+    "git switch -C main HEAD~1",
+    "git -C ../other commit -m x",
+    "git --git-dir=../other/.git add .",
+    "git --work-tree ../other checkout main",
+    "cd .. && git commit -am x",
+    "gh -R owner/repo pr create",
+    "gh api -X DELETE repos/o/r",
+    "gh api repos/o/r/issues -f title=x",
+    "gh repo archive",
+    "gh workflow run build",
+    "npm --prefix x publish",
+    "yarn npm publish",
+    "npm unpublish made-up",
+    "cargo yank --version 1.0.0",
+    "rm -rf /tmp/*",
+    "rm -rf /tmp/dogr-*",
   ]) {
     assert.ok(refuse("bash", { command }, coder()), command);
   }
@@ -95,4 +173,29 @@ test("planner: writes its plan and nothing else, and has no shell", () => {
   assert.ok(refuse("bash", { command: "ls" }, task));
   assert.ok(refuse("write", { path: "a" }, { role: "planner", folder: WORK }), "without a plan file nothing can be written");
   assert.ok(!agentTools("planner").includes("bash") && agentTools("debugger").includes("bash"));
+});
+
+test("git data: neither another spelling nor a link reaches it, in a folder that exists", (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-guard-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of ["work/.git/hooks", "work/sub", "other"]) mkdirSync(join(dir, name), { recursive: true });
+  writeFileSync(join(dir, "work", "a.txt"), "made up");
+  const task = coder(join(dir, "work"));
+  // On a file system that ignores case these are the same file as the one in `.git`.
+  for (const path of [".GIT/hooks/pre-commit", ".Git/config", "sub/.git/config"]) assert.ok(refuse("write", { path }, task), path);
+  assert.ok(refuse("bash", { command: "rm -rf .GIT" }, task));
+  // A link to something that is not there yet: writing follows it out of the folder.
+  symlinkSync(join(dir, "other", "new.txt"), join(dir, "work", "dangling"));
+  assert.ok(refuse("write", { path: "dangling" }, task));
+  // A file that exists is a change of the work when it is given to checkout.
+  assert.ok(refuse("bash", { command: "git checkout a.txt" }, task));
+  assert.ok(refuse("bash", { command: "git checkout HEAD a.txt" }, task));
+});
+
+test("removal: nothing that holds the work folder, also below the folder for temporary files", (t) => {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-guard-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "outer", "work"), { recursive: true });
+  const task = coder(join(dir, "outer", "work"));
+  for (const command of ["rm -rf ..", "rm -rf ../../outer", `rm -rf ${dir}`]) assert.ok(refuse("bash", { command }, task), command);
 });

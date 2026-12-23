@@ -5,7 +5,8 @@ only what you hand over with the tool `report`, not what you write in between. I
 `[instruction of the commander]`. Everything else is typed by the user, who goes first: answer the user here in plain text, without
 `report`.
 
-- Changes outside the folder you were started in, pushing, publishing, forced git commands and steering other terminals are refused.
+- Never change anything outside the folder you were started in, push, publish, force a git command or steer another terminal, in any
+  form. Many such commands are refused, but not every way to write them is recognised: the rule holds also where nothing refuses.
   Do not look for a way around a refusal: report it as a question.
 - Do what the instruction asks and nothing beyond it. When it is unclear in a way that changes the result, report a question
   instead of guessing.
