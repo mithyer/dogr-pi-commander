@@ -59,6 +59,17 @@ async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ mo
 
 const DONE: Answer = { tool: "report", args: { outcome: "done", summary: "made the file", commits: [], checks: [{ command: "ls", passed: true }] } };
 
+test("report: one call beside it still ends the run without another request", async (t) => {
+  const write = { tool: "write", args: { path: "note.txt", content: "hello" } };
+  const { folder, work, model, rest } = await agent(t, [{ calls: [write, DONE as { tool: string; args: object }] }, { status: 500 }]);
+  folder.order({ kind: "instruction", text: "Make the file." });
+  const notes = await rest();
+  assert.deepEqual(notes.map((note) => note.kind), ["took", "busy", "report", "rest"]);
+  assert.deepEqual(notes[3], { kind: "rest", why: "report" });
+  assert.equal(readFileSync(join(work, "note.txt"), "utf8"), "hello");
+  assert.equal(model.requests.length, 1);
+});
+
 test("report: an instruction is carried out and handed over", async (t) => {
   const { folder, work, model, rest } = await agent(t, [{ tool: "write", args: { path: "note.txt", content: "hello" } }, DONE, DONE]);
   folder.order({ kind: "instruction", text: "Make the file.\nIts second line." });

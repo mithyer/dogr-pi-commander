@@ -3,8 +3,11 @@
 import { createServer } from "node:http";
 import type { AddressInfo } from "node:net";
 
-/** One prepared answer: a text, a call of a tool, an error status, or silence until the request is given up. */
-export type Answer = { text: string; after?: number } | { tool: string; args: object } | { status: number } | "hang";
+/** A call of a tool that an answer asks for. */
+type Call = { tool: string; args: object };
+
+/** One prepared answer: a text, one call of a tool or several at once, an error status, or silence until the request is given up. */
+export type Answer = { text: string; after?: number } | Call | { calls: Call[] } | { status: number } | "hang";
 
 /** A running service. */
 export interface FakeModel {
@@ -36,10 +39,16 @@ export async function fakeModel(answers: Answer[]): Promise<FakeModel> {
       response.end(JSON.stringify({ error: { message: "made-up refusal" } }));
       return;
     }
-    const call = "tool" in answer;
+    const calls = "calls" in answer ? answer.calls : "tool" in answer ? [answer] : [];
+    const call = calls.length > 0;
     const delta = call
-      ? { tool_calls: [{ index: 0, id: `call_${requests.length}`, type: "function", function: { name: answer.tool, arguments: JSON.stringify(answer.args) } }] }
-      : { content: answer.text };
+      ? {
+          tool_calls: calls.map(({ tool, args }, index) => ({
+            ...{ index, id: `call_${requests.length}_${index}`, type: "function" },
+            function: { name: tool, arguments: JSON.stringify(args) },
+          })),
+        }
+      : { content: (answer as { text: string }).text };
     response.writeHead(200, { "content-type": "text/event-stream" });
     const send = (choice: object) =>
       response.write(`data: ${JSON.stringify({ id: "x", object: "chat.completion.chunk", created: 0, model: "fake", choices: [{ index: 0, ...choice }] })}\n\n`);

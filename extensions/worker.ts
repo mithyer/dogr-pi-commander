@@ -236,6 +236,14 @@ export default function worker(pi: ExtensionAPI): void {
     busy = true;
   });
 
+  pi.on("turn_end", async (event, ctx) => {
+    // `report` ends the run by itself only when it was the one call of the turn. With other calls beside it pi would ask the model
+    // once more: that request costs money, and its failure would be taken for the failure of a finished task.
+    const beside = reported && event.toolResults.length > 1 && event.toolResults.some(({ toolName }) => toolName === "report");
+    // An instruction that came in meanwhile has begun a new count (`reported` is false then); what the user queued still goes on.
+    if (beside && !ctx.hasPendingMessages()) ctx.abort();
+  });
+
   pi.on("agent_end", async (event) => {
     error = failureOf(event.messages);
   });
