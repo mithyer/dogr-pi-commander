@@ -14,6 +14,8 @@ tried or read in the code or the documentation.
 7. It learns what is wanted by talking with the user, then gets it done through those agents. It produces nothing itself.
 8. The commander decides whether a worktree is needed: tasks that run at the same time need one, tasks that run one after the other
    do not. The rules are in section 7.
+9. Without a worktree the coder commits in the home folder. The commander decides whether that needs a new branch (section 7).
+10. The commander is a pi extension, not a program of its own.
 
 What "pi only" costs: pi 1.11.0 does not list Claude Pro/Max among the plans it can use, so Claude models need an API key or a
 provider of the user's own. What it gives: exact states, structured results and guards, because pi runs our own extension.
@@ -30,21 +32,29 @@ provider of the user's own. What it gives: exact states, structured results and 
 | Limits to one space | **None.** `run`, `exec`, `file write` and `doc set` act on the whole backend. For terminals there is only the rule "made by this tool". | The commander must check the scope itself. |
 | Rex | No labels, no programs on `run`, no `exec`, no documents. | Version 1 is for herdr-core and dogr-backend only. |
 
-## 3. Two parts on one pi (proposed)
+## 3. Two extensions and a start command (asked; the details are proposed)
 
 | Part | What it is | Runs in |
 |---|---|---|
-| **commander** | An own program on pi's SDK, with an own system prompt, an own agent folder, no built-in tools and only the tools of section 5 | One pane of the home space |
+| **start command** `dogr-pi-commander` | Claims the space, then starts the installed pi with fixed flags, so that none can be forgotten | One pane of the home space |
+| **commander extension** | The tools of section 5, the rules for directing, the scope check, the ledger, waking the model | The pi of the start command |
 | **worker extension** | A pi extension that is loaded into every agent the commander starts | Each agent's own pane |
 
-Both use one pinned version of pi. The worker extension does three things:
+The commander's pi runs with `-ne -ns -nbt -e <commander extension>`: no extension or skill of the user and no built-in tool.
+**Checked** with pi 1.11.0 and a probe extension: the model then gets the extension's own tool only; without `-nbt` it also gets
+`read`, `bash`, `edit` and `write`. As a second lock the extension refuses every tool call that is not on its own list. Models from
+the user's `models.json` stay available with `-ne` (checked). The user's extensions are left out because any of them could bring a
+tool that writes; for the agents, single ones can be allowed per role.
+
+Both extensions come in one package and need a pi version they were tested with; the start command checks it. The worker extension
+does three things:
 
 1. **Reports the state.** pi's `agent_settled` event says when pi will not go on by itself, so nobody has to guess from the screen.
 2. **Adds the tool `report`.** The agent hands over a structured result: summary, commits, checks that ran, files to read, or a question.
 3. **Guards.** It can refuse a tool call (`tool_call` with `block: true`), see section 8.
 
-No fork of pi: the SDK has `noTools`, `customTools`, an own `agentDir` and the exported `InteractiveMode`. Fork only when something
-needed is proven impossible, and write that here. An agent is a normal pi in a pane and not a hidden child process, so that the user
+No fork of pi and no own program on its SDK: screen, sessions and model logins are pi's own. Change that only when something needed
+is proven impossible, and write it here. An agent is a normal pi in a pane and not a hidden child process, so that the user
 sees it work and can take over.
 
 ## 4. Scope (proposed)
@@ -73,11 +83,12 @@ kept outside the repository.
 | `agent_send` | Sends an instruction to one of its agents | `shell send` |
 | `agent_stop` | Interrupts or ends one of its agents | `shell interrupt`, `shell kill` |
 | `worktree_add` | Makes a branch and its folder for a task that runs next to another one (section 7) | `shell exec` with a fixed command |
+| `branch_add` | Makes a new branch in the home folder and switches to it (section 7) | `shell exec` with a fixed command |
 | `ask_user` | Asks the user to decide | its own pane |
 
-Absent on purpose: a shell, editing or writing files, free `exec`, free `doc set`. Commits are made by the coder: on the current
-branch when it works in the home folder, on a branch of its own in a worktree. A merge of such a branch into the user's branch is
-done by an agent, and only after the user agreed.
+Absent on purpose: a shell, editing or writing files, free `exec`, free `doc set`. Commits are made by the coder, on the
+branch the commander decided on (section 7). A merge of a new branch into the user's branch is done by an agent, and only after the
+user agreed.
 
 ## 6. Roles (proposed)
 
@@ -133,11 +144,27 @@ writes per folder**. `agent_start` refuses a second one.
 | The home folder has uncommitted changes | The commander asks first, so that they do not end up in a commit of the coder |
 | The folder is not a git repository | One after the other only |
 
-- A task in the home folder commits on the current branch, so there is no merge to agree to. The user agrees to that together with
-  the goal, and the ledger keeps the commit the task started from, so that the way back is known.
 - A worktree starts without ignored files (dependencies, build output, local settings). Preparing it is part of the cost of
   running tasks at the same time, and the commander counts it when it decides.
 - A worktree is removed after its branch was merged or given up, and only when nothing uncommitted is left in it.
+
+### New branch or not (asked; the details are proposed)
+
+A worktree always has a branch of its own. For work in the home folder the commander decides once per goal, not once per task:
+
+| Situation | Branch |
+|---|---|
+| The user said which one | That one |
+| The current branch was made for this goal, or continues it | The current branch |
+| A small change that one task finishes | The current branch, also when it is the main one |
+| The main branch, and the goal takes several tasks or may be given up | A new branch |
+| The current branch is about something else | A new branch; the commander asks from where it should start |
+| No branch is checked out (detached HEAD) | A new branch |
+
+- The commander names the branch and the reason when it repeats the goal, and the user agrees to both at once.
+- A new branch switches the folder the user looks at. It is therefore made only while nobody else works in that folder, and never
+  over uncommitted changes without asking.
+- On the current branch there is no merge to agree to. The ledger keeps the commit the goal started from, so the way back is known.
 
 ## 8. Safety (proposed)
 
@@ -156,7 +183,7 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 
 | Step | Result | Ready when |
 |---|---|---|
-| M1 observer | The commander starts in a space, claims it and says what runs there. It changes nothing but the claim. | A second commander is refused; a pane of another space is never shown |
+| M1 observer | The start command and the commander extension: it claims the space and says what runs there. It changes nothing but the claim. | A second commander is refused; a pane of another space is never shown |
 | M2 command | The worker extension, and one coder that is started, instructed and followed to its report | A real pi is driven to a report on a scratch backend; a write outside its folder is refused |
 | M3 roles | Role settings with several models, the worktree decision, the whole loop with its limits | A small real change goes through all three roles without a worktree; of two tasks at the same time the second gets one; a failing first model is replaced by the second |
 | M4 desktop | Start it from the space card, see that a space has one, edit the roles on the settings page | Checked in the window |
@@ -164,7 +191,5 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 ## 10. Not checked yet
 
 - How the worker extension hands states and reports to the commander: files in the commander's state folder, or a local socket.
-- Which of the user's own pi extensions and skills an agent should load. Some of them may get in the way of the guards.
-- Whether pi's `InteractiveMode` shows an own name without changes to pi.
-- Packaging as one file, and how the desktop would ship it.
+- How the package is installed, and whether the desktop ships it.
 - A space on another machine. Version 1 assumes the commander runs where the backend runs.
