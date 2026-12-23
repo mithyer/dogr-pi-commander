@@ -5,6 +5,7 @@ import { test } from "node:test";
 import { Crew } from "../src/crew.ts";
 import type { Role } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
+import { TaskFolder } from "../src/tasks.ts";
 import { tasksPlace } from "../src/tasks.ts";
 import { type Rig, crewRig, until } from "./fixture.ts";
 
@@ -249,6 +250,22 @@ test("rounds: an agent that stops without a report counts as failed", async (t) 
   await crew.start(wanted(r, "silent"));
   await next(crew);
   assert.equal(crew.failedRounds(0), 1);
+});
+
+test("files: a process id that another process has meanwhile is not the agent", async (t) => {
+  const r = crewRig(t);
+  const { crew } = await crewOf(r);
+  await crew.start(wanted(r, "work"));
+  const place = join(r.dir, ".local/state/dogr-pi-commander");
+  const folder = new TaskFolder(join(place, readdirSync(place)[0]!, "c1"));
+  // This test's own process started after the note says, so it cannot be the one that wrote it.
+  folder.note({ kind: "started", pid: process.pid, at: Date.now() - 24 * 60 * 60_000 });
+  assert.equal(crew.list()[0]!.state, "gone");
+  folder.note({ kind: "started", pid: process.pid, at: Date.now() });
+  assert.equal(crew.list()[0]!.state, "working");
+  // A note of an older version has no time: the id alone decides then.
+  folder.note({ kind: "started", pid: process.pid });
+  assert.equal(crew.list()[0]!.state, "working");
 });
 
 test("files: a broken task does not take the others with it", async (t) => {

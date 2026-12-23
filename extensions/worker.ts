@@ -211,7 +211,7 @@ export default function worker(pi: ExtensionAPI): void {
   };
 
   pi.on("session_start", async (_event, ctx) => {
-    folder.note({ kind: "started", pid: process.pid });
+    folder.note({ kind: "started", pid: process.pid, at: Date.now() });
     pi.setSessionName(`${task.id}: ${task.title}`);
     ctx.ui.setStatus("commander", `${task.role} ${task.id} of the commander`);
     takeOrders(ctx);

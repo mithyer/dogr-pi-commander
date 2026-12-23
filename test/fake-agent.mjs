@@ -8,7 +8,7 @@ if (process.argv.includes("made-up/broken")) {
   console.log("No API key found for made-up.");
   process.exit(1);
 }
-folder.note({ kind: "started", pid: process.pid });
+folder.note({ kind: "started", pid: process.pid, at: Date.now() });
 // Dies before it takes its instruction: what `start` has to report alone.
 if (process.argv.includes("made-up/early")) await new Promise(() => setTimeout(() => process.exit(1), 300));
 let taken = 0;

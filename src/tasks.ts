@@ -68,7 +68,8 @@ export type Rest = "report" | "silent" | "stopped" | "error" | "user";
 
 /** One line in the log of an agent. */
 export type Note =
-  | { kind: "started"; pid: number }
+  /** pi came up; `at` tells its process from a later one with the same id. */
+  | { kind: "started"; pid: number; at?: number }
   /** The order with this number was taken. */
   | { kind: "took"; order: number; at: number }
   /** This model is used in place of the one before: that one failed, or with `back` the agent returned to a model it prefers. */
