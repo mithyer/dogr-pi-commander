@@ -1,7 +1,7 @@
 // Runs `dgrm settings` as Dogr Desktop does, with a stand-in for pi.
 import assert from "node:assert/strict";
 import { spawnSync } from "node:child_process";
-import { existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -67,6 +67,24 @@ test("set: only what is named changes, and unknown parts of the file stay", (t) 
   assert.deepEqual(answer.roles, { commander: [], planner: [{ model: "b/two" }], coder: [{ model: "a/one:x", thinking: "high" }, { model: "b/two" }], debugger: [] });
   assert.deepEqual(answer.limits, { agents: 2, rounds: 3, minutes: 30 });
   assert.equal(JSON.parse(readFileSync(file, "utf8")).later, 1);
+});
+
+test("refused: a misspelled part of a change, and a change that is not an object", (t) => {
+  const { file, run } = rig(t);
+  for (const change of [{ role: {} }, { limit: { agents: 1 } }, "hello", [], null, 3]) {
+    const { status, stderr } = run(["set"], JSON.stringify(change));
+    assert.equal(status, 1, JSON.stringify(change));
+    assert.match(stderr, /^dgrm: the change: /, JSON.stringify(change));
+  }
+  assert.ok(!existsSync(file));
+});
+
+test("set: another writer's temporary file does not get in the way", (t) => {
+  const { file, run } = rig(t);
+  // A folder in the place of a shared temporary name: only a writer that uses that name fails on it.
+  mkdirSync(`${file}.new`, { recursive: true });
+  assert.equal(run(["set"], JSON.stringify({ limits: { agents: 2 } })).status, 0);
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).limits.agents, 2);
 });
 
 test("refused: a mistake in the change or in the file writes nothing", (t) => {

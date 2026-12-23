@@ -97,20 +97,32 @@ function contentOf(file: string): any {
   }
 }
 
+/** Tells whether a value is an object with keys, not a list or nothing. */
+const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+
 /** Checks a content and fills in what is missing. A mistake is reported with `place` in front. */
-function checked(found: any, place: string): Settings {
+function checked(found: unknown, place: string): Settings {
   const settings: Settings = { roles: { commander: [], planner: [], coder: [], debugger: [] }, limits: { ...LIMITS } };
   const wrong = (what: string) => new Error(`${place}: ${what}`);
-  for (const [role, choices] of Object.entries<any>(found?.roles ?? {})) {
+  // A text or a list would otherwise be spread key by key into the file.
+  if (!isRecord(found)) throw wrong("the settings have to be an object.");
+  const roles = found.roles ?? {};
+  const limits = found.limits ?? {};
+  if (!isRecord(roles)) throw wrong('"roles" has to be an object.');
+  if (!isRecord(limits)) throw wrong('"limits" has to be an object.');
+  for (const [role, choices] of Object.entries(roles)) {
     if (!SEATS.includes(role as Seat)) throw wrong(`there is no role "${role}", only ${SEATS.join(", ")}.`);
     if (!Array.isArray(choices)) throw wrong(`the models of "${role}" have to be a list.`);
-    settings.roles[role as Seat] = choices.map(({ model, thinking } = {}) => {
+    settings.roles[role as Seat] = choices.map((choice) => {
+      const { model, thinking } = isRecord(choice) ? choice : ({} as Record<string, unknown>);
       if (!isModelName(model)) throw wrong(`a model of "${role}" does not look like provider/id.`);
-      if (thinking !== undefined && !LEVELS.includes(thinking)) throw wrong(`"thinking" of ${model} has to be one of ${LEVELS.join(", ")}.`);
-      return { model, ...(thinking ? { thinking } : {}) };
+      if (thinking !== undefined && !(LEVELS as readonly unknown[]).includes(thinking)) {
+        throw wrong(`"thinking" of ${model} has to be one of ${LEVELS.join(", ")}.`);
+      }
+      return { model, ...(thinking ? { thinking: thinking as string } : {}) };
     });
   }
-  for (const [name, value] of Object.entries<any>(found?.limits ?? {})) {
+  for (const [name, value] of Object.entries<any>(limits)) {
     if (!(name in LIMITS)) throw wrong(`there is no limit "${name}", only ${Object.keys(LIMITS).join(", ")}.`);
     if (!Number.isInteger(value) || value < 1) throw wrong(`the limit "${name}" has to be a whole number from 1.`);
     settings.limits[name as keyof Limits] = value;
@@ -143,11 +155,16 @@ export function writeSettings(file: string, change: any): Settings {
   // Reading checks the file first: a file with a mistake is not overwritten.
   readSettings(file);
   checked(change, "the change");
+  // A file may hold parts a newer version wrote; a change may not, a misspelled "role" would look saved and do nothing.
+  const unknown = Object.keys(change).find((key) => key !== "roles" && key !== "limits");
+  if (unknown !== undefined) throw new Error(`the change: there is no "${unknown}", only "roles" and "limits".`);
   const found = contentOf(file);
-  const next = { ...found, roles: { ...found.roles, ...change?.roles }, limits: { ...found.limits, ...change?.limits } };
+  const next = { ...found, roles: { ...found.roles, ...change.roles }, limits: { ...found.limits, ...change.limits } };
   mkdirSync(dirname(file), { recursive: true });
-  writeFileSync(`${file}.new`, `${JSON.stringify(next, null, 2)}\n`);
-  renameSync(`${file}.new`, file);
+  // A name of its own: the commander and Dogr Desktop may write at the same time.
+  const draft = `${file}.${process.pid}.new`;
+  writeFileSync(draft, `${JSON.stringify(next, null, 2)}\n`);
+  renameSync(draft, file);
   return readSettings(file);
 }
 

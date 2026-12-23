@@ -36,6 +36,19 @@ test("read: what is missing is filled in, and a mistake is named", (t) => {
   assert.throws(() => read({ limits: { money: 1 } }), /no limit "money"/);
 });
 
+test("read: content that is not an object is named, not spread into the file", (t) => {
+  const file = place(t);
+  writeRole(file, "coder", [{ model: "a/b" }]);
+  const read = (text: string) => {
+    writeFileSync(file, text);
+    return readSettings(file);
+  };
+  for (const text of ['"hello"', "[]", "null", "3"]) assert.throws(() => read(text), /settings\.json: the settings have to be an object/, text);
+  assert.throws(() => read('{"roles":[]}'), /"roles" has to be an object/);
+  assert.throws(() => read('{"limits":3}'), /"limits" has to be an object/);
+  assert.throws(() => read('{"roles":{"coder":[null]}}'), /a model of "coder"/);
+});
+
 test("write: the rest of the file stays, and a broken file is not overwritten", (t) => {
   const file = place(t);
   writeRole(file, "planner", [{ model: "a/b", thinking: "high" }]);
