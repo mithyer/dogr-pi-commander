@@ -8,4 +8,5 @@
 - Every call to `dgrs` goes through the one module that checks the scope. `dgrs` itself does not know about spaces and would act on the whole backend.
 - Test against a scratch backend (`dgrs scratch start`) with its own `DGRS_CONFIG_DIR` and `HOME`, never against a session somebody works in. Do not start a real coding agent in a test without permission: use a scripted stand-in.
 - Never write secrets, real terminal output or a person's paths into code, tests, documents or commits.
+- **Commit and push on your own when it makes sense** (owner's decision of 2026-12-23): when a coherent piece of work is finished and its checks pass, commit it and push `main` without asking. The repository is public, so look through the diff for secrets and personal data first. Never force-push, and never push work that is half done or failing.
 - Run `npm run check`, `npm test` and `git diff --check` before committing. `bin/dgrm.ts` is the start command, `extensions/` what pi loads, `src/scope.ts` the one module that calls `dgrs`.
