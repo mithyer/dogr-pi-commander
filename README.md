@@ -44,6 +44,10 @@ coder starts. Each agent opens in a new tab. Before a coder or a debugger starts
 of yours, you are asked. `git push` and other risky commands are refused, and so are `edit` and `write` outside the
 folder. That catches mistakes; it is **not a sandbox**, because a shell command can hide what it does.
 
+An agent's tab is started by the backend of your space, not by your shell. The commander hands on only `PATH` and
+`PI_CODING_AGENT_DIR`, because every user of the computer can read a command line. So a key that you exported only in the shell
+where you ran `dgrm` does not reach the agents: log in with `/login` in pi, or set it where the backend starts.
+
 The coder commits on the branch that is checked out, or on a new one the commander agreed on with you. Tasks that change files at the
 same time get a worktree each, except the first: a folder `~/.dogr/worktrees/<repository>/<branch>` with a branch of its own. The
 commander asks before such a branch is merged and removes the folder afterwards; the branch stays.
