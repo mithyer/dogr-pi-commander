@@ -5,7 +5,7 @@ import { dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { judge } from "../src/guard.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
-import { changedFiles, snapshot } from "../src/snapshot.ts";
+import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { type Answer, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder } from "../src/tasks.ts";
 import { oneLine } from "../src/world.ts";
 
@@ -196,7 +196,8 @@ export default function worker(pi: ExtensionAPI): void {
     before = undefined;
     const after = ran ? snapshot(task.folder)?.tree : tree;
     const files = tree && after ? changedFiles(task.folder, tree, after) : undefined;
-    folder.note({ kind: "after", ...(files ? { tree: after!, files } : {}), at: Date.now() });
+    const lines = files?.length ? changedLines(task.folder, tree!, after!) : undefined;
+    folder.note({ kind: "after", ...(files ? { tree: after!, files } : {}), ...(lines ? { lines } : {}), at: Date.now() });
   };
 
   /** Writes down that the agent came to rest. */

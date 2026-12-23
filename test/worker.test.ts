@@ -222,6 +222,7 @@ test("trees: what a debugger changed is noted around its run", async (t) => {
   const before = notes.find((note) => note.kind === "before")!;
   const after = notes.find((note) => note.kind === "after")!;
   assert.deepEqual(after.files, ["check.test.txt"]);
+  assert.deepEqual(after.lines, [1, 0]);
   assert.notEqual(before.tree, after.tree);
   // Written before the rest, so that the commander sees the change together with the news.
   assert.ok(notes.indexOf(after) < notes.findIndex((note) => note.kind === "rest"));

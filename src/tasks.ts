@@ -36,6 +36,8 @@ export interface Task {
   readOnly?: boolean;
   /** Set for a debugger that checks what another debugger changed. */
   reviewer?: boolean;
+  /** When the commander last said that what this coder had changed needs no check, in milliseconds. */
+  skipped?: number;
   /** The changes of this debugger that the user let through unchecked, by their keys, see `Unchecked`. */
   accepted?: string[];
   /** The commit that was checked out when the task began, when the folder is in a git repository. */
@@ -52,6 +54,8 @@ export interface Order {
   kind: "instruction" | "stop" | "end";
   /** The text of an instruction. */
   text?: string;
+  /** When an instruction was given, in milliseconds: a debugger that was asked after a coder's change counts as its check. */
+  at?: number;
   /** The trees of a debugger's changes that this instruction asks a reviewer to check. */
   reviews?: string[];
 }
@@ -107,8 +111,8 @@ export type Note =
   | { kind: "model"; model: string; after: string; back?: boolean }
   /** The files of the folder before a run on an instruction, as a git tree; without it git could not tell. */
   | { kind: "before"; tree?: string; at: number }
-  /** The same after it, with the files that differ; without them git could not tell. */
-  | { kind: "after"; tree?: string; files?: string[]; at: number }
+  /** The same after it, with the files that differ and the lines added and removed; without them git could not tell. */
+  | { kind: "after"; tree?: string; files?: string[]; lines?: [number, number]; at: number }
   /** A run began; the user began it by typing, or the commander by an order. */
   | { kind: "busy"; by: "commander" | "user" }
   /** The user typed into the agent's pane. */

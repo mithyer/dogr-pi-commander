@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import type { Env } from "./backend.ts";
 import { agentCommand } from "./launch.ts";
-import { type Unchecked, type Work, runsOf, touchedChecks, uncheckedOf } from "./review.ts";
+import { type Unchecked, type Work, runsOf, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
 import type { Choice, Limits, Role } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
 import { type Note, type Order, type Report, type Rest, type Task, TaskFolder, lastInstruction, nextOrder, tasksPlace, type Question, openQuestion } from "./tasks.ts";
@@ -85,6 +85,8 @@ export interface News {
   discarded?: boolean;
   /** Set when it is a coder that changed files in which a debugger made checks. */
   touched?: boolean;
+  /** Set when it is a coder that finished a change whose check the commander has not decided about. */
+  undecided?: Undecided;
 }
 
 /** What plain code saw of the files an agent changed, as far as somebody has to act on it. */
@@ -95,6 +97,8 @@ export interface Changes {
   discarded?: true;
   /** The files with a debugger's checks that a coder changed. */
   touched?: string[];
+  /** What a coder changed whose check the commander has not decided about. */
+  undecided?: Undecided;
 }
 
 /** How much later than a note a process may seem to have started and still be its writer, in milliseconds: the clock may move. */
@@ -218,6 +222,34 @@ export class Crew {
   }
 
   /**
+   * Finds what a coder changed whose check the commander has not decided about yet.
+   *
+   * @param id - the id of its task
+   * @returns the change, or nothing when there is none or the task is no coder
+   */
+  // TEST:crew.test.ts[decide]
+  undecided(id: string): Undecided | undefined {
+    const task = this.#find(id).task();
+    return task.role === "coder" ? this.#undecided(task, this.#worksIn(task.folder)) : undefined;
+  }
+
+  /**
+   * Remembers that the commander leaves out the check of what a coder changed so far.
+   *
+   * @param id - the id of the coder's task
+   * @returns what is left unchecked
+   * @throws Error when no change of this task waits for a decision
+   */
+  // TEST:crew.test.ts[decide]
+  skip(id: string): Undecided {
+    const folder = this.#find(id);
+    const found = this.undecided(id);
+    if (!found) throw new Error(`Nothing to decide about ${id}: it is no coder with a finished change that waits.`);
+    folder.save({ ...folder.task(), skipped: Date.now() });
+    return found;
+  }
+
+  /**
    * Starts an agent and gives it its first instruction.
    *
    * @param wanted - the role, the name of the task, the instruction, the folder, the space when the folder is a worktree, the models in
@@ -268,7 +300,7 @@ export class Crew {
     // The plan lies with the task and not in the project, so it never ends up in a commit by mistake.
     const plan = role === "planner" ? join(kept.path, "plan.md") : undefined;
     if (plan) kept.save({ ...kept.task(), plan });
-    kept.order({ kind: "instruction", ...brief, ...(plan ? { text: `${brief.text}\n\nThe plan file: ${plan}` } : {}) });
+    kept.order({ kind: "instruction", at: Date.now(), ...brief, ...(plan ? { text: `${brief.text}\n\nThe plan file: ${plan}` } : {}) });
 
     const { pi, extension, env } = this.#parts;
     const prompts = ["agent", reviewer ? "reviewer" : role].map((name) => join(this.#parts.prompts, `${name}.md`));
@@ -329,7 +361,8 @@ export class Crew {
   async send(id: string, instruction: string): Promise<void> {
     this.canSend(id);
     const folder = this.#here(id);
-    folder.order({ kind: "instruction", ...(await this.#brief(folder.task(), instruction)) });
+    const brief = await this.#brief(folder.task(), instruction);
+    folder.order({ kind: "instruction", at: Date.now(), ...brief });
   }
 
   /**
@@ -477,8 +510,15 @@ export class Crew {
     const report = fresh.findLast((note) => note.kind === "report")?.report;
     // The news tells how the commander's own work ended, not what the user did there afterwards.
     const ended = gone || !rest ? agent : { ...agent, state: rest.why, ...(rest.error ? { error: rest.error } : {}) };
-    const { unchecked, discarded, touched } = this.#told(folder.task());
-    const seenBy = { ...(unchecked ? { unchecked: true } : {}), ...(discarded ? { discarded } : {}), ...(touched ? { touched: true } : {}) };
+    const { unchecked, discarded, touched, undecided } = this.#told(folder.task());
+    // A run that failed or was interrupted left no finished change to decide about.
+    const finished = rest?.why === "report" || rest?.why === "silent";
+    const seenBy = {
+      ...(unchecked ? { unchecked: true } : {}),
+      ...(discarded ? { discarded } : {}),
+      ...(touched ? { touched: true } : {}),
+      ...(undecided && finished ? { undecided } : {}),
+    };
     return [{ agent: ended, ...(report ? { outcome: report.outcome } : {}), ...seenBy }];
   }
 
@@ -562,14 +602,38 @@ export class Crew {
     }
   }
 
+  /** Finds what a coder changed that waits for the commander's decision, among what was done in its folder. */
+  #undecided(task: Task, all: Work[]): Undecided | undefined {
+    const author = all.find((each) => each.task.id === task.id);
+    if (!author) return undefined;
+    const finished = this.#find(task.id)
+      .notes()
+      .flatMap((note) => (note.kind === "rest" && (note.why === "report" || note.why === "silent") ? [note.at ?? 0] : []));
+    let decided = task.skipped ?? 0;
+    for (const other of TaskFolder.all(this.#place)) {
+      const { role, checks } = other.task();
+      if (role !== "debugger" || checks !== task.id) continue;
+      // A debugger that is there counts from when it was asked. One that is gone counts only for what it reported on: else nobody
+      // looked, and the change waits again.
+      const times =
+        this.#facts(other).state === "gone"
+          ? other.notes().flatMap((note) => (note.kind === "report" ? [note.at] : []))
+          : other.orders().flatMap((order) => (order.kind === "instruction" ? [order.at ?? 0] : []));
+      decided = Math.max(decided, ...times);
+    }
+    return undecidedOf(author, finished, decided);
+  }
+
   /** Finds what plain code saw of the changes of a task that somebody has to act on. */
-  #changes({ id, role, folder, reviewer }: Task): Changes {
+  #changes(task: Task): Changes {
+    const { id, role, folder, reviewer } = task;
     if (role === "planner") return {};
     const all = this.#worksIn(folder);
     const runs = all.find(({ task }) => task.id === id)?.runs ?? [];
     if (role === "coder") {
       const touched = touchedChecks(runs, all.filter(({ task }) => task.role === "debugger" && !task.reviewer));
-      return touched.length ? { touched } : {};
+      const undecided = this.#undecided(task, all);
+      return { ...(touched.length ? { touched } : {}), ...(undecided ? { undecided } : {}) };
     }
     const unchecked = this.unchecked(folder).filter((change) => change.task === id);
     const last = runs.at(-1);

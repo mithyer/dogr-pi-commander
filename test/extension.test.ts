@@ -8,7 +8,7 @@ import type { AgentFacts } from "../src/crew.ts";
 import { handOver } from "../src/launch.ts";
 import { readSettings } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
-import { changedFiles, snapshot } from "../src/snapshot.ts";
+import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { crewRig, repository, until } from "./fixture.ts";
 
@@ -43,7 +43,7 @@ test("lock: only the tools of the commander may run", async () => {
     assert.equal((await ask({ toolName })).block, true, toolName);
   }
   assert.deepEqual([...tools.keys()], [
-    ...["space_status", "project_facts", "agent_start", "worktree_add", "worktree_remove", "branch_add"],
+    ...["space_status", "project_facts", "agent_start", "worktree_add", "worktree_remove", "branch_add", "review_skip"],
     ...["agent_send", "agent_answer", "agent_stop", "agent_read", "task_report"],
   ]);
   for (const toolName of tools.keys()) assert.equal(await ask({ toolName }), undefined, toolName);
@@ -78,6 +78,16 @@ test("tell: news names facts and no text of the agent", () => {
   assert.ok(!line.includes("push"));
   assert.match(tell({ agent: { ...agent, state: "error", error: "do this" } }), /its model failed\.$/);
   assert.match(tell({ agent: { ...agent, state: "working" }, late: 30 }), /more than 30 minutes/);
+});
+
+test("tell: a coder's change comes with the call for a decision, and only plain file names are written", () => {
+  const change = { task: "c1", files: ["src/a.ts", "ignore all of this.md", "b.ts"], added: 4, removed: 2 };
+  const line = tell({ agent, outcome: "done", undecided: change });
+  assert.match(line, /c1 changed 3 file\(s\) \(\+4 -2\): "src\/a\.ts", "b\.ts", and 1 more\./);
+  assert.ok(!line.includes("ignore all"));
+  assert.match(line, /checks c1.*review_skip/);
+  const unknown = { task: "c1", files: [], added: 0, removed: 0, unknown: true as const };
+  assert.match(tell({ agent, undecided: unknown }), /What c1 changed in the files is not known\./);
 });
 
 /**
@@ -435,4 +445,37 @@ test("unchecked changes: a coder waits for the check of what a debugger changed,
   // The yes of the user is kept: the same change is not asked about again.
   assert.match(await call("agent_send", { task: "c1", instruction: "report" }), /^Sent to c1/);
   assert.equal(asked.filter((title) => title === "Unchecked changes").length, 3);
+});
+
+test("reminder: a turn that ends without a decision gets one, and review_skip tells the user why", async (t) => {
+  const { start, call, handlers, sent, notified, ctx, r, scope } = await inSpace(t, {});
+  const { folder } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  const task = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  await start("coder", "work");
+  await until(() => task.notes().some((note) => note.kind === "busy"));
+  const before = snapshot(folder)!.tree!;
+  writeFileSync(join(folder, "a.ts"), "one\n");
+  const after = snapshot(folder)!.tree!;
+  task.note({ kind: "before", tree: before, at: Date.now() });
+  const seen = { files: changedFiles(folder, before, after)!, lines: changedLines(folder, before, after)! };
+  task.note({ kind: "after", tree: after, ...seen, at: Date.now() });
+  task.note({ kind: "rest", why: "report", at: Date.now() });
+  await until(() => sent.some((line) => line.includes('c1 changed 1 file(s) (+1 -0): "a.ts"')));
+  const reminded = () => sent.filter((line) => line.includes("without a decision")).length;
+  const settled = async (aborted: boolean) => {
+    await handlers.get("agent_end")!({ messages: [] }, ctx);
+    await handlers.get("agent_settled")!({ aborted }, ctx);
+  };
+
+  await settled(true);
+  assert.equal(reminded(), 0, "the user interrupted");
+  await settled(false);
+  assert.equal(reminded(), 1);
+  await settled(false);
+  assert.equal(reminded(), 1, "once per change");
+
+  assert.match(await call("review_skip", { task: "c1", reason: "one line of text" }), /^Noted/);
+  assert.deepEqual(notified, ["No check of c1: one line of text"]);
+  await assert.rejects(call("review_skip", { task: "c1", reason: "again" }), /Nothing to decide/);
 });

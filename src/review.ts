@@ -11,6 +11,8 @@ export interface Run {
   after?: string;
   /** The files that differ between the two, from the top of the repository. */
   files: string[];
+  /** The lines added and removed; missing when nothing differs or git could not tell. */
+  lines?: [number, number];
   /** When it began, in milliseconds. */
   from: number;
   /** When it ended; missing while it runs. */
@@ -45,6 +47,20 @@ export interface Unchecked {
   files: string[];
 }
 
+/** What a coder changed since the commander last decided whether it needs a check. */
+export interface Undecided {
+  /** The id of the coder's task. */
+  task: string;
+  /** The files that were changed, as far as known, from the top of the repository. */
+  files: string[];
+  /** The lines added, summed over the runs. */
+  added: number;
+  /** The lines removed, summed over the runs. */
+  removed: number;
+  /** Set when not all of what was changed is known. */
+  unknown?: true;
+}
+
 /**
  * Puts the notes of an agent together into its runs.
  *
@@ -69,6 +85,7 @@ export function runsOf(notes: Note[], orders: Order[]): Run[] {
       open.reviews = reviews;
     } else if (note.kind === "after" && open) {
       Object.assign(open, { to: note.at, ...(note.tree && note.files ? { after: note.tree, files: note.files } : {}) });
+      if (note.lines) open.lines = note.lines;
     }
   }
   return runs;
@@ -126,4 +143,36 @@ export function touchedChecks(agent: Run[], debuggers: Work[]): string[] {
     return run.files.filter((file) => made.has(file));
   });
   return [...new Set(touched)];
+}
+
+/**
+ * Finds what a coder changed that the commander has not decided about yet. A decision is a debugger that was asked to check the coder,
+ * or a reason to leave the check out. What the coder changes afterwards asks for a new one. Nothing is held back by this: the commander
+ * is only reminded of it.
+ *
+ * @param author - the coder
+ * @param finished - when it came to rest at the end of its work, in milliseconds
+ * @param decided - when the commander last decided, in milliseconds; 0 when it never did
+ * @returns the change, or nothing when there is nothing to decide
+ */
+// TEST:review.test.ts[undecided]
+export function undecidedOf({ task, runs, gone }: Work, finished: number[], decided: number): Undecided | undefined {
+  // No run was noted, because the folder is under no git: only that the coder finished is known.
+  if (!runs.length) {
+    return finished.some((at) => at > decided) ? { task: task.id, files: [], added: 0, removed: 0, unknown: true } : undefined;
+  }
+  const pending = runs.filter((run, index) => {
+    // A run that was left open is over when a later one began or the agent is gone; the one that goes on is not judged yet.
+    const over = run.to ?? (gone || index < runs.length - 1 ? run.from : 0);
+    return over > decided && (!run.after || run.files.length > 0);
+  });
+  if (!pending.length) return undefined;
+  const sum = (side: 0 | 1) => pending.reduce((total, run) => total + (run.lines?.[side] ?? 0), 0);
+  return {
+    task: task.id,
+    files: [...new Set(pending.flatMap((run) => run.files))],
+    added: sum(0),
+    removed: sum(1),
+    ...(pending.some((run) => !run.after) ? { unknown: true as const } : {}),
+  };
 }

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Run, type Work, runsOf, touchedChecks, uncheckedOf } from "../src/review.ts";
+import { type Run, type Work, runsOf, touchedChecks, uncheckedOf, undecidedOf } from "../src/review.ts";
 import type { Task } from "../src/tasks.ts";
 
 /** A run from one made-up tree to another that changed some files. */
@@ -78,4 +78,22 @@ test("touched: a file with a check that a later run changed", () => {
   assert.deepEqual(touchedChecks(coder, debuggers), ["a.test.ts"]);
   // The check came after the coder's run.
   assert.deepEqual(touchedChecks([run("t1", "t2", { files: ["a.test.ts"], from: 0 })], debuggers), []);
+});
+
+test("undecided: what a coder changed since the last decision, summed over its runs", () => {
+  const coder = (runs: Run[], gone = false) => work("c1", runs, { role: "coder" }, gone);
+  const two = [run("t0", "t1", { from: 1, to: 2, lines: [3, 1] }), run("t1", "t2", { from: 3, to: 4, lines: [2, 0], files: ["t1.ts", "b.ts"] })];
+  assert.deepEqual(undecidedOf(coder(two), [], 0), { task: "c1", files: ["t1.ts", "b.ts"], added: 5, removed: 1 });
+  assert.deepEqual(undecidedOf(coder(two), [], 2), { task: "c1", files: ["t1.ts", "b.ts"], added: 2, removed: 0 });
+  assert.equal(undecidedOf(coder(two), [], 4), undefined);
+  assert.equal(undecidedOf(coder([run("t0", "t0", { files: [] })]), [2], 0), undefined, "nothing changed");
+  const { after: _, ...cut } = run("t0", "t1", { files: [] });
+  assert.equal(undecidedOf(coder([cut]), [], 0)?.unknown, true);
+  const { to: __, ...open } = cut;
+  assert.equal(undecidedOf(coder([open]), [], 0), undefined, "it goes on");
+  assert.equal(undecidedOf(coder([open], true), [], 0)?.unknown, true);
+  // A folder under no git has no runs; only that the coder finished is known.
+  assert.deepEqual(undecidedOf(coder([]), [5], 0), { task: "c1", files: [], added: 0, removed: 0, unknown: true });
+  assert.equal(undecidedOf(coder([]), [5], 5), undefined);
+  assert.equal(undecidedOf(coder([]), [], 0), undefined);
 });

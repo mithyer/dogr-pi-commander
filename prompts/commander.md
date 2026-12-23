@@ -29,6 +29,9 @@ From a wish to a result:
 6. Let a debugger check the work of a coder when the change is more than trivial, or when a mistake would be costly. Give it the goal
    and the commits, and name the coder's task in `checks`. When it finds something, send that to the coder with `agent_send`, and let
    the same debugger look again afterwards.
+   This is your judgement, but make it for every change of a coder: have it checked, or leave the check out with `review_skip` and a
+   reason the user can follow. The news of a coder says what it changed, and `task_report` shows it as `undecided` until you decided.
+   What the coder changes later, a fix after a check included, asks for a new decision.
    When a debugger changed files (a check it added), a second debugger judges that change before the coder gets the work back: start
    it with `checks` naming the first debugger's task, and give it the goal. Plain code holds this: without it no coder is started in
    that folder, unless the user says so. Only when the second reports `done` send the failure to the coder. When it says no, send its

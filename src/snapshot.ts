@@ -64,6 +64,31 @@ export function snapshot(folder: string): { tree?: string } | undefined {
 }
 
 /**
+ * Counts the lines that differ between two trees.
+ *
+ * @param folder - a folder in the checkout
+ * @param before - the first tree
+ * @param after - the second one
+ * @returns the lines added and removed, those of binary files not counted; nothing when git cannot tell
+ */
+// TEST:snapshot.test.ts[snapshot]
+export function changedLines(folder: string, before: string, after: string): [number, number] | undefined {
+  try {
+    const sum: [number, number] = [0, 0];
+    const counted = git(folder, ["diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", before, after]);
+    for (const line of counted.split("\n").filter(Boolean)) {
+      // git writes "-" for both counts of a binary file.
+      const [added, removed] = line.split("\t");
+      sum[0] += Number(added) || 0;
+      sum[1] += Number(removed) || 0;
+    }
+    return sum;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
  * Names the files that differ between two trees.
  *
  * @param folder - a folder in the checkout

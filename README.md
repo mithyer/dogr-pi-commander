@@ -61,6 +61,10 @@ second debugger with another model judges that test before a coder gets the work
 before and after each run; you are asked before a coder goes on without it. It needs a git repository; elsewhere a debugger cannot
 edit files.
 
+Whether a coder's change is checked is up to the commander. The program only makes sure that it decides: it tells the commander which
+files and how many lines the coder changed, and reminds it once when it ends its turn without a decision. When the commander leaves a
+check out, you are shown why.
+
 ### Models and limits
 
 Type `/roles` in the commander to choose the models of a role, or of the commander itself, in the order they are tried. When one fails,

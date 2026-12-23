@@ -3,7 +3,7 @@ import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { changedFiles, snapshot } from "../src/snapshot.ts";
+import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { repository } from "./fixture.ts";
 
 test("snapshot: what is not committed counts, what git ignores does not, and the user's index stays", (t) => {
@@ -22,6 +22,7 @@ test("snapshot: what is not committed counts, what git ignores does not, and the
   writeFileSync(join(folder, "out"), "built\n");
   const after = snapshot(folder)!.tree!;
   assert.deepEqual(changedFiles(folder, before, after), ["a.txt", "new file.txt"]);
+  assert.deepEqual(changedLines(folder, before, after), [2, 1]);
   assert.equal(git("status", "--porcelain").includes("A  staged.txt"), true);
   assert.equal(git("diff", "--cached", "--name-only"), "staged.txt", staged);
   // A commit does not change what the folder holds.
@@ -30,5 +31,6 @@ test("snapshot: what is not committed counts, what git ignores does not, and the
   assert.equal(snapshot(folder)!.tree, after);
 
   assert.equal(changedFiles(folder, before, "0".repeat(40)), undefined);
+  assert.equal(changedLines(folder, before, "0".repeat(40)), undefined);
   assert.equal(snapshot(dir), undefined, "under no git");
 });

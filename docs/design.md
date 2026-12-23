@@ -80,6 +80,7 @@ kept outside the repository.
 | `space_status` | Lists the panes, agents, roles, states and tasks in scope | `shell world`, the workers' logs | yes |
 | `agent_read` | Reads an agent's screen | `shell read` | yes |
 | `task_report` | Reads the last report of a task, the plan of a planner and the refused tool calls | the worker's log and the plan file | yes |
+| `review_skip` | Leaves out the check of a coder's change and shows the user why (section 4) | the task files | yes |
 | `agent_start` | Starts the pi of a role with a task and the models of that role | `shell run`; before it a fixed `git status` through `shell exec` | yes |
 | `agent_send` | Gives an instruction to one of its agents | the worker extension | yes |
 | `agent_answer` | Allows or refuses one tool call of an agent that waits (section 8) | the worker extension | yes |
@@ -134,6 +135,19 @@ What this does not catch: the trees do not hold uncommitted changes inside a sub
 goes unseen; a shell command can change them as well. Writing a tree leaves unused objects of the new files in the repository until git
 removes them. The user's work in the same folder during a run of a debugger looks like the debugger's, which only asks for one check too
 many.
+
+### Checking a coder's change (asked)
+
+The commander decides whether a debugger checks what a coder changed. Plain code holds nothing back here; it only makes sure that the
+question is not forgotten.
+
+| Point | Rule |
+|---|---|
+| What waits | Every change of a coder since the last decision: the files and the lines added and removed, from the git trees of its runs. Without git only that it finished is known. |
+| When it is said | With the news of the coder's finished run, in `task_report` as `undecided`, and once more when the commander ends a turn without a decision. News that is only shown when a commander opens is not reminded of, because opening one must not cost by itself. |
+| The decision | A debugger started or sent with `checks` naming the coder, or `review_skip` with a reason, which the user is shown. A debugger that is gone without a report did not look. |
+| What comes after | A further change, a fix after a check included, waits again. |
+| Names of files | They are the only words of an agent in a line to the model. Only names of plain path characters are written, at most eight; the others are counted and are in `task_report`. |
 
 ### Several models per role (asked; the rules are proposed)
 

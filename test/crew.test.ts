@@ -5,7 +5,7 @@ import { test } from "node:test";
 import { Crew } from "../src/crew.ts";
 import type { Role } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
-import { changedFiles, snapshot } from "../src/snapshot.ts";
+import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { TaskFolder } from "../src/tasks.ts";
 import { tasksPlace } from "../src/tasks.ts";
 import { type Rig, crewRig, repository, until } from "./fixture.ts";
@@ -373,4 +373,51 @@ test("files: a broken task does not take the others with it", async (t) => {
   writeFileSync(join(place, key!, "c9", "task.json"), "{ half");
   writeFileSync(join(place, key!, "c1", "seen.json"), "");
   assert.deepEqual(crew.list().map((agent) => agent.task), ["c1"]);
+});
+
+test("decide: a coder's change waits until a check is left out or a debugger is asked, and a further change waits again", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  const { folder } = repository(r.dir);
+  const task = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+  /** Keeps the times of two steps apart, which decide what came after what. */
+  const later = () => new Promise((done) => setTimeout(done, 5));
+  /** Does what the worker extension would note about one run of the coder that added a file of two lines. */
+  const ran = async (file: string) => {
+    await later();
+    const before = snapshot(folder)!.tree!;
+    task("c1").note({ kind: "before", tree: before, at: Date.now() });
+    writeFileSync(join(folder, file), "one\ntwo\n");
+    const after = snapshot(folder)!.tree!;
+    const seen = { files: changedFiles(folder, before, after)!, lines: changedLines(folder, before, after)! };
+    task("c1").note({ kind: "after", tree: after, ...seen, at: Date.now() });
+    task("c1").note({ kind: "rest", why: "report", at: Date.now() });
+    await later();
+  };
+  const waiting = () => crew.undecided("c1")?.files;
+
+  await crew.start({ ...wanted(r, "work"), folder });
+  await until(() => task("c1").notes().some((note) => note.kind === "busy"));
+  await ran("a.ts");
+  assert.deepEqual((await next(crew)).undecided, { task: "c1", files: ["a.ts"], added: 2, removed: 0 });
+  assert.deepEqual(crew.report("c1").undecided?.files, ["a.ts"]);
+  assert.deepEqual(crew.skip("c1").files, ["a.ts"]);
+  assert.equal(waiting(), undefined);
+  assert.throws(() => crew.skip("c1"), /Nothing to decide/);
+
+  await ran("b.ts");
+  assert.deepEqual(waiting(), ["b.ts"]);
+  await crew.start({ ...wanted(r, "work", "debugger"), folder, checks: "c1" });
+  assert.equal(waiting(), undefined, "a debugger was asked");
+  assert.equal(crew.undecided("d1"), undefined, "only a coder's change waits");
+
+  // One that is gone without a report did not look, so the change waits again.
+  await crew.end("d1");
+  assert.deepEqual(waiting(), ["b.ts"]);
+  await crew.start({ ...wanted(r, "report", "debugger"), folder, checks: "c1" });
+  await until(() => crew.report("d2").report);
+  await crew.end("d2");
+  assert.equal(waiting(), undefined, "a report counts although its agent is gone");
+  await ran("c.ts");
+  assert.deepEqual(waiting(), ["c.ts"]);
 });
