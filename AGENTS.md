@@ -1,7 +1,7 @@
 # Project guidelines
 
+- **Everything in this repository is English:** code, comments, program texts, prompts, documentation and commit messages. Use Conventional Commits. Run `tools/install-hooks.sh` once per clone; its hooks reject CJK text in comments, documents and commit messages. Never bypass them with `--no-verify`. `python3 tools/check-english.py --all` checks every file.
 - Read `docs/design.md` first. It separates what the owner asked for, what is only proposed, and what was checked. Keep it current when a decision changes.
-- Write code, comments, documentation and commit messages in English. Use Conventional Commits.
 - Every type, field and function gets a comment; public API documents each parameter and the result. Point to the tests with a `// TEST:<file>[<test>]` line.
 - The commander must never get a tool that edits project files or runs a free command. Adding a tool that changes anything means updating the tool table in `docs/design.md` in the same commit.
 - Every call to `dgrs` goes through the one module that checks the scope. `dgrs` itself does not know about spaces and would act on the whole backend.
