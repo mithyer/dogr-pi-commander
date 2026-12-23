@@ -125,6 +125,10 @@ export class Worktrees {
       // Commits on no branch would be lost with the folder, and git does not look for them.
       if (facts && !facts.branch) throw new Error("Not removed: no branch is checked out there, so commits could be lost. Ask the user.");
       await this.#scope.removeWorktree(tree.data, tree.folder);
+    } else {
+      // Git still knows a folder that was deleted by hand, and would hold its branch and its place. It fails for one that git
+      // forgot already, which is what is wanted anyway.
+      await this.#scope.removeWorktree(tree.data, tree.folder).catch(() => undefined);
     }
     this.#save(this.list().filter((each) => each.branch !== branch));
     return tree;

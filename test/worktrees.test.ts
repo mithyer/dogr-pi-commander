@@ -61,4 +61,10 @@ test("remove: never what would be lost, and the branch stays", async (t) => {
   git("worktree", "remove", other);
   await all.remove("y");
   assert.deepEqual(all.list(), []);
+  // One whose folder the user deleted by hand is taken out of git too, so that the branch and the place are free again.
+  const { folder: deleted } = await all.add(folder, "z");
+  rmSync(deleted, { recursive: true });
+  await all.remove("z");
+  assert.doesNotMatch(git("worktree", "list"), /feat|\/z\b/);
+  git("branch", "--quiet", "-d", "z");
 });
