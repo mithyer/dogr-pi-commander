@@ -26,7 +26,7 @@ provider of the user's own. What it gives: exact states, structured results and 
 |---|---|---|
 | Put a new pane into a space | Works on herdr-core: `dgrs shell run --label herdr.space=<space> --label herdr.tab=<tab>`. Tried on a scratch herdr-core 0.1.23. | No change to dogr-shell needed. |
 | Start in another folder | Works: `--cwd`. Tried in the same run. | An agent can work in a worktree. |
-| One commander per space | `dgrs shell doc set <name> --version 0` is an atomic claim: the second one gets `conflict`. Tried. | The claim is a document, not a convention. |
+| One commander per space | `dgrs shell doc set <name> --version 0` is an atomic claim: the second one gets `conflict`. Tried. | The claim is a document, not a convention. All spaces of a machine share the document `dogr-pi-commander`, because Dogr Desktop can only follow documents whose names it knows beforehand. |
 | Read an agent's output | `read` for the screen and some history; `history` and `history-search` on dogr-backend only. | Used to look, never to decide whether a task is finished. |
 | Worktrees | **Not in dogr-shell.** They are in the desktop's `dogr-hc` crate. | The commander runs fixed `git worktree` commands through `dgrs shell exec`. |
 | Limits to one space | **None.** `run`, `exec`, `file write` and `doc set` act on the whole backend. For terminals there is only the rule "made by this tool". | The commander must check the scope itself. |

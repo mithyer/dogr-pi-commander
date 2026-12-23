@@ -20,6 +20,9 @@ export interface FolderFacts {
 /** The longest time a command that changes a repository may take, in seconds. A large one needs time to check out its files. */
 const LONG = 120;
 
+/** The document with the claims of all spaces of a machine. Dogr Desktop follows it by this name. */
+const CLAIMS = "dogr-pi-commander";
+
 /**
  * Makes sure that a name can only be a branch, a tag or a commit. Whatever stands here goes to git, where a word like --force is an
  * option and `@{-1}` another branch. Everything else about names git checks itself.
@@ -54,7 +57,7 @@ export class SpaceScope {
    * @param backend - a text that names the backend, such as the path of its socket
    */
   constructor(run: RunDgrs, home: Home, terminal: string, backend: string) {
-    // The id becomes part of a document name. Dogr makes ids of this form; anything else is refused instead of escaped.
+    // The id becomes a key in a document and the beginning of other ids. Dogr makes ids of this form; anything else is refused.
     if (!/^[A-Za-z0-9._-]+$/.test(home.space)) throw new Error("The id of this space has characters that are not supported.");
     this.#run = run;
     this.home = home;
@@ -238,17 +241,17 @@ export class SpaceScope {
   }
 
   /**
-   * The document with the claim of this space. It is the only document the commander writes.
+   * The document with the claims of the spaces of this machine. It is the only document the commander writes.
    *
    * @returns the document
    */
   // TEST:scope.test.ts[claimDoc]
   claimDoc(): ClaimDoc {
-    const name = `dogr-pi-commander.${this.home.space}`;
     return {
-      get: async () => ((await this.#run(["doc", "get", name])) as any).result,
+      space: this.home.space,
+      get: async () => ((await this.#run(["doc", "get", CLAIMS])) as any).result,
       set: async (version, value) => {
-        await this.#run(["doc", "set", name, "--version", String(version), "--value", JSON.stringify(value)]);
+        await this.#run(["doc", "set", CLAIMS, "--version", String(version), "--value", JSON.stringify(value)]);
       },
     };
   }

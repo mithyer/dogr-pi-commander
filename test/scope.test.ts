@@ -21,7 +21,7 @@ test("status: nothing of another space comes out", async () => {
   assert.doesNotMatch(text, /"t4"|secret|remote/);
 });
 
-test("claimDoc: writes the document of this space and no other", async () => {
+test("claimDoc: writes the one document Dogr Desktop reads, and no other", async () => {
   const calls: string[][] = [];
   const run = async (args: string[]) => {
     calls.push(args);
@@ -31,8 +31,8 @@ test("claimDoc: writes the document of this space and no other", async () => {
   assert.deepEqual(await doc.get(), { version: 3, value: null });
   await doc.set(3, { a: 1 });
   assert.deepEqual(calls, [
-    ["doc", "get", "dogr-pi-commander.sp-home"],
-    ["doc", "set", "dogr-pi-commander.sp-home", "--version", "3", "--value", '{"a":1}'],
+    ["doc", "get", "dogr-pi-commander"],
+    ["doc", "set", "dogr-pi-commander", "--version", "3", "--value", '{"a":1}'],
   ]);
   assert.throws(() => new SpaceScope(run, { machine: "local", space: "--force x" }, "t1", "made-up"), /not supported/);
 });

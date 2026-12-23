@@ -32,7 +32,7 @@ async function piOf({ dir }: Rig): Promise<any> {
 
 /** Who holds the space according to the document. */
 const holder = ({ dir }: Rig) =>
-  JSON.parse(readFileSync(join(dir, "doc-dogr-pi-commander.sp-home.json"), "utf8")).value.holder;
+  JSON.parse(readFileSync(join(dir, "doc-dogr-pi-commander.json"), "utf8")).value.spaces["sp-home"] ?? null;
 
 test("dgrm: claims the space, starts pi locked down, refuses a second one, and gives the space back", async () => {
   const r = rig();
@@ -83,7 +83,7 @@ test("dgrm: a refusal leaves no claim behind", async () => {
     assert.match(old.said, /1\.11\.0 or newer/);
     assert.match((await start(r.env, ["--tools", "bash"]).ended).said, /not allowed/);
     assert.match((await start({ ...r.env, HC_TERMINAL_ID: "t5" }).ended).said, /no space/);
-    assert.equal(existsSync(join(r.dir, "doc-dogr-pi-commander.sp-home.json")), false);
+    assert.equal(existsSync(join(r.dir, "doc-dogr-pi-commander.json")), false);
   } finally {
     r.remove();
   }

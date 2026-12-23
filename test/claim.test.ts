@@ -3,10 +3,11 @@ import { test } from "node:test";
 import { DgrsError } from "../src/backend.ts";
 import { type Claim, type ClaimDoc, SpaceTaken, claimSpace, holdsSpace, releaseSpace } from "../src/claim.ts";
 
-/** A document in memory with the version check of the backend. */
+/** A document in memory with the version check of the backend, seen from the space `one`. */
 function memory(value: unknown = null): ClaimDoc & { value: any } {
   let version = value === null ? 0 : 1;
   return {
+    space: "one",
     value,
     async get() {
       return { version, value: this.value };
@@ -43,6 +44,16 @@ test("claimSpace: a claim of an unknown form is not overwritten", async () => {
   const doc = memory({ schema: "dogr-pi-commander.claim/9" });
   await assert.rejects(claimSpace(doc, by("a"), dead), /another version/);
   assert.deepEqual(doc.value, { schema: "dogr-pi-commander.claim/9" });
+});
+
+test("spaces: each has a commander of its own in the same document, and what is left behind is cleared away", async () => {
+  const one = memory();
+  const two: ClaimDoc = { space: "two", get: () => one.get(), set: (version, value) => one.set(version, value) };
+  await Promise.all([claimSpace(one, by("a"), alive), claimSpace(two, by("b"), alive)]);
+  // This form is what Dogr Desktop reads.
+  assert.deepEqual(one.value, { schema: "dogr-pi-commander.claims/1", spaces: { one: by("a"), two: by("b") } });
+  await Promise.all([releaseSpace(one, "a"), claimSpace({ ...two, space: "three" }, by("c"), async (holder) => holder.token === "a")]);
+  assert.deepEqual(Object.keys(one.value.spaces), ["three"]);
 });
 
 test("holdsSpace: nobody holds an unwritten document", async () => {
