@@ -1,0 +1,95 @@
+// Made-up data and stand-ins for the tests. Nothing here comes from a real computer.
+
+import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { fileURLToPath } from "node:url";
+import type { Env } from "../src/backend.ts";
+import type { World, WorldPane } from "../src/world.ts";
+
+/**
+ * Makes a pane.
+ *
+ * @param native - the id of its terminal
+ * @param more - fields that differ from the usual ones
+ * @returns the pane
+ */
+export function pane(native: string, more: Partial<WorldPane> = {}): WorldPane {
+  return {
+    id: { native },
+    cwd: "/work/app",
+    foreground: { name: "zsh", cwd: "/work/app" },
+    activity: { state: "unknown", failed: false },
+    labels: {},
+    ...more,
+  };
+}
+
+/**
+ * A backend with the space `sp-home` (t1, t2, t3), the space `sp-other` (t4), a terminal without a space (t5), and a connected
+ * computer that uses the id t1 as well.
+ *
+ * @returns the picture
+ */
+export function world(): World {
+  return {
+    machines: [
+      {
+        id: { machine: "remote" },
+        origin: "ssh",
+        workspaces: [{ id: { native: "sp-remote" }, label: "remote", tabs: [{ label: "1", panes: [pane("t1"), pane("t9")] }] }],
+      },
+      {
+        id: { machine: "local" },
+        origin: "host",
+        workspaces: [
+          {
+            id: { native: "sp-home" },
+            label: "app",
+            tabs: [
+              { label: "1", panes: [pane("t1"), pane("t2", { activity: { state: "working" } })] },
+              { label: "2", panes: [pane("t3", { labels: { "dogr.commander": "sp-home" } })] },
+            ],
+          },
+          { id: { native: "sp-other" }, label: "secret", tabs: [{ label: "1", panes: [pane("t4")] }] },
+          { id: { native: "herdr-core" }, implicit: true, tabs: [{ label: "1", panes: [pane("t5")] }] },
+        ],
+      },
+    ],
+  };
+}
+
+/** A folder with a world for the stand-in of dgrs, and the environment of a terminal in it. */
+export interface Rig {
+  /** The folder; the stand-ins keep their files in it. */
+  dir: string;
+  /** The environment of terminal t1. */
+  env: Env;
+  /** Removes the folder. */
+  remove(): void;
+}
+
+/**
+ * Sets up the stand-ins `fake-dgrs.mjs` and `fake-pi.mjs`.
+ *
+ * @returns the folder and the environment
+ */
+export function rig(): Rig {
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-test-"));
+  writeFileSync(join(dir, "world.json"), JSON.stringify(world()));
+  const at = (name: string) => fileURLToPath(new URL(name, import.meta.url));
+  for (const name of ["fake-dgrs.mjs", "fake-pi.mjs"]) chmodSync(at(name), 0o755);
+  return {
+    dir,
+    env: {
+      PATH: process.env.PATH,
+      HOME: dir,
+      FAKE_DIR: dir,
+      DOGR_DGRS: at("fake-dgrs.mjs"),
+      DOGR_PI: at("fake-pi.mjs"),
+      HC_TERMINAL_ID: "t1",
+      HC_TERMINAL_SOCKET: "/made-up/core.sock",
+    },
+    remove: () => rmSync(dir, { recursive: true, force: true }),
+  };
+}

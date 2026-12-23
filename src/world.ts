@@ -1,0 +1,150 @@
+// Reads the picture that `dgrs shell world` prints. Only the fields the commander needs are named here.
+
+/** A terminal as dgrs shows it. */
+export interface WorldPane {
+  /** The id; `native` is the short one (`t1`). */
+  id: { native: string };
+  /** The folder the terminal was started in or moved to. */
+  cwd?: string;
+  /** The title the program set, if any. */
+  title?: string;
+  /** The program in front. */
+  foreground?: { name?: string; cwd?: string };
+  /** What the backend knows about an agent in the terminal. */
+  activity?: { state?: string; failed?: boolean; since?: number };
+  /** The labels on the terminal. */
+  labels?: Record<string, string>;
+}
+
+/** A space with its tabs. */
+export interface WorldSpace {
+  /** The id; `native` is the value of the label `herdr.space`. */
+  id: { native: string };
+  /** The name a person sees. */
+  label?: string;
+  /** True for the place where terminals without a space are collected. */
+  implicit?: boolean;
+  /** The tabs with their panes. */
+  tabs: { label?: string; panes: WorldPane[] }[];
+}
+
+/** Everything a backend shows. */
+export interface World {
+  /** The computers; `origin` is `host` for the one the backend runs on. */
+  machines: { id: { machine: string }; origin?: string; workspaces: WorldSpace[] }[];
+}
+
+/** The space a commander belongs to. */
+export interface Home {
+  /** The id of the computer. */
+  machine: string;
+  /** The id of the space. */
+  space: string;
+}
+
+/** What the commander says about one pane. */
+export interface PaneFacts {
+  /** The id of the terminal. */
+  terminal: string;
+  /** The name of the tab. */
+  tab: string;
+  /** The name of the program in front. Its arguments are left out: they can hold a password or a token. */
+  program: string;
+  /** The folder the program works in. */
+  folder: string;
+  /** The title the program set, or an empty text. */
+  title: string;
+  /** `idle`, `working`, `blocked`, `done` or `unknown`. */
+  state: string;
+  /** Whether the last turn of the agent failed. */
+  failed: boolean;
+  /** Whose pane it is: the commander's own, an agent it directs, or one of the user. */
+  owner: "commander" | "directed" | "user";
+}
+
+/** The label on every terminal the commander starts; its value is the id of the home space. */
+export const DIRECTED_LABEL = "dogr.commander";
+
+/** The longest text that is taken over from a pane. */
+const MAX_TEXT = 160;
+
+/**
+ * Makes one harmless line of a text that a program chose: no control characters, no line breaks, limited length.
+ *
+ * @param text - the text, if there is any
+ * @returns the line, or an empty text
+ */
+// TEST:world.test.ts[oneLine]
+export function oneLine(text: string | undefined): string {
+  const line = (text ?? "").replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, " ").replace(/ +/g, " ").trim();
+  return line.length > MAX_TEXT ? `${line.slice(0, MAX_TEXT - 3)}...` : line;
+}
+
+/**
+ * Finds the space a terminal is in. Only the backend's own computer is searched, because terminals of connected computers use the
+ * same short ids.
+ *
+ * @param world - the picture
+ * @param terminal - the id of the terminal
+ * @returns the space
+ * @throws Error when the terminal is not there, or belongs to no space
+ */
+// TEST:world.test.ts[findHome]
+export function findHome(world: World, terminal: string): Home {
+  for (const machine of world.machines.filter((m) => m.origin === "host")) {
+    for (const space of machine.workspaces) {
+      if (!space.tabs.some((tab) => tab.panes.some((pane) => pane.id.native === terminal))) continue;
+      if (space.implicit) throw new Error("This terminal belongs to no space. Start the commander in a pane of a space.");
+      return { machine: machine.id.machine, space: space.id.native };
+    }
+  }
+  throw new Error(`The backend does not show this terminal (${terminal}).`);
+}
+
+/**
+ * Tells whether a terminal still exists on the backend's own computer, in whatever space.
+ *
+ * @param world - the picture
+ * @param terminal - the id of the terminal
+ * @returns true when it is there
+ */
+// TEST:world.test.ts[hasTerminal]
+export function hasTerminal(world: World, terminal: string): boolean {
+  return world.machines.some(
+    (m) =>
+      m.origin === "host" &&
+      m.workspaces.some((s) => s.tabs.some((t) => t.panes.some((pane) => pane.id.native === terminal))),
+  );
+}
+
+/**
+ * Lists the panes of one space and nothing else.
+ *
+ * @param world - the picture
+ * @param home - the space
+ * @param self - the id of the commander's own terminal
+ * @returns the name of the space and its panes
+ * @throws Error when the space is gone
+ */
+// TEST:world.test.ts[factsOf]
+export function factsOf(world: World, home: Home, self: string): { name: string; panes: PaneFacts[] } {
+  const machine = world.machines.find((m) => m.id.machine === home.machine);
+  const space = machine?.workspaces.find((s) => s.id.native === home.space);
+  if (!space) throw new Error("The space of this commander is gone.");
+  const panes = space.tabs.flatMap((tab) =>
+    tab.panes.map((pane): PaneFacts => {
+      const directed = pane.labels?.[DIRECTED_LABEL] === home.space;
+      return {
+        terminal: pane.id.native,
+        tab: oneLine(tab.label),
+        program: oneLine(pane.foreground?.name) || "unknown",
+        folder: oneLine(pane.foreground?.cwd ?? pane.cwd),
+        title: oneLine(pane.title),
+        state: oneLine(pane.activity?.state) || "unknown",
+        failed: pane.activity?.failed === true,
+        owner: pane.id.native === self ? "commander" : directed ? "directed" : "user",
+      };
+    }),
+  );
+  return { name: oneLine(space.label) || home.space, panes };
+}

@@ -1,0 +1,86 @@
+// Runs the real start command with stand-ins for dgrs and pi.
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import type { Env } from "../src/backend.ts";
+import { type Rig, rig } from "./fixture.ts";
+
+/** Starts dgrm and collects what it says until it ends. */
+function start(env: Env, args: string[] = []) {
+  const program = fileURLToPath(new URL("../bin/dgrm.ts", import.meta.url));
+  const child = spawn(process.execPath, [program, ...args], { env: env as NodeJS.ProcessEnv });
+  let said = "";
+  child.stdout.on("data", (data) => (said += data));
+  child.stderr.on("data", (data) => (said += data));
+  const ended = new Promise<{ code: number | null; said: string }>((resolve) =>
+    child.on("close", (code) => resolve({ code, said })),
+  );
+  return { child, ended };
+}
+
+/** Waits until the stand-in for pi runs and returns what it noted. */
+async function piOf({ dir }: Rig): Promise<any> {
+  for (let i = 0; i < 500 && !existsSync(join(dir, "pi.json")); i++) await sleep(20);
+  return JSON.parse(readFileSync(join(dir, "pi.json"), "utf8"));
+}
+
+/** Who holds the space according to the document. */
+const holder = ({ dir }: Rig) =>
+  JSON.parse(readFileSync(join(dir, "doc-dogr-pi-commander.sp-home.json"), "utf8")).value.holder;
+
+test("dgrm: claims the space, starts pi locked down, refuses a second one, and gives the space back", async () => {
+  const r = rig();
+  try {
+    const first = start(r.env, ["--model", "made/up"]);
+    const pi = await piOf(r);
+    assert.deepEqual(pi.args.slice(0, 4), ["-ne", "-ns", "-nbt", "-e"]);
+    assert.deepEqual(pi.args.slice(-2), ["--model", "made/up"]);
+    assert.deepEqual([pi.machine, pi.space], ["local", "sp-home"]);
+    assert.equal(holder(r).token, pi.token);
+
+    const second = await start({ ...r.env, HC_TERMINAL_ID: "t2" }).ended;
+    assert.equal(second.code, 1);
+    assert.match(second.said, /already has a commander, in terminal t1/);
+
+    writeFileSync(join(r.dir, "stop"), "7");
+    assert.equal((await first.ended).code, 7);
+    assert.equal(holder(r), null);
+  } finally {
+    writeFileSync(join(r.dir, "stop"), "0");
+    r.remove();
+  }
+});
+
+test("dgrm: takes over after a commander that was killed", async () => {
+  const r = rig();
+  try {
+    const first = start(r.env);
+    const pi = await piOf(r);
+    first.child.kill("SIGKILL");
+    writeFileSync(join(r.dir, "stop"), "0");
+    await first.ended;
+    assert.equal(holder(r).token, pi.token);
+    assert.equal((await start({ ...r.env, HC_TERMINAL_ID: "t2" }).ended).code, 0);
+    assert.equal(holder(r), null);
+  } finally {
+    r.remove();
+  }
+});
+
+test("dgrm: a refusal leaves no claim behind", async () => {
+  const r = rig();
+  try {
+    const old = await start({ ...r.env, FAKE_PI_VERSION: "1.10.0" }).ended;
+    assert.match(old.said, /1\.11\.0 or newer/);
+    assert.match((await start(r.env, ["--tools", "bash"]).ended).said, /not allowed/);
+    assert.match((await start({ ...r.env, HC_TERMINAL_ID: "t5" }).ended).said, /no space/);
+    assert.equal(existsSync(join(r.dir, "doc-dogr-pi-commander.sp-home.json")), false);
+  } finally {
+    r.remove();
+  }
+});

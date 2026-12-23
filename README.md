@@ -4,7 +4,8 @@
 the commander of a space in [Dogr Desktop](https://github.com/mithyer/dogr-desktop); it works out what you want, starts a pi
 agent for each role with a model you chose, watches them, and reports back.
 
-> **State: design stage.** There is no program to run yet. The draft is in [docs/design.md](docs/design.md).
+> **State: first step (M1).** The commander starts, claims its space and tells you what runs there. It cannot direct agents yet.
+> The plan is in [docs/design.md](docs/design.md).
 
 ## The idea
 
@@ -19,6 +20,27 @@ agent for each role with a model you chose, watches them, and reports back.
 
 Every agent runs in a pane of its own, so you can watch it and take over at any time. The commander works on the panes through
 `dgrs`, the command-line tool of [Dogr Shell](https://github.com/mithyer/dogr-shell).
+
+## Try it
+
+You need Node.js 22.19 or newer, pi 1.11.0 or newer with a model you are logged in to, and a pane of a space in Dogr Desktop.
+
+```sh
+git clone https://github.com/mithyer/dogr-pi-commander.git
+cd dogr-pi-commander
+./bin/dgrm.ts
+```
+
+`dgrm --help` lists the options. Leave pi as usual and the space is free again. The start command runs pi without your own
+extensions and skills, because any of them could bring a tool that writes.
+
+## Develop
+
+| Purpose | Command |
+|---|---|
+| Install the type checker and pi's types | `npm install --ignore-scripts` |
+| Check the types | `npm run check` |
+| Run the tests (stand-ins for dgrs and pi, no model) | `npm test` |
 
 ## License
 

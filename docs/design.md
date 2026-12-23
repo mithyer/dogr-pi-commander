@@ -5,7 +5,7 @@ tried or read in the code or the documentation.
 
 ## 1. Requirements (asked)
 
-1. The name is `dogr-pi-commander` (first `dogr-commander`, renamed the same day). It is made for Dogr Desktop.
+1. The name is `dogr-pi-commander` (first `dogr-commander`, renamed the same day); its command is `dgrm`. It is made for Dogr Desktop.
 2. **Pi only.** The commander and every agent it directs are pi. There is no layer for other coding agents.
 3. It is tied to dogr-shell and knows it well: panes, worktrees, starting agents.
 4. A space has at most one commander, and the commander works in that space.
@@ -36,7 +36,7 @@ provider of the user's own. What it gives: exact states, structured results and 
 
 | Part | What it is | Runs in |
 |---|---|---|
-| **start command** `dogr-pi-commander` | Claims the space, then starts the installed pi with fixed flags, so that none can be forgotten | One pane of the home space |
+| **start command** `dgrm` | Claims the space, then starts the installed pi with fixed flags, so that none can be forgotten | One pane of the home space |
 | **commander extension** | The tools of section 5, the rules for directing, the scope check, the ledger, waking the model | The pi of the start command |
 | **worker extension** | A pi extension that is loaded into every agent the commander starts | Each agent's own pane |
 
@@ -188,8 +188,21 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 | M3 roles | Role settings with several models, the worktree decision, the whole loop with its limits | A small real change goes through all three roles without a worktree; of two tasks at the same time the second gets one; a failing first model is replaced by the second |
 | M4 desktop | Start it from the space card, see that a space has one, edit the roles on the settings page | Checked in the window |
 
+### State of M1 (2026-12-23)
+
+Built. **Checked** on a scratch herdr-core 0.1.23 with dgrs 0.2.5, pi 1.11.0 and a real model: the commander claimed its space and
+listed its two panes, a terminal of another space was not shown, a second commander was refused, and leaving pi freed the space.
+Asked to write a file, it said that it cannot, and no file appeared. The tests use stand-ins and call no model.
+
+- The start command finds its backend by the socket in its own terminal's environment (`HC_TERMINAL_SOCKET`,
+  `DGRN_TERMINAL_SOCKET`), never by the connection `dgrs use` made current: ids like `t1` exist in every backend.
+- A claim counts as left behind when its start command or its terminal is gone.
+- Program arguments are not shown to the model, because they can hold a password.
+
 ## 10. Not checked yet
 
+- The commander on dogr-backend. The code names its variables, but only herdr-core was tried.
 - How the worker extension hands states and reports to the commander: files in the commander's state folder, or a local socket.
-- How the package is installed, and whether the desktop ships it.
+- How the package is installed, and whether the desktop ships it. It runs from a checkout now; Node.js does not run TypeScript files
+  below `node_modules`, so an npm package needs a build step.
 - A space on another machine. Version 1 assumes the commander runs where the backend runs.

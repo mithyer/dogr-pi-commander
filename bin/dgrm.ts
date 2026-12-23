@@ -1,0 +1,103 @@
+#!/usr/bin/env node
+// The start command: claims the space of this terminal, runs pi as its commander, and gives the space back afterwards.
+
+import { spawn, spawnSync } from "node:child_process";
+import { randomUUID } from "node:crypto";
+import { constants } from "node:os";
+import { fileURLToPath } from "node:url";
+import { type Claim, claimSpace, releaseSpace } from "../src/claim.ts";
+import { OLDEST_PI, handOver, isSupportedPi, piArguments } from "../src/launch.ts";
+import { openScope } from "../src/scope.ts";
+
+/** Printed for `--help`. */
+const HELP = `Usage: dgrm [--provider NAME] [--model PATTERN] [--thinking LEVEL] [--session ID | --continue | --resume]
+
+Starts the commander of the space this terminal is in. A space has at most one.
+
+Environment:
+  DOGR_DGRS               path of dgrs, when it is not found by itself
+  DOGR_PI                 path of pi (default: pi)
+  DOGR_COMMANDER_BACKEND  herdr or dogr-backend, when a terminal belongs to both
+`;
+
+/**
+ * Tells whether a process of this computer still runs.
+ *
+ * @param pid - its id
+ * @returns true when it does, also when it belongs to another user
+ */
+function processRuns(pid: number): boolean {
+  try {
+    process.kill(pid, 0);
+    return true;
+  } catch (error) {
+    return (error as NodeJS.ErrnoException).code === "EPERM";
+  }
+}
+
+/**
+ * Runs pi in this terminal until it ends.
+ *
+ * @param program - the path of pi
+ * @param args - its arguments
+ * @param env - variables to add to the environment
+ * @returns the exit status
+ */
+function runPi(program: string, args: string[], env: NodeJS.ProcessEnv): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(program, args, { stdio: "inherit", env: { ...process.env, ...env } });
+    // Ctrl-C goes to both processes. pi decides what it means; this one has to stay to give the space back.
+    process.on("SIGINT", () => {});
+    for (const signal of ["SIGTERM", "SIGHUP"] as const) process.on(signal, () => child.kill(signal));
+    child.on("error", reject);
+    child.on("exit", (code, signal) => resolve(code ?? 128 + (signal ? constants.signals[signal] : 0)));
+  });
+}
+
+/**
+ * Does the whole job.
+ *
+ * @param extra - the options from the command line
+ * @returns the exit status
+ */
+async function main(extra: string[]): Promise<number> {
+  if (extra.includes("--help") || extra.includes("-h")) {
+    process.stdout.write(HELP);
+    return 0;
+  }
+  const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+  const args = piArguments(at("../extensions/commander.ts"), at("../prompts/commander.md"), extra);
+
+  // Everything that can be refused is checked before the claim, so that a refusal leaves nothing behind.
+  const program = process.env.DOGR_PI || "pi";
+  const asked = spawnSync(program, ["--version"], { encoding: "utf8", timeout: 20_000 });
+  if (asked.error) throw new Error(`pi cannot be started: ${asked.error.message}`);
+  if (!isSupportedPi(`${asked.stdout}${asked.stderr}`)) throw new Error(`pi ${OLDEST_PI} or newer is needed.`);
+
+  const scope = await openScope(process.env);
+  const mine: Claim = { terminal: scope.terminal, pid: process.pid, token: randomUUID(), since: Date.now() };
+  // Both must be gone before a claim counts as left behind: a terminal id can be used again, and so can a process id.
+  await claimSpace(
+    scope.claimDoc(),
+    mine,
+    async (holder) => processRuns(holder.pid) && (await scope.terminalExists(holder.terminal)),
+  );
+  try {
+    return await runPi(program, args, handOver(scope.home, mine.token));
+  } finally {
+    await releaseSpace(scope.claimDoc(), mine.token).catch((error: Error) => {
+      // Not fatal: the next commander sees that this process is gone and takes the space over.
+      process.stderr.write(`dgrm: the space was not given back: ${error.message}\n`);
+    });
+  }
+}
+
+main(process.argv.slice(2)).then(
+  (status) => {
+    process.exitCode = status;
+  },
+  (error: Error) => {
+    process.stderr.write(`dgrm: ${error.message}\n`);
+    process.exitCode = 1;
+  },
+);
