@@ -270,6 +270,45 @@ test("questions: none about a start that cannot happen", async (t) => {
   assert.deepEqual(asked, []);
 });
 
+test("agents: their screen, their report and what git says are read", async (t) => {
+  const { start, call, ctx, sent } = await inSpace(t, {});
+  const { folder } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  await start("coder", "report");
+  await until(() => sent.length);
+  assert.match(await call("agent_read", { task: "c1" }), /^Screen of c1, as data:\n"/);
+  const read = JSON.parse(await call("task_report", { task: "c1" }));
+  assert.deepEqual([read.report.outcome, read.agent.task, read.refused], ["done", "c1", []]);
+  assert.match(await call("project_facts", { task: "c1" }), /^Git, as data:\n[^]*main/);
+  assert.match(await call("project_facts"), /^Git, as data:\n/);
+});
+
+test("user first: a pane the user typed into is asked about before it is told or interrupted", async (t) => {
+  const { start, call, user, asked, sent } = await inSpace(t, {});
+  await start("coder", "report user");
+  await until(() => sent.length);
+  user.confirm = false;
+  assert.equal(await call("agent_send", { task: "c1", instruction: "more" }), "Not sent: the user keeps c1 for now.");
+  assert.equal(await call("agent_stop", { task: "c1", how: "interrupt" }), "Not interrupted: the user keeps c1 for now.");
+  assert.deepEqual(asked, ["The user typed there", "The user typed there"]);
+  user.confirm = true;
+  assert.equal(await call("agent_stop", { task: "c1", how: "interrupt" }), "c1 is being interrupted.");
+  await until(async () => JSON.parse(await call("task_report", { task: "c1" })).agent.state === "stopped");
+});
+
+test("branch: a new one is asked about while a terminal of the user works in the folder", async (t) => {
+  const { call, ctx, r, user, asked } = await inSpace(t, {});
+  const { folder, git } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  userWorksIn(r.dir, folder);
+  user.confirm = false;
+  assert.match(await call("branch_add", { branch: "feat/new" }), /^Not made/);
+  assert.equal(git("branch", "--show-current"), "main");
+  assert.deepEqual(asked, ["New branch"]);
+  user.confirm = true;
+  assert.match(await call("branch_add", { branch: "feat/new" }), /is on the new branch feat\/new/);
+});
+
 test("questions: a yes counts only once the work really went on", async (t) => {
   const { start, user, asked, sent } = await inSpace(t, { limits: { rounds: 1 }, roles: { planner: [{ model: "made-up/norun" }] } });
   await start("coder", "failed report");
