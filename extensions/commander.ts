@@ -32,6 +32,9 @@ const TOOLS = new Set([
 /** How often the logs of the agents are looked at, in milliseconds. This reads small local files and calls no model. */
 const LOOK_EVERY = 1_000;
 
+/** How long the watch waits before it tries again to open a space that could not be opened, in milliseconds. */
+const OPEN_AGAIN_AFTER = 5_000;
+
 /** The time limit that counts while the settings cannot be read. */
 const LATE_WITHOUT_SETTINGS = { minutes: 30 };
 
@@ -96,6 +99,8 @@ export default function commander(pi: ExtensionAPI): void {
   let userSpoke = Date.now();
   /** The last mistake in the settings that was shown, so that it is not shown every second. */
   let mistake = "";
+  /** The last thing that kept the watch from looking, so that it is shown once as well. */
+  let trouble = "";
 
   /** The file with the settings of the user. */
   const file = settingsFile(process.env);
@@ -125,14 +130,16 @@ export default function commander(pi: ExtensionAPI): void {
   /**
    * Asks the user before the work goes on after too many failures. Plain code asks, so that the model cannot go round in circles.
    *
-   * @returns whether it may go on
+   * @returns undefined when the user wants to stop, else what to call once the work really went on: only then does a yes count as
+   *   the user's last word on the failures, so that a start that fails is asked about again
    */
-  const mayGoOn = async (crew: Crew, ctx: ExtensionContext): Promise<boolean> => {
+  // TEST:extension.test.ts[failures, a yes counts]
+  const mayGoOn = async (crew: Crew, ctx: ExtensionContext): Promise<(() => void) | undefined> => {
     const failed = crew.failedRounds(userSpoke);
-    if (failed < readSettings(file).limits.rounds) return true;
-    const go = await ctx.ui.confirm("Several failures", `${failed} results in a row are failures. Let the agents go on?`);
-    if (go) userSpoke = Date.now();
-    return go;
+    if (failed < readSettings(file).limits.rounds) return () => {};
+    if (!(await ctx.ui.confirm("Several failures", `${failed} results in a row are failures. Let the agents go on?`))) return undefined;
+    const at = Date.now();
+    return () => void (userSpoke = Math.max(userSpoke, at));
   };
 
   /** Opens the space and makes sure that the start command claimed it for this very pi. */
@@ -148,6 +155,17 @@ export default function commander(pi: ExtensionAPI): void {
       env: process.env,
     });
     return { scope, crew, trees: new Worktrees(scope, process.env) };
+  };
+
+  /** Gives the space and its agents. A try that failed is forgotten, so that the next call tries again. */
+  // TEST:extension.test.ts[opened later]
+  const parts = (): Promise<Parts> => {
+    if (opened) return opened;
+    const opening = (opened = open());
+    opening.catch(() => {
+      if (opened === opening) opened = undefined;
+    });
+    return opening;
   };
 
   /** Shows the agents in the footer and wakes the model when one of them needs it. */
@@ -171,17 +189,40 @@ export default function commander(pi: ExtensionAPI): void {
   };
 
   pi.on("session_start", async (_event, ctx) => {
-    opened = open();
-    try {
-      const { scope, crew } = await opened;
-      const { name } = await scope.status();
-      crew.prune();
-      // What happened while no commander ran is only shown: opening one must not start work, or cost, by itself.
-      look(name, crew, ctx, false);
-      timer = setInterval(() => look(name, crew, ctx, true), LOOK_EVERY);
-    } catch (error) {
-      ctx.ui.notify(`Commander: ${(error as Error).message}`, "error");
-    }
+    clearInterval(timer);
+    /** The name of the space, once it was looked at for the first time. */
+    let name: string | undefined;
+    /** Whether a look is under way; opening a space can take longer than the time between two looks. */
+    let looking = false;
+    /** When to try again after a space could not be opened. */
+    let notBefore = 0;
+
+    // Nothing here may throw: an error in a timer would end the commander.
+    const watch = async () => {
+      if (looking || Date.now() < notBefore) return;
+      looking = true;
+      try {
+        const { scope, crew } = await parts();
+        if (name === undefined) {
+          const found = (await scope.status()).name;
+          crew.prune();
+          // What happened while no commander ran is only shown: opening one must not start work, or cost, by itself.
+          look(found, crew, ctx, false);
+          name = found;
+        } else {
+          look(name, crew, ctx, true);
+        }
+        trouble = "";
+      } catch (error) {
+        if (!opened) notBefore = Date.now() + OPEN_AGAIN_AFTER;
+        const { message } = error as Error;
+        if (trouble !== message) ctx.ui.notify(`Commander: ${(trouble = message)}`, "error");
+      } finally {
+        looking = false;
+      }
+    };
+    timer = setInterval(() => void watch(), LOOK_EVERY);
+    await watch();
   });
 
   pi.on("session_shutdown", async () => clearInterval(timer));
@@ -260,8 +301,7 @@ export default function commander(pi: ExtensionAPI): void {
       // A model may ask for a worktree and for the agent in it at once, and the second needs the first.
       executionMode: "sequential",
       async execute(_id, params, _signal, _update, ctx) {
-        opened ??= open();
-        return { content: [{ type: "text", text: await run(await opened, params, ctx) }], details: undefined };
+        return { content: [{ type: "text", text: await run(await parts(), params, ctx) }], details: undefined };
       },
     });
   };
@@ -275,10 +315,13 @@ export default function commander(pi: ExtensionAPI): void {
    * @returns the folder, and its worktree when it is one
    * @throws Error when the place is gone
    */
-  // TEST:extension.test.ts[worktree]
+  // TEST:extension.test.ts[worktree, cannot happen]
   const placeOf = ({ crew, trees }: Parts, params: { worktree?: string; checks?: string }, home: string): { folder: string; tree?: Worktree } => {
     if (params.worktree) {
       const tree = trees.find(params.worktree);
+      const done = params.checks ? crew.report(params.checks).agent.folder : tree.folder;
+      // Somewhere else the debugger would look at other files than those the work is in.
+      if (done !== tree.folder) throw new Error(`${params.checks} worked in ${done}, not in the worktree ${params.worktree}.`);
       return { folder: tree.folder, tree };
     }
     // Work is checked where it was done, also when the model forgets to say so.
@@ -286,6 +329,21 @@ export default function commander(pi: ExtensionAPI): void {
     const tree = trees.list().find((each) => each.folder === folder);
     if (!tree && folder !== home) throw new Error(`${params.checks} worked in ${folder}, which is neither your folder nor one of your worktrees any more.`);
     return { folder, ...(tree ? { tree } : {}) };
+  };
+
+  /**
+   * Counts the user's own agents that are working in the checkout a folder belongs to.
+   *
+   * @param scope - the space
+   * @param folder - the folder
+   * @returns their number
+   */
+  // TEST:extension.test.ts[branch, somebody else works]
+  const usersAt = async (scope: SpaceScope, folder: string): Promise<number> => {
+    const { panes } = await scope.status();
+    // A change of files concerns the whole checkout, not only the folder that was named.
+    const top = (await scope.repository(folder))?.top ?? folder;
+    return panes.filter((pane) => pane.owner === "user" && pane.state === "working" && within(pane.folder, top)).length;
   };
 
   /** The parameter that names an agent. */
@@ -345,23 +403,38 @@ export default function commander(pi: ExtensionAPI): void {
       const { title, instruction, checks } = params;
       const role: Role = params.role;
       const { roles, limits } = readSettings(file);
-      if (!(await mayGoOn(crew, ctx))) return "Not started: the user wants to stop after these failures. Ask how to go on.";
+      // What cannot happen is refused first; only then is the user asked anything.
       if (params.model !== undefined && !isModelName(params.model)) throw new Error("This model name is not usable. It looks like provider/id.");
-      const wanted: Choice[] = params.model ? [{ model: params.model }] : roles[role].length ? roles[role] : own(ctx);
+      const set = roles[role].length ? roles[role] : own(ctx);
+      const wanted: Choice[] = params.model ? [{ model: params.model }] : set;
       const author = checks ? crew.report(checks).agent.model : undefined;
       const models = orderFor(wanted, author).filter((choice) => usable(ctx, choice));
       if (models.length === 0) {
         throw new Error(`pi knows none of these models or has no login for them: ${wanted.map(({ model }) => model).join(", ") || "none set"}. Tell the user; /roles changes them.`);
       }
       const { folder, tree } = placeOf(parts, params, ctx.cwd);
+      crew.room(role, folder, limits);
       const git = await scope.folderFacts(folder);
-      // Asked by plain code, so that the model cannot decide it for the user: these changes could end up in a commit of the coder.
-      if (role === "coder" && git && git.changed > 0) {
-        const go = await ctx.ui.confirm(
-          "Uncommitted changes",
-          `${git.changed} file(s) in ${folder} have changes that are not committed. Start a coder there anyway?`,
-        );
-        if (!go) return "Not started: the user does not want a coder next to the uncommitted changes. Ask how to go on.";
+
+      // Asked by plain code, so that the model cannot decide any of this for the user.
+      const wentOn = await mayGoOn(crew, ctx);
+      if (!wentOn) return "Not started: the user wants to stop after these failures. Ask how to go on.";
+      if (params.model && !set.some(({ model }) => model === params.model)) {
+        const go = await ctx.ui.confirm("Another model", `${params.model} is not among your models for a ${role}. Use it for this task?`);
+        if (!go) return "Not started: the user does not want this model. Leave out the parameter model, or ask which one.";
+      }
+      // A coder and a debugger change files. Both ask: others could be changing them, and changes could end up in a commit.
+      if (role !== "planner") {
+        const working = await usersAt(scope, folder);
+        const reasons = [
+          ...(git?.changed ? [`${git.changed} file(s) in ${folder} have changes that are not committed.`] : []),
+          ...(working ? [`${working} agent(s) of yours are working in ${folder}.`] : []),
+        ];
+        if (reasons.length) {
+          const title = git?.changed ? "Uncommitted changes" : "Agents at work";
+          const go = await ctx.ui.confirm(title, `${reasons.join(" ")} Start a ${role} there anyway?`);
+          if (!go) return `Not started: the user does not want a ${role} there now. Ask how to go on, or use a worktree.`;
+        }
       }
       const agent = await crew.start({
         ...{ role, title, instruction, folder, models, limits },
@@ -369,6 +442,7 @@ export default function commander(pi: ExtensionAPI): void {
         ...(checks ? { checks } : {}),
         ...(git ? { git } : {}),
       });
+      wentOn();
       const where = git ? `on branch ${git.branch ?? "(none)"}` : "in a folder without git, so there will be no commit";
       const skipped = wanted.filter((choice) => !models.includes(choice)).map(({ model }) => model);
       return [
@@ -421,10 +495,7 @@ export default function commander(pi: ExtensionAPI): void {
       const git = await scope.folderFacts(ctx.cwd);
       if (!git) throw new Error("Your folder is in no git repository.");
       crew.oneWriter(ctx.cwd);
-      const { panes } = await scope.status();
-      // A new branch changes the files of the whole checkout, not only those of the folder the commander was started in.
-      const top = (await scope.repository(ctx.cwd))?.top ?? ctx.cwd;
-      const working = panes.filter((pane) => pane.owner === "user" && pane.state === "working" && within(pane.folder, top)).length;
+      const working = await usersAt(scope, ctx.cwd);
       // Asked by plain code: the files change under the hands of whoever works there.
       const reasons = [
         ...(git.changed ? [`${git.changed} file(s) have changes that are not committed; they come along.`] : []),
@@ -447,9 +518,12 @@ export default function commander(pi: ExtensionAPI): void {
     { task, instruction: { type: "string", description: "The text. The agent remembers its earlier work on this task" } },
     async ({ crew }, params, ctx) => {
       const agent = crew.report(params.task).agent;
+      crew.canSend(params.task);
       if (!(await mayTouch(agent, ctx))) return `Not sent: the user keeps ${agent.task} for now.`;
-      if (!(await mayGoOn(crew, ctx))) return "Not sent: the user wants to stop after these failures. Ask how to go on.";
+      const wentOn = await mayGoOn(crew, ctx);
+      if (!wentOn) return "Not sent: the user wants to stop after these failures. Ask how to go on.";
       crew.send(params.task, params.instruction);
+      wentOn();
       return `Sent to ${params.task}. End your turn now; you are woken when it needs you.`;
     },
   );

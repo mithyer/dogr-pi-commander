@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import commander, { describe, tell } from "../extensions/commander.ts";
@@ -8,6 +8,7 @@ import type { AgentFacts } from "../src/crew.ts";
 import { handOver } from "../src/launch.ts";
 import { readSettings } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
+import { tasksPlace } from "../src/tasks.ts";
 import { crewRig, repository, until } from "./fixture.ts";
 
 /** Loads the extension into a stand-in for pi and returns what it registered. */
@@ -78,8 +79,11 @@ test("tell: news names facts and no text of the agent", () => {
   assert.match(tell({ agent: { ...agent, state: "working" }, late: 30 }), /more than 30 minutes/);
 });
 
-/** Opens the extension in a space it holds, with stand-ins for the backend, the agents and the user. */
-async function inSpace(t: TestContext, settings: object) {
+/**
+ * Opens the extension in a space it holds, with stand-ins for the backend, the agents and the user. With `hidden` the backend cannot
+ * answer when the session begins, until `show` is called.
+ */
+async function inSpace(t: TestContext, settings: object, { hidden = false } = {}) {
   const r = crewRig(t);
   const file = join(r.dir, "settings.json");
   writeFileSync(file, JSON.stringify(settings));
@@ -95,9 +99,13 @@ async function inSpace(t: TestContext, settings: object) {
   });
   const pi = load();
   const asked: string[] = [];
+  /** What was shown to the user beside the questions, and what the footer said. */
+  const notified: string[] = [];
+  const statuses: string[] = [];
   /** What the user answers: `confirm` to every yes-or-no question, `picks` to the menus in their order. */
   const user = { confirm: true, picks: [] as string[] };
-  const known = ["own/model", "a/one", "a/two"].map((name) => ({ provider: name.split("/")[0]!, id: name.split("/")[1]! }));
+  // The stand-in of dgrs cannot start the last one.
+  const known = ["own/model", "a/one", "a/two", "made-up/norun"].map((name) => ({ provider: name.split("/")[0]!, id: name.split("/")[1]! }));
   const ctx = {
     cwd: r.dir,
     model: known[0],
@@ -107,17 +115,20 @@ async function inSpace(t: TestContext, settings: object) {
       getAvailable: () => known,
     },
     ui: {
-      notify: () => {},
-      setStatus: () => {},
+      notify: (text: string) => notified.push(text),
+      setStatus: (_key: string, text: string) => statuses.push(text),
       confirm: async (title: string) => (asked.push(title), user.confirm),
       select: async (_title: string, options: string[]) => options.find((option) => option.startsWith(user.picks[0] ?? "?") && user.picks.shift()),
     },
   };
+  const world = join(r.dir, "world.json");
+  if (hidden) renameSync(world, `${world}.away`);
+  const show = () => renameSync(`${world}.away`, world);
   await pi.handlers.get("session_start")!({}, ctx);
   t.after(() => pi.handlers.get("session_shutdown")!({}));
   const call = async (name: string, params: object = {}): Promise<string> => (await pi.tools.get(name).execute("1", params, undefined, undefined, ctx)).content[0].text;
   const start = (role: string, instruction: string, more: object = {}) => call("agent_start", { role, title: "made-up", instruction, ...more });
-  return { ...pi, file, ctx, user, asked, call, start };
+  return { ...pi, r, scope, file, ctx, user, asked, notified, statuses, show, call, start };
 }
 
 test("models: the order of the user, another one for the check, and unknown ones are left out", async (t) => {
@@ -236,4 +247,78 @@ test("user first: a pane the user typed into is neither interrupted nor closed w
   assert.deepEqual(asked, ["The user typed there", "The user typed there"]);
   user.confirm = true;
   assert.match(await call("agent_stop", { task: "c1", how: "end" }), /closed/);
+});
+
+/** Puts the pane t2 of the user, which is working, into this folder. */
+function userWorksIn(dir: string, folder: string | undefined): void {
+  const file = join(dir, "world.json");
+  const picture = JSON.parse(readFileSync(file, "utf8"));
+  const pane = picture.machines[1].workspaces[0].tabs[0].panes[1];
+  pane.foreground.cwd = folder ?? "/work/app";
+  writeFileSync(file, JSON.stringify(picture));
+}
+
+test("questions: none about a start that cannot happen", async (t) => {
+  const { start, call, ctx, asked } = await inSpace(t, {});
+  const { folder } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  await start("coder", "work");
+  writeFileSync(join(folder, "a.txt"), "two\n");
+  await assert.rejects(start("coder", "x"), /c1 .* is working in/);
+  await call("worktree_add", { branch: "feat/two" });
+  await assert.rejects(start("debugger", "x", { checks: "c1", worktree: "feat/two" }), /c1 worked in .*, not in the worktree feat\/two/);
+  assert.deepEqual(asked, []);
+});
+
+test("questions: a yes counts only once the work really went on", async (t) => {
+  const { start, user, asked, sent } = await inSpace(t, { limits: { rounds: 1 }, roles: { planner: [{ model: "made-up/norun" }] } });
+  await start("coder", "failed report");
+  await until(() => sent.length);
+  await assert.rejects(start("planner", "x"), /no terminal/);
+  user.confirm = false;
+  assert.match(await start("debugger", "x"), /^Not started: the user wants to stop/);
+  assert.deepEqual(asked, ["Several failures", "Several failures"]);
+});
+
+test("questions: before a coder or debugger starts where somebody else works or changes are not committed", async (t) => {
+  const { start, ctx, r, user, asked } = await inSpace(t, {});
+  const { folder } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  userWorksIn(r.dir, folder);
+  user.confirm = false;
+  assert.match(await start("coder", "work"), /^Not started/);
+  assert.match(await start("planner", "work"), /^Started planner/);
+  userWorksIn(r.dir, undefined);
+  writeFileSync(join(folder, "a.txt"), "two\n");
+  assert.match(await start("debugger", "work"), /^Not started/);
+  assert.deepEqual(asked, ["Agents at work", "Uncommitted changes"]);
+});
+
+test("model: one that the user did not set for the role is asked about", async (t) => {
+  const { start, user, asked } = await inSpace(t, { roles: { coder: [{ model: "a/one" }] } });
+  user.confirm = false;
+  assert.match(await start("coder", "report", { model: "a/two" }), /^Not started/);
+  assert.match(await start("coder", "report", { model: "a/one" }), /^Started coder .* with a\/one/);
+  assert.deepEqual(asked, ["Another model"]);
+});
+
+test("watch: a file of a task that cannot be read is shown once and does not end the commander", async (t) => {
+  const { start, r, scope, notified } = await inSpace(t, {});
+  await start("coder", "work");
+  const notes = join(tasksPlace(r.env, scope.key), "c1", "notes.jsonl");
+  rmSync(notes);
+  mkdirSync(notes);
+  await until(() => notified.some((text) => text.includes("EISDIR")));
+  await new Promise((next) => setTimeout(next, 2_500));
+  assert.equal(notified.filter((text) => text.includes("EISDIR")).length, 1);
+});
+
+test("start: a space that could not be opened at once is opened later", async (t) => {
+  const { call, notified, statuses, show } = await inSpace(t, {}, { hidden: true });
+  assert.match(notified.join(" "), /^Commander: /);
+  await assert.rejects(call("space_status"));
+  show();
+  // The watch tries again by itself, and so does a tool.
+  await until(() => statuses.some((text) => text.startsWith("commander of app")));
+  assert.match(await call("space_status"), /^Space "app"/);
 });

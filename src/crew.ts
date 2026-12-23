@@ -131,12 +131,7 @@ export class Crew {
     git?: FolderFacts;
   }): Promise<AgentFacts> {
     const { role, title, instruction, folder, space, models, limits, checks, git } = wanted;
-    // A resting agent counts as well: its pi is open and its tab takes the user's attention.
-    const open = this.list().filter((agent) => agent.state !== "gone");
-    if (open.length >= limits.agents) {
-      throw new Error(`${open.length} agents are open, which is the limit. End one that is no longer needed: ${open.map((agent) => agent.task).join(", ")}.`);
-    }
-    if (role !== "planner") this.oneWriter(folder);
+    this.room(role, folder, limits);
     const kept = TaskFolder.create(this.#place, {
       ...{ role, title, folder, models, since: Date.now() },
       ...(checks ? { checks: this.#find(checks).task().id } : {}),
@@ -173,6 +168,24 @@ export class Crew {
     throw new Error(`The agent did not start. Its screen, as data:\n${screen.split("\n").slice(-20).join("\n")}`);
   }
 
+  /**
+   * Makes sure that a further agent can start, so that nobody is asked anything about a start that cannot happen.
+   *
+   * @param role - its role
+   * @param folder - the folder it would work in
+   * @param limits - the limits of the user
+   * @throws Error when a limit is reached or another agent is changing the folder
+   */
+  // TEST:crew.test.ts[limit, one writer], extension.test.ts[questions]
+  room(role: Role, folder: string, limits: Limits): void {
+    // A resting agent counts as well: its pi is open and its tab takes the user's attention.
+    const open = this.list().filter((agent) => agent.state !== "gone");
+    if (open.length >= limits.agents) {
+      throw new Error(`${open.length} agents are open, which is the limit. End one that is no longer needed: ${open.map((agent) => agent.task).join(", ")}.`);
+    }
+    if (role !== "planner") this.oneWriter(folder);
+  }
+
   /** @returns every agent that is still there, and those that went without the commander knowing yet */
   // TEST:crew.test.ts[start]
   list(): AgentFacts[] {
@@ -187,10 +200,20 @@ export class Crew {
    */
   // TEST:crew.test.ts[news, one writer]
   send(id: string, instruction: string): void {
-    const folder = this.#here(id);
-    const { role, folder: place } = folder.task();
-    if (role !== "planner") this.oneWriter(place, id);
-    folder.order({ kind: "instruction", text: instruction });
+    this.canSend(id);
+    this.#here(id).order({ kind: "instruction", text: instruction });
+  }
+
+  /**
+   * Makes sure that an agent can be given an instruction now, so that nobody is asked anything about one that cannot be given.
+   *
+   * @param id - the id of its task
+   * @throws Error when the agent is gone or another agent is changing its folder
+   */
+  // TEST:crew.test.ts[one writer]
+  canSend(id: string): void {
+    const { role, folder } = this.#here(id).task();
+    if (role !== "planner") this.oneWriter(folder, id);
   }
 
   /**
@@ -266,34 +289,45 @@ export class Crew {
   // TEST:crew.test.ts[news, late], worker.test.ts[user first]
   news(minutes: number): News[] {
     return this.#open().flatMap((folder): News[] => {
-      if (this.#ending.has(folder.task().id)) return [];
-      const seen = folder.seen();
-      const notes = folder.notes();
-      const fresh = notes.slice(seen.notes);
-      const agent = this.#facts(folder);
-      const gone = agent.state === "gone";
-      const orders = folder.orders();
-      const began = lastInstruction(notes, orders);
-      const taken = notes[began] as Extract<Note, { kind: "took" }> | undefined;
-      // Only the commander's own instruction can be late: a run of the user after it has ended is not.
-      const owed = began > notes.findLastIndex((note) => note.kind === "rest");
-      if (agent.state === "working" && owed && taken && seen.late !== taken.order && Date.now() - taken.at > minutes * 60_000) {
-        // Told once per instruction. The notes stay unread, so that what comes next is still news.
-        folder.markSeen({ ...seen, late: taken.order });
-        return [{ agent, late: minutes }];
+      try {
+        return this.#newsOf(folder, minutes);
+      } catch {
+        // One task that cannot be read must not take the news of the others with it, which count as told by then. `list` reads
+        // the same files and says what is wrong.
+        return [];
       }
-      if (fresh.length === 0 && !gone) return [];
-      folder.markSeen({ ...seen, notes: notes.length, gone });
-      const restAt = notes.findLastIndex((note) => note.kind === "rest" && note.why !== "user");
-      const rest = restAt >= seen.notes ? (notes[restAt] as Extract<Note, { kind: "rest" }>) : undefined;
-      // With more work of the commander under way the agent comes to rest again. That the user took over in the meantime is no such
-      // work: the result of the commander's instruction is told now, or it would never be.
-      if (!gone && (!rest || began > restAt || waits(notes, orders))) return [];
-      const report = fresh.findLast((note) => note.kind === "report")?.report;
-      // The news tells how the commander's own work ended, not what the user did there afterwards.
-      const ended = gone || !rest ? agent : { ...agent, state: rest.why, ...(rest.error ? { error: rest.error } : {}) };
-      return [{ agent: ended, ...(report ? { outcome: report.outcome } : {}) }];
     });
+  }
+
+  /** Collects what happened in one task since the last call, see `news`. */
+  #newsOf(folder: TaskFolder, minutes: number): News[] {
+    if (this.#ending.has(folder.task().id)) return [];
+    const seen = folder.seen();
+    const notes = folder.notes();
+    const fresh = notes.slice(seen.notes);
+    const agent = this.#facts(folder);
+    const gone = agent.state === "gone";
+    const orders = folder.orders();
+    const began = lastInstruction(notes, orders);
+    const taken = notes[began] as Extract<Note, { kind: "took" }> | undefined;
+    // Only the commander's own instruction can be late: a run of the user after it has ended is not.
+    const owed = began > notes.findLastIndex((note) => note.kind === "rest");
+    if (agent.state === "working" && owed && taken && seen.late !== taken.order && Date.now() - taken.at > minutes * 60_000) {
+      // Told once per instruction. The notes stay unread, so that what comes next is still news.
+      folder.markSeen({ ...seen, late: taken.order });
+      return [{ agent, late: minutes }];
+    }
+    if (fresh.length === 0 && !gone) return [];
+    folder.markSeen({ ...seen, notes: notes.length, gone });
+    const restAt = notes.findLastIndex((note) => note.kind === "rest" && note.why !== "user");
+    const rest = restAt >= seen.notes ? (notes[restAt] as Extract<Note, { kind: "rest" }>) : undefined;
+    // With more work of the commander under way the agent comes to rest again. That the user took over in the meantime is no such
+    // work: the result of the commander's instruction is told now, or it would never be.
+    if (!gone && (!rest || began > restAt || waits(notes, orders))) return [];
+    const report = fresh.findLast((note) => note.kind === "report")?.report;
+    // The news tells how the commander's own work ended, not what the user did there afterwards.
+    const ended = gone || !rest ? agent : { ...agent, state: rest.why, ...(rest.error ? { error: rest.error } : {}) };
+    return [{ agent: ended, ...(report ? { outcome: report.outcome } : {}) }];
   }
 
   /**

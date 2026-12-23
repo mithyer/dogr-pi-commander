@@ -83,7 +83,7 @@ kept outside the repository.
 | `agent_start` | Starts the pi of a role with a task and the models of that role | `shell run`; before it a fixed `git status` through `shell exec` | yes |
 | `agent_send` | Gives an instruction to one of its agents | the worker extension | yes |
 | `agent_stop` | Interrupts or ends one of its agents | the worker extension; `shell kill` when it does not react | yes |
-| `project_facts` | Fixed read-only git questions: status, and the commits with their files, since a task began if wanted | `shell exec` | yes |
+| `project_facts` | Fixed read-only git questions: status, and the commits with their files, since a task began if wanted. A long answer is cut and says so | `shell exec` | yes |
 | `worktree_add` | Makes a branch and its folder for a task that runs next to another one (section 7) | `shell exec` with a fixed command | yes |
 | `worktree_remove` | Removes the folder of a worktree it made; the branch stays | `shell exec` with a fixed command | yes |
 | `branch_add` | Makes a new branch in the home folder and switches to it (section 7) | `shell exec` with a fixed command | yes |
@@ -159,7 +159,7 @@ its work, and a planner never is, because it cannot change the project.
 | Tasks that write at the same time and do not depend on each other | The first in the home folder, every further one in a worktree |
 | Tasks that would change the same files, or need each other's result | One after the other. A worktree would only move the conflict to the merge |
 | An agent or the user is already changing the home folder | A worktree, or wait: the commander asks |
-| The home folder has uncommitted changes | The commander asks first, so that they do not end up in a commit of the coder |
+| The home folder has uncommitted changes | The commander asks first, so that they do not end up in a commit of the coder or the debugger |
 | The folder is not a git repository | One after the other only |
 
 - A worktree starts without ignored files (dependencies, build output, local settings). Preparing it is part of the cost of
@@ -245,8 +245,9 @@ How it works:
   it cannot mix with what the user is typing, and the log can tell the two apart.
 - **News names facts only.** The line that wakes the commander's model holds no text of the agent, because it stands where the user's words
   stand. The report is read with a tool, as data.
-- **Plain code asks the user**, not the model, before a coder starts next to uncommitted changes and before the commander goes on after the
-  user typed.
+- **Plain code asks the user**, not the model: before a coder or a debugger starts next to uncommitted changes or a working agent of the
+  user, before a model the user did not set is used, before the work goes on after several failures, and before the commander goes on after
+  the user typed. It asks only about a start or an instruction that can happen, and a yes to going on counts once that worked.
 - A new terminal has the environment of the backend. `PATH` and `PI_CODING_AGENT_DIR` are handed on; an API key that exists only as a
   variable of the user's shell is not, because other users of the computer can read program arguments.
 - An agent runs without the user's extensions, skills and MCP servers, and without the project's own pi settings (`--no-approve`).

@@ -1,10 +1,11 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, readdirSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Crew } from "../src/crew.ts";
 import type { Role } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
+import { tasksPlace } from "../src/tasks.ts";
 import { type Rig, crewRig, until } from "./fixture.ts";
 
 /** Opens the space of a rig with a crew whose agents are the stand-in. */
@@ -94,6 +95,19 @@ test("late: told once per instruction, and the end is still news", async (t) => 
   assert.deepEqual(crew.news(0), []);
   crew.send("c1", "report");
   assert.equal((await until(() => crew.news(30)[0])).outcome, "done");
+});
+
+test("news: a task that cannot be read does not take the news of the others with it", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  await crew.start(wanted(r, "report"));
+  await crew.start(wanted(r, "plan report", "planner"));
+  await until(() => crew.report("c1").report && crew.report("p1").report);
+  const notes = join(tasksPlace(r.env, scope.key), "p1", "notes.jsonl");
+  rmSync(notes);
+  mkdirSync(notes);
+  assert.deepEqual(crew.news(30).map(({ agent, outcome }) => [agent.task, outcome]), [["c1", "done"]]);
+  assert.throws(() => crew.list(), /EISDIR/);
 });
 
 test("prune: files of agents that are gone for long are removed", async (t) => {

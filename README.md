@@ -40,7 +40,8 @@ dgrm
 extensions, skills and MCP servers, because any of them could bring a tool that writes.
 
 Then say what you want. A small change goes to one coder; for a larger one a planner writes a plan first and you agree to it before a
-coder starts. Each agent opens in a new tab. `git push` and other risky commands are refused, and so are `edit` and `write` outside the
+coder starts. Each agent opens in a new tab. Before a coder or a debugger starts next to uncommitted changes or a working agent
+of yours, you are asked. `git push` and other risky commands are refused, and so are `edit` and `write` outside the
 folder. That catches mistakes; it is **not a sandbox**, because a shell command can hide what it does.
 
 The coder commits on the branch that is checked out, or on a new one the commander agreed on with you. Tasks that change files at the
@@ -51,7 +52,7 @@ commander asks before such a branch is merged and removes the folder afterwards;
 
 Type `/roles` in the commander to choose the models of a role, or of the commander itself, in the order they are tried. When one fails,
 the next one goes on in the same session. A debugger gets another model than the author of the work it checks, if there is one. A role
-without models uses the model of the commander.
+without models uses the model of the commander. A model that you did not set for the role is used only after you agreed.
 
 When none of the commander's own models answers, it tries all of them again after 1, 3 and 10 minutes, and then waits for a message from
 you. `dgrm` starts with its first model, unless you name one or continue a session.
