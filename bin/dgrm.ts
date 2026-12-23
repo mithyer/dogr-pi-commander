@@ -1,5 +1,4 @@
-#!/usr/bin/env node
-// The start command: claims the space of this terminal, runs pi as its commander, and gives the space back afterwards.
+// The start command, loaded by dgrm.js: claims the space of this terminal, runs pi as its commander, and gives the space back afterwards.
 
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";

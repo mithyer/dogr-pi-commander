@@ -1,7 +1,7 @@
 // Runs the real start command with stand-ins for dgrs and pi.
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { existsSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -12,7 +12,7 @@ import { type Rig, rig } from "./fixture.ts";
 
 /** Starts dgrm and collects what it says until it ends. */
 function start(env: Env, args: string[] = []) {
-  const program = fileURLToPath(new URL("../bin/dgrm.ts", import.meta.url));
+  const program = fileURLToPath(new URL("../bin/dgrm.js", import.meta.url));
   // Without a file of its own a test would read the settings of the person who runs it.
   const child = spawn(process.execPath, [program, ...args], { env: { DOGR_COMMANDER_CONFIG: "/nowhere/settings.json", ...env } as NodeJS.ProcessEnv });
   let said = "";
@@ -86,5 +86,16 @@ test("dgrm: a refusal leaves no claim behind", async () => {
     assert.equal(existsSync(join(r.dir, "doc-dogr-pi-commander.json")), false);
   } finally {
     r.remove();
+  }
+});
+
+test("old Node.js: one line says what is needed and which program was found", () => {
+  const program = fileURLToPath(new URL("../bin/dgrm.js", import.meta.url));
+  for (const [version, works] of [["v18.12.1", false], ["v22.18.9", false], ["v22.19.0", true], ["v30.0.0", true]] as const) {
+    const pretend = `data:text/javascript,Object.defineProperty(process, "version", { value: "${version}" })`;
+    const { status, stdout, stderr } = spawnSync(process.execPath, ["--import", pretend, program, "--help"], { encoding: "utf8" });
+    assert.equal(status, works ? 0 : 1, version);
+    if (works) assert.match(stdout, /^Usage: dgrm/);
+    else assert.equal(stderr, `dgrm: Node.js 22.19.0 or newer is needed, but ${process.execPath} is ${version}.\n`);
   }
 });

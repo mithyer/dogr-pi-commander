@@ -5,7 +5,7 @@
   "description": "A pi extension that directs other pi agents in one Dogr Desktop space and writes nothing itself",
   "license": "Apache-2.0",
   "type": "module",
-  "bin": { "dgrm": "bin/dgrm.ts" },
+  "bin": { "dgrm": "bin/dgrm.js" },
   "engines": { "node": ">=22.19.0" },
   "scripts": {
     "check": "tsc -p .",

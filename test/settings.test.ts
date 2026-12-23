@@ -20,7 +20,7 @@ function rig(t: TestContext) {
   writeFileSync(pi, `#!/bin/sh\n[ "$1 $2" = "-ne --list-models" ] && cat <<'END'\n${TABLE}END\n`, { mode: 0o755 });
   const run = (words: string[], input = "") => {
     const env = { PATH: process.env.PATH, HOME: dir, DOGR_COMMANDER_CONFIG: file, DOGR_PI: pi };
-    const { status, stdout, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL("../bin/dgrm.ts", import.meta.url)), "settings", ...words], { env, input, encoding: "utf8" });
+    const { status, stdout, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL("../bin/dgrm.js", import.meta.url)), "settings", ...words], { env, input, encoding: "utf8" });
     return { status, stderr, answer: stdout ? JSON.parse(stdout) : undefined };
   };
   return { file, run };

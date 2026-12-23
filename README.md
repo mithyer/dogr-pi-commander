@@ -5,8 +5,8 @@ the commander of a space in [Dogr Desktop](https://github.com/mithyer/dogr-deskt
 agent for each role with a model you chose, watches them, and reports back.
 
 > **State: third step (M3).** The commander claims its space, tells you what runs there, and takes a goal through planner, coder and
-> debugger with the models you set for each role, in worktrees when tasks run at the same time. The settings in Dogr Desktop are not
-> built yet.
+> debugger with the models you set for each role, in worktrees when tasks run at the same time. Dogr Desktop can start it, mark it and
+> change its settings; that part is built but not in a released version yet.
 > The plan is in [docs/design.md](docs/design.md).
 
 ## The idea
@@ -30,8 +30,11 @@ You need Node.js 22.19 or newer, pi 1.11.0 or newer with a model you are logged 
 ```sh
 git clone https://github.com/mithyer/dogr-pi-commander.git
 cd dogr-pi-commander
-./bin/dgrm.ts
+mkdir -p ~/.local/bin && ln -s "$PWD/bin/dgrm.js" ~/.local/bin/dgrm
+dgrm
 ```
+
+`~/.local/bin` has to be on the `PATH` of your login shell. Dogr Desktop looks for `dgrm`, `node` and `pi` there, too.
 
 `dgrm --help` lists the options. Leave pi as usual and the space is free again. The start command runs pi without your own
 extensions, skills and MCP servers, because any of them could bring a tool that writes.

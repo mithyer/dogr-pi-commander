@@ -286,7 +286,7 @@ How it works:
   user set in the desktop is not known to the commander.
 - **The space of a worktree is `<home space>.w<number>`.** The id alone tells whose it is, also after a restart, and `dgrm` refuses to start
   in one. The desktop finds the repository of a space through git, so it should draw the worktree inside the card of its
-  repository; this was read in its code and not yet seen in the window.
+  repository; this was seen in its window.
 - **Only worktrees the commander made can be removed.** They are listed in a file next to the tasks. Removal is never forced: git refuses
   when files are changed or new, and plain code refuses while a pane is open there or when no branch is checked out, because commits
   without a branch would be lost. Files git ignores are deleted with the folder.
@@ -295,6 +295,16 @@ How it works:
 - **A check goes where the work was done**, also when the model forgets to name the worktree.
 
 Not covered: submodules in a worktree (it starts without them).
+
+### State of M4 (2026-12-23)
+
+Built in Dogr Desktop, not in a released version yet. **Checked** in its window on macOS with a scratch herdr-core: the commander starts
+from the card of a space, is marked there, and is offered again after it was killed; the settings page changes models and limits through
+`dgrm settings set`. The models were made up and none answered, so this says nothing about directing agents. What the window shows is
+described in the design page of [Dogr Desktop](https://github.com/mithyer/dogr-desktop), section "Commander".
+
+- **`bin/dgrm.js` checks the version of Node.js** before it loads the TypeScript. A login shell often finds an older Node.js than the
+  terminal in use, and that one only printed a stack trace. This came up in the check.
 
 ## 10. Not checked yet
 
