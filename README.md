@@ -46,15 +46,19 @@ commander asks before such a branch is merged and removes the folder afterwards;
 
 ### Models and limits
 
-Type `/roles` in the commander to choose the models of a role in the order they are tried. When one fails, the next one goes on in the
-same session. A debugger gets another model than the author of the work it checks, if there is one. A role without models uses the
-model of the commander.
+Type `/roles` in the commander to choose the models of a role, or of the commander itself, in the order they are tried. When one fails,
+the next one goes on in the same session. A debugger gets another model than the author of the work it checks, if there is one. A role
+without models uses the model of the commander.
+
+When none of the commander's own models answers, it tries all of them again after 1, 3 and 10 minutes, and then waits for a message from
+you. `dgrm` starts with its first model, unless you name one or continue a session.
 
 The choice is kept in `~/.config/dogr-pi-commander/settings.json`, where you can also set the limits. A change counts for the next agent:
 
 ```json
 {
   "roles": {
+    "commander": [{ "model": "provider/strong-model" }, { "model": "other/fallback-model" }],
     "planner": [{ "model": "provider/strong-model", "thinking": "high" }],
     "coder": [{ "model": "provider/fast-model" }, { "model": "other/fallback-model" }],
     "debugger": [{ "model": "other/fallback-model" }]

@@ -11,6 +11,12 @@ export const ROLES = ["planner", "coder", "debugger"] as const;
 /** What an agent is there for. */
 export type Role = (typeof ROLES)[number];
 
+/** Everybody whose models the user can set: the commander itself and the roles of its agents. */
+export const SEATS = ["commander", ...ROLES] as const;
+
+/** One of {@link SEATS}. */
+export type Seat = (typeof SEATS)[number];
+
 /** The thinking levels of pi. */
 export const LEVELS = ["off", "minimal", "low", "medium", "high", "xhigh", "max"] as const;
 
@@ -34,8 +40,11 @@ export interface Limits {
 
 /** The settings. */
 export interface Settings {
-  /** The models of each role, the preferred one first. An empty list means: the model of the commander. */
-  roles: Record<Role, Choice[]>;
+  /**
+   * The models of each role, the preferred one first. An empty list means the model of the commander, and for the commander itself the
+   * one pi uses anyway.
+   */
+  roles: Record<Seat, Choice[]>;
   /** The limits. */
   limits: Limits;
 }
@@ -74,7 +83,7 @@ export function settingsFile(env: Env): string {
  */
 // TEST:roles.test.ts[read]
 export function readSettings(file: string): Settings {
-  const settings: Settings = { roles: { planner: [], coder: [], debugger: [] }, limits: { ...LIMITS } };
+  const settings: Settings = { roles: { commander: [], planner: [], coder: [], debugger: [] }, limits: { ...LIMITS } };
   if (!existsSync(file)) return settings;
   const wrong = (what: string) => new Error(`${file}: ${what}`);
   let found: any;
@@ -84,9 +93,9 @@ export function readSettings(file: string): Settings {
     throw wrong((error as Error).message);
   }
   for (const [role, choices] of Object.entries<any>(found?.roles ?? {})) {
-    if (!ROLES.includes(role as Role)) throw wrong(`there is no role "${role}", only ${ROLES.join(", ")}.`);
+    if (!SEATS.includes(role as Seat)) throw wrong(`there is no role "${role}", only ${SEATS.join(", ")}.`);
     if (!Array.isArray(choices)) throw wrong(`the models of "${role}" have to be a list.`);
-    settings.roles[role as Role] = choices.map(({ model, thinking } = {}) => {
+    settings.roles[role as Seat] = choices.map(({ model, thinking } = {}) => {
       if (!isModelName(model)) throw wrong(`a model of "${role}" does not look like provider/id.`);
       if (thinking !== undefined && !LEVELS.includes(thinking)) throw wrong(`"thinking" of ${model} has to be one of ${LEVELS.join(", ")}.`);
       return { model, ...(thinking ? { thinking } : {}) };
@@ -101,14 +110,14 @@ export function readSettings(file: string): Settings {
 }
 
 /**
- * Writes the models of one role and leaves the rest of the file as it is.
+ * Writes the models of one role, or of the commander, and leaves the rest of the file as it is.
  *
  * @param file - the path
  * @param role - the role
  * @param choices - its models, the preferred one first
  */
 // TEST:roles.test.ts[write]
-export function writeRole(file: string, role: Role, choices: Choice[]): void {
+export function writeRole(file: string, role: Seat, choices: Choice[]): void {
   // Reading checks the file first: a file with a mistake is not overwritten.
   readSettings(file);
   const found = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};

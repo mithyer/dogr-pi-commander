@@ -13,7 +13,8 @@ import { type Rig, rig } from "./fixture.ts";
 /** Starts dgrm and collects what it says until it ends. */
 function start(env: Env, args: string[] = []) {
   const program = fileURLToPath(new URL("../bin/dgrm.ts", import.meta.url));
-  const child = spawn(process.execPath, [program, ...args], { env: env as NodeJS.ProcessEnv });
+  // Without a file of its own a test would read the settings of the person who runs it.
+  const child = spawn(process.execPath, [program, ...args], { env: { DOGR_COMMANDER_CONFIG: "/nowhere/settings.json", ...env } as NodeJS.ProcessEnv });
   let said = "";
   child.stdout.on("data", (data) => (said += data));
   child.stderr.on("data", (data) => (said += data));
@@ -59,8 +60,11 @@ test("dgrm: claims the space, starts pi locked down, refuses a second one, and g
 test("dgrm: takes over after a commander that was killed", async () => {
   const r = rig();
   try {
-    const first = start(r.env);
+    const settings = join(r.dir, "settings.json");
+    writeFileSync(settings, JSON.stringify({ roles: { commander: [{ model: "a/first" }, { model: "a/second" }] } }));
+    const first = start({ ...r.env, DOGR_COMMANDER_CONFIG: settings });
     const pi = await piOf(r);
+    assert.deepEqual(pi.args.slice(-2), ["--model", "a/first"]);
     first.child.kill("SIGKILL");
     writeFileSync(join(r.dir, "stop"), "0");
     await first.ended;

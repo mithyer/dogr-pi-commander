@@ -7,13 +7,15 @@ import { constants } from "node:os";
 import { fileURLToPath } from "node:url";
 import { type Claim, claimSpace, releaseSpace } from "../src/claim.ts";
 import { processRuns } from "../src/crew.ts";
-import { OLDEST_PI, handOver, isSupportedPi, piArguments } from "../src/launch.ts";
+import { OLDEST_PI, handOver, isSupportedPi, piArguments, withPreferred } from "../src/launch.ts";
+import { readSettings, settingsFile } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
 
 /** Printed for `--help`. */
 const HELP = `Usage: dgrm [--provider NAME] [--model PATTERN] [--thinking LEVEL] [--session ID | --continue | --resume]
 
-Starts the commander of the space this terminal is in. A space has at most one.
+Starts the commander of the space this terminal is in. A space has at most one. Without a model or a session among the options it takes
+the first model that was set for the commander with /roles.
 
 Environment:
   DOGR_DGRS               path of dgrs, when it is not found by itself
@@ -52,7 +54,8 @@ async function main(extra: string[]): Promise<number> {
     return 0;
   }
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
-  const args = piArguments(at("../extensions/commander.ts"), at("../prompts/commander.md"), extra);
+  const [preferred] = readSettings(settingsFile(process.env)).roles.commander;
+  const args = piArguments(at("../extensions/commander.ts"), at("../prompts/commander.md"), withPreferred(extra, preferred));
 
   // Everything that can be refused is checked before the claim, so that a refusal leaves nothing behind.
   const program = process.env.DOGR_PI || "pi";

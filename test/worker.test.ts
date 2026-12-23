@@ -129,5 +129,7 @@ test("next model: after a failure the next usable one goes on in the same sessio
   // The new model sees the instruction, which was given to the one before it.
   assert.match(model.requests[1]!, /Make it so\.[^]*The model before you failed/);
   folder.order({ kind: "instruction", text: "Again." });
-  assert.equal(((await rest(2)).at(-1) as any).why, "error", "after the last one the commander is told");
+  const later = await rest(2);
+  assert.equal((later.at(-1) as any).why, "error", "after the last one the commander is told");
+  assert.deepEqual(later.at(-2), { kind: "model", model: "local/fake", after: "local/second" }, "and the next instruction gets the first one");
 });

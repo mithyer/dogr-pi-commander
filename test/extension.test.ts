@@ -16,14 +16,22 @@ function load() {
   const tools = new Map<string, any>();
   const commands = new Map<string, any>();
   const sent: string[] = [];
+  /** The models the commander itself was switched to. */
+  const models: string[] = [];
   commander({
-    on: (name: string, handler: any) => handlers.set(name, handler),
+    // Like pi, which calls every handler of an event.
+    on: (name: string, handler: any) => {
+      const before = handlers.get(name);
+      handlers.set(name, before ? async (event, ctx) => (await before(event, ctx), handler(event, ctx)) : handler);
+    },
+    setModel: async ({ provider, id }: any) => (models.push(`${provider}/${id}`), true),
+    setThinkingLevel: () => {},
     registerTool: (tool: any) => tools.set(tool.name, tool),
     registerCommand: (name: string, command: any) => commands.set(name, command),
     getThinkingLevel: () => "low",
     sendMessage: ({ content }: any) => sent.push(content),
   } as any);
-  return { handlers, tools, commands, sent };
+  return { handlers, tools, commands, sent, models };
 }
 
 test("lock: only the tools of the commander may run", async () => {
@@ -191,4 +199,12 @@ test("branch: not under a working agent, and changes that are not committed are 
   await start("coder", "work");
   await assert.rejects(call("branch_add", { branch: "feat/y" }), /c1 .* is working in/);
   assert.deepEqual(asked, ["New branch", "Uncommitted changes"]);
+});
+
+test("own model: when it fails, the next one of the commander goes on", async (t) => {
+  const { handlers, ctx, sent, models } = await inSpace(t, { roles: { commander: [{ model: "own/model" }, { model: "a/one" }] } });
+  await handlers.get("agent_end")!({ messages: [{ role: "assistant", stopReason: "error", errorMessage: "away" }] });
+  await handlers.get("agent_settled")!({ aborted: false }, ctx);
+  assert.deepEqual(models, ["a/one"]);
+  assert.match(sent.at(-1)!, /^\[note of dgrm, not a message of the user\]/);
 });

@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { agentCommand, handOver, isSupportedPi, piArguments, takeOver } from "../src/launch.ts";
+import { agentCommand, handOver, isSupportedPi, piArguments, takeOver, withPreferred } from "../src/launch.ts";
 
 test("piArguments: the fixed options are always there", () => {
   const fixed = ["-ne", "-ns", "-nbt", "--no-mcp", "-e", "/x.ts", "--system-prompt", "/p.md"];
@@ -35,4 +35,12 @@ test("agentCommand: hands on what pi needs, and nothing that could be a secret",
   assert.ok(!command.join(" ").includes("made-up"));
   for (const flag of ["-ne", "-ns", "--no-mcp", "--no-approve"]) assert.ok(command.includes(flag), flag);
   assert.deepEqual(command.slice(-8), ["--append-system-prompt", "/a.md", "--append-system-prompt", "/c.md", "--model", "a/b", "--thinking", "high"]);
+});
+
+test("withPreferred: the model that was set, unless the person decided otherwise", () => {
+  const choice = { model: "a/b", thinking: "high" };
+  assert.deepEqual(withPreferred([], choice), ["--model", "a/b", "--thinking", "high"]);
+  assert.deepEqual(withPreferred(["--thinking", "low"], choice), ["--thinking", "low", "--model", "a/b"]);
+  assert.deepEqual(withPreferred([]), []);
+  for (const extra of [["--model", "x/y"], ["--continue"], ["--session", "1"]]) assert.deepEqual(withPreferred(extra, choice), extra);
 });

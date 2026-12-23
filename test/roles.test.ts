@@ -20,7 +20,7 @@ test("place: in the configuration folder of the user", () => {
 
 test("read: what is missing is filled in, and a mistake is named", (t) => {
   const file = place(t);
-  assert.deepEqual(readSettings(file), { roles: { planner: [], coder: [], debugger: [] }, limits: { agents: 3, rounds: 3, minutes: 30 } });
+  assert.deepEqual(readSettings(file), { roles: { commander: [], planner: [], coder: [], debugger: [] }, limits: { agents: 3, rounds: 3, minutes: 30 } });
   writeRole(file, "coder", [{ model: "a/b" }]);
   const read = (value: unknown) => {
     writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
@@ -42,7 +42,7 @@ test("write: the rest of the file stays, and a broken file is not overwritten", 
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), limits: { rounds: 2 } }));
   writeRole(file, "debugger", [{ model: "c/d" }, { model: "e/f" }]);
   const settings = readSettings(file);
-  assert.deepEqual(settings.roles, { planner: [{ model: "a/b", thinking: "high" }], coder: [], debugger: [{ model: "c/d" }, { model: "e/f" }] });
+  assert.deepEqual(settings.roles, { commander: [], planner: [{ model: "a/b", thinking: "high" }], coder: [], debugger: [{ model: "c/d" }, { model: "e/f" }] });
   assert.equal(settings.limits.rounds, 2);
   writeFileSync(file, "{");
   assert.throws(() => writeRole(file, "coder", []));

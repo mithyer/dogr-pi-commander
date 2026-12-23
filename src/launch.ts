@@ -52,6 +52,21 @@ export function piArguments(extension: string, prompt: string, extra: string[]):
   return ["-ne", "-ns", "-nbt", "--no-mcp", "-e", extension, "--system-prompt", prompt, ...extra];
 }
 
+/**
+ * Adds the preferred model of the commander, unless the person named one or goes on with a session, which has its own.
+ *
+ * @param extra - the options the person added
+ * @param choice - the preferred model, if one is set
+ * @returns the options for pi
+ */
+// TEST:launch.test.ts[withPreferred]
+export function withPreferred(extra: string[], choice?: Choice): string[] {
+  const decided = ["--provider", "--model", "--session", "--continue", "--resume"].some((option) => extra.includes(option));
+  if (!choice || decided) return extra;
+  const thinking = choice.thinking && !extra.includes("--thinking") ? ["--thinking", choice.thinking] : [];
+  return [...extra, "--model", choice.model, ...thinking];
+}
+
 /** What {@link agentCommand} needs to know. */
 export interface AgentStart {
   /** The program pi, a path or a name. */

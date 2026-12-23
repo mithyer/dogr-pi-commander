@@ -116,8 +116,12 @@ A role holds an ordered list of entries: provider and model, and thinking level.
 | Several models on the same task, then the best result | Not planned: the cost multiplies and choosing costs too |
 
 The models of a task are fixed when it starts. The change to the next one happens in the running session, after pi's own retries failed:
-the next model sees all the work so far. A model that failed is not tried again in the same task. Plain code applies these rules, not the
-model.
+the next model sees all the work so far. A model that failed is not tried again for the same instruction. When all of them failed, the
+commander is told and the next instruction begins with the first one again: the network may have been the reason, and a debugger would
+otherwise stay on the model of the author. Plain code applies these rules, not the model.
+
+The commander has a list of its own (`src/recovery.ts`). Nobody watches over it, so after its last model it also waits and tries again,
+after 1, 3 and 10 minutes, and then stops until the user writes. A message of the user ends the waiting at any time.
 
 ## 7. The loop (proposed)
 
@@ -287,8 +291,7 @@ How it works:
   user are asked about by plain code. Names that git could take for an option never reach it.
 - **A check goes where the work was done**, also when the model forgets to name the worktree.
 
-Not covered: submodules in a worktree (it starts without them), and a commander whose own model cannot be reached. It stops after
-pi's retries and waits for the user; only the agents have further models.
+Not covered: submodules in a worktree (it starts without them).
 
 ## 10. Not checked yet
 

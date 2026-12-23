@@ -3,6 +3,7 @@
 
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { refuse } from "../src/guard.ts";
+import { failureOf, useModel } from "../src/recovery.ts";
 import { type Report, type Rest, TASK_VAR, TaskFolder } from "../src/tasks.ts";
 import { oneLine } from "../src/world.ts";
 
@@ -69,8 +70,10 @@ export default function worker(pi: ExtensionAPI): void {
   let reminded = false;
   /** The error of the model at the end of the last turn, if any. */
   let error: string | undefined;
-  /** Which of the task's models is in use. A failed one is not tried again in this task. */
+  /** The number of the task's model that is in use. */
   let model = 0;
+  /** Its name. */
+  let used = task.models[0]?.model ?? "";
 
   /**
    * Goes to the next model of the task that pi can use.
@@ -79,14 +82,11 @@ export default function worker(pi: ExtensionAPI): void {
    * @returns whether there was one
    */
   const nextModel = async (ctx: ExtensionContext): Promise<boolean> => {
-    const after = task.models[model]?.model ?? "";
     while (++model < task.models.length) {
-      const { model: name, thinking } = task.models[model]!;
-      const slash = name.indexOf("/");
-      const found = ctx.modelRegistry.find(name.slice(0, slash), name.slice(slash + 1));
-      if (!found || !(await pi.setModel(found))) continue;
-      if (thinking) pi.setThinkingLevel(thinking as any);
-      folder.note({ kind: "model", model: name, after });
+      const choice = task.models[model]!;
+      if (!(await useModel(pi, ctx, choice))) continue;
+      folder.note({ kind: "model", model: choice.model, after: used });
+      used = choice.model;
       return true;
     }
     return false;
@@ -145,8 +145,7 @@ export default function worker(pi: ExtensionAPI): void {
   });
 
   pi.on("agent_end", async (event) => {
-    const last = event.messages.findLast((message: any) => message.role === "assistant") as any;
-    error = last?.stopReason === "error" ? oneLine(last.errorMessage) || "The model failed." : undefined;
+    error = failureOf(event.messages);
   });
 
   pi.on("agent_settled", async (event, ctx) => {
@@ -159,7 +158,15 @@ export default function worker(pi: ExtensionAPI): void {
       begin("commander");
       pi.sendUserMessage(GO_ON);
       return;
-    } else if (error) why = "error";
+    } else if (error) {
+      why = "error";
+      // Often the network was away and no model is to blame, so the next instruction begins with the preferred one again. Otherwise a
+      // debugger would stay on the model of the author.
+      if (task.models.length > 1) {
+        model = -1;
+        await nextModel(ctx);
+      }
+    }
     else if (reminded) why = "silent";
     else {
       reminded = true;

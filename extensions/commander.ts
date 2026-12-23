@@ -6,7 +6,8 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { holdsSpace } from "../src/claim.ts";
 import { type AgentFacts, Crew, type News } from "../src/crew.ts";
 import { takeOver } from "../src/launch.ts";
-import { type Choice, LEVELS, ROLES, type Role, isModelName, orderFor, readSettings, settingsFile, settingsText, writeRole } from "../src/roles.ts";
+import { findModel, keepGoing } from "../src/recovery.ts";
+import { type Choice, LEVELS, ROLES, type Role, SEATS, isModelName, orderFor, readSettings, settingsFile, settingsText, writeRole } from "../src/roles.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
 import { type Worktree, Worktrees } from "../src/worktrees.ts";
 import type { PaneFacts } from "../src/world.ts";
@@ -104,8 +105,7 @@ export default function commander(pi: ExtensionAPI): void {
 
   /** Tells whether pi knows a model and has a login for it. */
   const usable = (ctx: ExtensionContext, { model }: Choice): boolean => {
-    const slash = model.indexOf("/");
-    const found = ctx.modelRegistry.find(model.slice(0, slash), model.slice(slash + 1));
+    const found = findModel(ctx, model);
     return found !== undefined && ctx.modelRegistry.hasConfiguredAuth(found);
   };
 
@@ -177,20 +177,32 @@ export default function commander(pi: ExtensionAPI): void {
     if (event.source !== "extension") userSpoke = Date.now();
   });
 
+  // Without this a short failure of the network would stop the whole work, although the agents go on.
+  keepGoing(pi, () => {
+    try {
+      return readSettings(file).roles.commander;
+    } catch {
+      // The mistake is shown by `look`; the present model can still be tried again.
+      return [];
+    }
+  });
+
   pi.registerCommand("roles", {
-    description: "Choose the models of planner, coder and debugger, in the order they are tried",
+    description: "Choose the models of the commander, planner, coder and debugger, in the order they are tried",
     handler: async (_args, ctx) => {
       const { roles } = readSettings(file);
-      const shown = ROLES.map((role) => `${role}: ${roles[role].map(({ model }) => model).join(", then ") || "the model of the commander"}`);
+      const list = (role: (typeof SEATS)[number], choices: Choice[]) =>
+        `${role}: ${choices.map(({ model }) => model).join(", then ") || (role === "commander" ? "the model pi uses" : "the model of the commander")}`;
+      const shown = SEATS.map((role) => list(role, roles[role]));
       const line = await ctx.ui.select("Which role?", shown);
       if (!line) return;
-      const role = ROLES[shown.indexOf(line)]!;
+      const role = SEATS[shown.indexOf(line)]!;
       const names = ctx.modelRegistry.getAvailable().map(({ provider, id }) => `${provider}/${id}`).filter(isModelName).sort();
       const done = "(done)";
       const choices: Choice[] = [];
       for (;;) {
         const rest = names.filter((name) => !choices.some((choice) => choice.model === name));
-        const title = choices.length ? `${role}: which model when the ones before fail?` : `${role}: which model first? (done) alone means the model of the commander`;
+        const title = choices.length ? `${role}: which model when the ones before fail?` : `${role}: which model first? (done) alone means ${list(role, []).slice(role.length + 2)}`;
         const model = await ctx.ui.select(title, [done, ...rest]);
         // Leaving with escape changes nothing.
         if (!model) return;
@@ -200,7 +212,8 @@ export default function commander(pi: ExtensionAPI): void {
         choices.push({ model, thinking });
       }
       writeRole(file, role, choices);
-      ctx.ui.notify(`${role}: ${choices.map(({ model }) => model).join(", then ") || "the model of the commander"}. Counts for agents started from now on.`, "info");
+      const when = role === "commander" ? "Counts at the next start, and when the present model fails." : "Counts for agents started from now on.";
+      ctx.ui.notify(`${list(role, choices)}. ${when}`, "info");
     },
   });
 
