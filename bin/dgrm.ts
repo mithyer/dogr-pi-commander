@@ -3,19 +3,25 @@
 
 import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
+import { readFileSync } from "node:fs";
 import { constants } from "node:os";
 import { fileURLToPath } from "node:url";
 import { type Claim, claimSpace, releaseSpace } from "../src/claim.ts";
 import { processRuns } from "../src/crew.ts";
 import { OLDEST_PI, handOver, isSupportedPi, piArguments, withPreferred } from "../src/launch.ts";
-import { readSettings, settingsFile } from "../src/roles.ts";
+import { LEVELS, listedModels, readSettings, settingsFile, writeSettings } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
 
 /** Printed for `--help`. */
 const HELP = `Usage: dgrm [--provider NAME] [--model PATTERN] [--thinking LEVEL] [--session ID | --continue | --resume]
+       dgrm settings
+       dgrm settings set
 
 Starts the commander of the space this terminal is in. A space has at most one. Without a model or a session among the options it takes
 the first model that was set for the commander with /roles.
+
+"settings" prints the models of each role, the limits and the models to choose from, as JSON for other programs; "settings set" reads
+the roles and limits to change from its input, in the same form. Dogr Desktop uses both. They work outside of a space, too.
 
 Environment:
   DOGR_DGRS               path of dgrs, when it is not found by itself
@@ -43,6 +49,22 @@ function runPi(program: string, args: string[], env: NodeJS.ProcessEnv): Promise
 }
 
 /**
+ * Prints the settings as JSON, after it changed them when that is wanted.
+ *
+ * @param words - what follows `settings` on the command line
+ */
+// TEST:settings.test.ts
+function settings(words: string[]): void {
+  if (words.length > 1 || (words[0] !== undefined && words[0] !== "set")) throw new Error('After "settings" only "set" may follow.');
+  const file = settingsFile(process.env);
+  const found = words[0] ? writeSettings(file, JSON.parse(readFileSync(0, "utf8"))) : readSettings(file);
+  // Without the extensions of the user, like the commander and its agents: a model that only an extension brings would fail there.
+  const asked = spawnSync(process.env.DOGR_PI || "pi", ["-ne", "--list-models"], { encoding: "utf8", timeout: 20_000 });
+  const models = listedModels(asked.stdout ?? "");
+  process.stdout.write(`${JSON.stringify({ schema: "dogr-pi-commander.settings/1", ...found, levels: LEVELS, models })}\n`);
+}
+
+/**
  * Does the whole job.
  *
  * @param extra - the options from the command line
@@ -51,6 +73,10 @@ function runPi(program: string, args: string[], env: NodeJS.ProcessEnv): Promise
 async function main(extra: string[]): Promise<number> {
   if (extra.includes("--help") || extra.includes("-h")) {
     process.stdout.write(HELP);
+    return 0;
+  }
+  if (extra[0] === "settings") {
+    settings(extra.slice(1));
     return 0;
   }
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));

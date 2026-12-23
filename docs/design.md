@@ -206,6 +206,9 @@ Asked to write a file, it said that it cannot, and no file appeared. The tests u
 - The start command finds its backend by the socket in its own terminal's environment (`HC_TERMINAL_SOCKET`,
   `DGRN_TERMINAL_SOCKET`), never by the connection `dgrs use` made current: ids like `t1` exist in every backend.
 - A claim counts as left behind when its start command or its terminal is gone.
+- `dgrm settings` and `dgrm settings set` let another program read and change the settings of the computer they run on. The rules of
+  the file stay in this repository that way. The models are those pi lists without the user's extensions (`-ne`), because the
+  commander and its agents run without them, too.
 - Program arguments are not shown to the model, because they can hold a password.
 
 ### State of M2 (2026-12-23)

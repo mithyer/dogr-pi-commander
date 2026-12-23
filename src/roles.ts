@@ -83,15 +83,23 @@ export function settingsFile(env: Env): string {
  */
 // TEST:roles.test.ts[read]
 export function readSettings(file: string): Settings {
-  const settings: Settings = { roles: { commander: [], planner: [], coder: [], debugger: [] }, limits: { ...LIMITS } };
-  if (!existsSync(file)) return settings;
-  const wrong = (what: string) => new Error(`${file}: ${what}`);
-  let found: any;
+  return checked(contentOf(file), file);
+}
+
+/** The content of the file, not checked yet; an empty object when there is no file. */
+function contentOf(file: string): any {
+  if (!existsSync(file)) return {};
   try {
-    found = JSON.parse(readFileSync(file, "utf8"));
+    return JSON.parse(readFileSync(file, "utf8"));
   } catch (error) {
-    throw wrong((error as Error).message);
+    throw new Error(`${file}: ${(error as Error).message}`);
   }
+}
+
+/** Checks a content and fills in what is missing. A mistake is reported with `place` in front. */
+function checked(found: any, place: string): Settings {
+  const settings: Settings = { roles: { commander: [], planner: [], coder: [], debugger: [] }, limits: { ...LIMITS } };
+  const wrong = (what: string) => new Error(`${place}: ${what}`);
   for (const [role, choices] of Object.entries<any>(found?.roles ?? {})) {
     if (!SEATS.includes(role as Seat)) throw wrong(`there is no role "${role}", only ${SEATS.join(", ")}.`);
     if (!Array.isArray(choices)) throw wrong(`the models of "${role}" have to be a list.`);
@@ -118,13 +126,43 @@ export function readSettings(file: string): Settings {
  */
 // TEST:roles.test.ts[write]
 export function writeRole(file: string, role: Seat, choices: Choice[]): void {
+  writeSettings(file, { roles: { [role]: choices } });
+}
+
+/**
+ * Writes some of the settings and leaves the rest of the file as it is.
+ *
+ * @param file - the path
+ * @param change - the roles and limits to replace, in the form of the file
+ * @returns the settings that count from now on
+ * @throws Error when the change or the file has a mistake; nothing is written then
+ */
+// TEST:settings.test.ts[set, refused]
+export function writeSettings(file: string, change: any): Settings {
   // Reading checks the file first: a file with a mistake is not overwritten.
   readSettings(file);
-  const found = existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : {};
+  checked(change, "the change");
+  const found = contentOf(file);
+  const next = { ...found, roles: { ...found.roles, ...change?.roles }, limits: { ...found.limits, ...change?.limits } };
   mkdirSync(dirname(file), { recursive: true });
-  const text = JSON.stringify({ ...found, roles: { ...found.roles, [role]: choices } }, null, 2);
-  writeFileSync(`${file}.new`, `${text}\n`);
+  writeFileSync(`${file}.new`, `${JSON.stringify(next, null, 2)}\n`);
   renameSync(`${file}.new`, file);
+  return readSettings(file);
+}
+
+/**
+ * Reads the models out of the table that `pi --list-models` prints.
+ *
+ * @param table - the output
+ * @returns the models as `provider/id`, sorted
+ */
+// TEST:settings.test.ts[models]
+export function listedModels(table: string): string[] {
+  const rows = table.split("\n").map((line) => line.trim().split(/\s+/));
+  const head = rows.findIndex(([first, second]) => first === "provider" && second === "model");
+  // Without the head this is a message and not the table.
+  if (head < 0) return [];
+  return rows.slice(head + 1).map(([provider, id]) => `${provider}/${id}`).filter(isModelName).sort();
 }
 
 /**

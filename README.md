@@ -73,6 +73,9 @@ The choice is kept in `~/.config/dogr-pi-commander/settings.json`, where you can
 | `rounds` | Reports that say `failed`, without a passed check in between | You are asked before the work goes on |
 | `minutes` | Time an agent works on one instruction | The commander is told and tells you; the agent goes on |
 
+`dgrm settings` prints these settings and the models to choose from as JSON, and `dgrm settings set` changes them; both are made for
+other programs, such as Dogr Desktop.
+
 ## Develop
 
 | Purpose | Command |
