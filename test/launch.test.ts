@@ -3,7 +3,11 @@ import { test } from "node:test";
 import { agentCommand, handOver, isSupportedPi, piArguments, takeOver, withPreferred } from "../src/launch.ts";
 
 test("piArguments: the fixed options are always there", () => {
-  const fixed = ["-ne", "-ns", "-nbt", "--no-mcp", "-e", "/x.ts", "--system-prompt", "/p.md"];
+  // Nothing of the project or of the user's own additions reaches the commander: no trust question, no settings, no added prompts.
+  const fixed = [
+    ...["-ne", "-ns", "-nbt", "--no-mcp", "--no-approve", "--no-prompt-templates", "-e", "/x.ts"],
+    ...["--system-prompt", "/p.md", "--append-system-prompt", ""],
+  ];
   assert.deepEqual(piArguments("/x.ts", "/p.md", []), fixed);
   assert.deepEqual(piArguments("/x.ts", "/p.md", ["--model", "a/b", "--continue"]), [...fixed, "--model", "a/b", "--continue"]);
 });

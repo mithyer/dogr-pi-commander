@@ -110,8 +110,13 @@ const MAX_TEXT = 160;
  */
 // TEST:world.test.ts[oneLine]
 export function oneLine(text: string | undefined): string {
-  const line = (text ?? "").replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, " ").replace(/ +/g, " ").trim();
+  const line = harmless(text ?? "").replace(/ +/g, " ").trim();
   return line.length > MAX_TEXT ? `${line.slice(0, MAX_TEXT - 3)}...` : line;
+}
+
+/** Replaces control characters and line breaks by a space. */
+function harmless(text: string): string {
+  return text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, " ");
 }
 
 /**
@@ -176,7 +181,8 @@ export function factsOf(world: World, home: Home, self: string): { name: string;
         ...(tab.space === home.space ? {} : { space: tab.space }),
         tab: oneLine(tab.label),
         program: oneLine(pane.foreground?.name) || "unknown",
-        folder: oneLine(pane.foreground?.cwd ?? pane.cwd),
+        // Never cut short: folders are compared with each other.
+        folder: harmless(pane.foreground?.cwd ?? pane.cwd ?? "").trim(),
         title: oneLine(pane.title),
         state: oneLine(pane.activity?.state) || "unknown",
         failed: pane.activity?.failed === true,

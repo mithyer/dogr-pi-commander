@@ -91,8 +91,14 @@ export function below(path: string, folder: string): boolean {
   return way !== "" && way !== ".." && !way.startsWith("../") && !isAbsolute(way);
 }
 
-/** Tells whether a path is the folder itself or lies below it. */
-function within(path: string, folder: string): boolean {
+/**
+ * Tells whether a path is a folder itself or lies below it.
+ *
+ * @param path - an absolute path
+ * @param folder - the folder
+ * @returns true when it does
+ */
+export function within(path: string, folder: string): boolean {
   return real(path) === real(folder) || below(path, folder);
 }
 

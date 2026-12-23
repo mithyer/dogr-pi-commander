@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
-import { writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import commander, { describe, tell } from "../extensions/commander.ts";
 import { claimSpace } from "../src/claim.ts";
@@ -200,6 +200,22 @@ test("branch: not under a working agent, and changes that are not committed are 
   await start("coder", "work");
   await assert.rejects(call("branch_add", { branch: "feat/y" }), /c1 .* is working in/);
   assert.deepEqual(asked, ["New branch", "Uncommitted changes"]);
+});
+
+test("branch: the user's agents anywhere in the repository count, not only those below the commander's folder", async (t) => {
+  const { call, ctx, user, asked } = await inSpace(t, {});
+  const { folder, git } = repository(ctx.cwd);
+  mkdirSync(join(folder, "sub"));
+  // The commander works in a part of the repository; the user's agent in pane t2 works at its top.
+  ctx.cwd = join(folder, "sub");
+  const file = join(dirname(folder), "world.json");
+  const picture = JSON.parse(readFileSync(file, "utf8"));
+  picture.machines[1].workspaces[0].tabs[0].panes[1].foreground.cwd = folder;
+  writeFileSync(file, JSON.stringify(picture));
+  user.confirm = false;
+  assert.match(await call("branch_add", { branch: "feat/x" }), /^Not made/);
+  assert.deepEqual(asked, ["New branch"]);
+  assert.equal(git("branch", "--show-current"), "main");
 });
 
 test("own model: when it fails, the next one of the commander goes on", async (t) => {

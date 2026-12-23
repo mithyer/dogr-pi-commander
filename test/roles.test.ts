@@ -57,6 +57,6 @@ test("order: the author's own model checks its work last", () => {
 });
 
 test("names: provider/id only", () => {
-  for (const name of ["anthropic/claude-x", "open/a/b:c", "my.p/x@1"]) assert.ok(isModelName(name), name);
+  for (const name of ["anthropic/claude-x", "open/a/b:c", "my.p/x@1", "openrouter/~anthropic/claude-sonnet-latest"]) assert.ok(isModelName(name), name);
   for (const name of ["x", "-a/b", "a/", "a/b c", "a/$(x)", 3, undefined]) assert.ok(!isModelName(name), String(name));
 });

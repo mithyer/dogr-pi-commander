@@ -62,3 +62,10 @@ test("worktree spaces: the id tells whose they are, and none of them gets a comm
   assert.ok(!("space" in panes[0]!));
   assert.throws(() => findHome(picture, "t7"), /worktree of another commander/);
 });
+
+test("factsOf: a folder is not cut short, so that it can be compared with others", () => {
+  const deep = `/work/${"deep/".repeat(60)}app`;
+  const picture = world();
+  picture.machines[1]!.workspaces[0]!.tabs[0]!.panes[1] = pane("t2", { foreground: { name: "pi", cwd: `${deep}\n` } });
+  assert.equal(factsOf(picture, home, "t1").panes[1]!.folder, deep);
+});

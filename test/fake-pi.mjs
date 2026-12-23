@@ -11,6 +11,8 @@ if (process.argv.includes("--version")) {
   const { DOGR_COMMANDER_SPACE: space, DOGR_COMMANDER_MACHINE: machine, DOGR_COMMANDER_TOKEN: token } = process.env;
   writeFileSync(join(dir, "pi.json"), JSON.stringify({ args: process.argv.slice(2), space, machine, token }));
   const timer = setInterval(() => {
+    // A test that failed removes its folder without saying stop; this must not stay behind and hold the run open.
+    if (!existsSync(dir)) process.exit(1);
     if (!existsSync(join(dir, "stop"))) return;
     clearInterval(timer);
     process.exitCode = Number(readFileSync(join(dir, "stop"), "utf8"));

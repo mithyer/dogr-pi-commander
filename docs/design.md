@@ -41,7 +41,9 @@ provider of the user's own. What it gives: exact states, structured results and 
 | **worker extension** | A pi extension that is loaded into every agent the commander starts | Each agent's own pane |
 
 The commander's pi runs with `-ne -ns -nbt --no-mcp -e <commander extension>`: no extension or skill of the user, no built-in tool,
-and no MCP server, which the other flags do not switch off.
+and no MCP server, which the other flags do not switch off. Neither the project's own files nor the user's added prompts reach it
+(`--no-approve --no-prompt-templates --append-system-prompt ""`): a repository must not be able to change how the commander thinks,
+which model it uses or what it installs. The `AGENTS.md` files are still read.
 **Checked** with pi 1.11.0 and a probe extension: the model then gets the extension's own tool only; without `-nbt` it also gets
 `read`, `bash`, `edit` and `write`. As a second lock the extension refuses every tool call that is not on its own list. Models from
 the user's `models.json` stay available with `-ne` (checked). The user's extensions are left out because any of them could bring a

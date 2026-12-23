@@ -5,6 +5,7 @@ import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { holdsSpace } from "../src/claim.ts";
 import { type AgentFacts, Crew, type News } from "../src/crew.ts";
+import { within } from "../src/guard.ts";
 import { takeOver } from "../src/launch.ts";
 import { findModel, keepGoing } from "../src/recovery.ts";
 import { type Choice, LEVELS, ROLES, type Role, SEATS, isModelName, orderFor, readSettings, settingsFile, settingsText, writeRole } from "../src/roles.ts";
@@ -421,8 +422,9 @@ export default function commander(pi: ExtensionAPI): void {
       if (!git) throw new Error("Your folder is in no git repository.");
       crew.oneWriter(ctx.cwd);
       const { panes } = await scope.status();
-      const inside = (path: string) => path === ctx.cwd || path.startsWith(`${ctx.cwd}/`);
-      const working = panes.filter((pane) => pane.owner === "user" && pane.state === "working" && inside(pane.folder)).length;
+      // A new branch changes the files of the whole checkout, not only those of the folder the commander was started in.
+      const top = (await scope.repository(ctx.cwd))?.top ?? ctx.cwd;
+      const working = panes.filter((pane) => pane.owner === "user" && pane.state === "working" && within(pane.folder, top)).length;
       // Asked by plain code: the files change under the hands of whoever works there.
       const reasons = [
         ...(git.changed ? [`${git.changed} file(s) have changes that are not committed; they come along.`] : []),

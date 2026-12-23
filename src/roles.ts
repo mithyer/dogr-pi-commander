@@ -59,7 +59,8 @@ const LIMITS: Limits = { agents: 3, rounds: 3, minutes: 30 };
  * @returns true for `provider/id`
  */
 export function isModelName(model: unknown): model is string {
-  return typeof model === "string" && /^[\w.][\w.-]*\/[\w.:@/+-]+$/.test(model);
+  // Some providers have names that move to the newest version, written with `~`.
+  return typeof model === "string" && /^[\w.][\w.-]*\/[\w.:@/+~-]+$/.test(model);
 }
 
 /**

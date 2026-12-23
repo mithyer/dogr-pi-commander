@@ -27,8 +27,8 @@ const ALLOWED = new Map([
 ]);
 
 /**
- * Builds the arguments of pi. The fixed ones take every tool away that could write; other options are refused, because one like
- * `--extension` or `--tools` would bring such a tool back.
+ * Builds the arguments of pi. The fixed ones take every tool away that could write and keep the project's own files and the user's
+ * added prompts out of the commander; other options are refused, because one like `--extension` or `--tools` would bring a tool back.
  *
  * @param extension - the path of the commander extension
  * @param prompt - the path of the system prompt
@@ -49,7 +49,9 @@ export function piArguments(extension: string, prompt: string, extra: string[]):
       if (!value || value.startsWith("-")) throw new Error(`${option} needs a value.`);
     }
   }
-  return ["-ne", "-ns", "-nbt", "--no-mcp", "-e", extension, "--system-prompt", prompt, ...extra];
+  // An empty text to add stops pi from looking for APPEND_SYSTEM.md, which a repository could bring.
+  const alone = ["--system-prompt", prompt, "--append-system-prompt", ""];
+  return ["-ne", "-ns", "-nbt", "--no-mcp", "--no-approve", "--no-prompt-templates", "-e", extension, ...alone, ...extra];
 }
 
 /**

@@ -39,7 +39,7 @@ test("dgrm: claims the space, starts pi locked down, refuses a second one, and g
   try {
     const first = start(r.env, ["--model", "made/up"]);
     const pi = await piOf(r);
-    assert.deepEqual(pi.args.slice(0, 5), ["-ne", "-ns", "-nbt", "--no-mcp", "-e"]);
+    assert.deepEqual(pi.args.slice(0, 7), ["-ne", "-ns", "-nbt", "--no-mcp", "--no-approve", "--no-prompt-templates", "-e"]);
     assert.deepEqual(pi.args.slice(-2), ["--model", "made/up"]);
     assert.deepEqual([pi.machine, pi.space], ["local", "sp-home"]);
     assert.equal(holder(r).token, pi.token);
