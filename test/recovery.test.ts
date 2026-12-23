@@ -26,10 +26,14 @@ async function session(t: TestContext, answers: Answer[], pauses: number[]) {
   const child = spawn(at("../node_modules/.bin/pi"), ["-ne", "-ns", "-nbt", "--no-mcp", "--no-approve", "-e", extension, "--model", "local/fake", "--mode", "rpc"], {
     cwd: dir,
     env: { PATH: process.env.PATH, HOME: dir, PI_CODING_AGENT_DIR: join(dir, "pi"), PI_OFFLINE: "1" },
-    stdio: ["pipe", "ignore", "ignore"],
+    stdio: ["pipe", "ignore", "pipe"],
   });
+  /** What pi wrote about its own errors; shown with a failed test. */
+  let errors = "";
+  child.stderr!.on("data", (part) => (errors += part));
   t.after(() => {
     child.kill("SIGKILL");
+    if (errors) t.diagnostic(errors.slice(0, 600));
     model.close();
     rmSync(dir, { recursive: true, force: true });
   });

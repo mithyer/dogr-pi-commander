@@ -1,13 +1,16 @@
 #!/usr/bin/env node
 // Stand-in for dgrs: answers `shell world` and `shell doc` from files in FAKE_DIR, in the form dgrs 0.2.5 uses. `shell run` really starts
-// the program, without a terminal, and `shell exec` really runs it.
+// the program, without a terminal, and `shell exec` really runs it. The flag says which backend is asked, and so which socket is noted.
 import { spawn, spawnSync } from "node:child_process";
 import { appendFileSync, existsSync, openSync, readFileSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 const dir = process.env.FAKE_DIR;
 const args = process.argv.slice(2);
-appendFileSync(join(dir, "calls.jsonl"), `${JSON.stringify({ args, socket: process.env.HC_SOCKET })}\n`);
+/** The backend the flag names; the words behind `--` belong to another program. */
+const backend = args.slice(0, args.indexOf("--") + 1 || args.length).includes("--dogr-backend") ? "dogr-backend" : "herdr";
+const socket = backend === "herdr" ? process.env.HC_SOCKET : process.env.DGRN_SOCKET;
+appendFileSync(join(dir, "calls.jsonl"), `${JSON.stringify({ args, socket })}\n`);
 
 /** Prints an answer in the envelope of dgrs. */
 const say = (body) => process.stdout.write(`${JSON.stringify({ schema: "dogr-shell.cmd/1", ...body })}\n`);
@@ -53,7 +56,7 @@ if (args[1] === "world") {
   const labels = Object.fromEntries(args.flatMap((word, i) => (args[i - 1] === "--label" ? [word.split("=")] : [])));
   const pane = { id: { native }, cwd: option("--cwd"), foreground: { name: "node" }, activity: { state: "unknown" }, labels };
   writeFileSync(file, JSON.stringify({ ...started, [native]: { pid: child.pid, pane } }));
-  say({ ok: true, result: { herdr: { machine: {}, native } } });
+  say({ ok: true, result: { [backend]: { machine: {}, native } } });
 } else if (args[1] === "read") {
   say({ ok: true, result: { text: readFileSync(join(dir, `screen-${args[2]}`), "utf8") } });
 } else if (args[1] === "kill") {

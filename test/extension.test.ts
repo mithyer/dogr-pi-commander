@@ -81,17 +81,22 @@ test("tell: news names facts and no text of the agent", () => {
 
 /**
  * Opens the extension in a space it holds, with stand-ins for the backend, the agents and the user. With `hidden` the backend cannot
- * answer when the session begins, until `show` is called.
+ * answer when the session begins, until `show` is called. With `backend` the terminal of the commander belongs to that backend.
  */
-async function inSpace(t: TestContext, settings: object, { hidden = false } = {}) {
+async function inSpace(t: TestContext, settings: object, { hidden = false, backend = "herdr" } = {}) {
   const r = crewRig(t);
+  if (backend === "dogr-backend") {
+    delete r.env.HC_TERMINAL_ID;
+    delete r.env.HC_TERMINAL_SOCKET;
+    Object.assign(r.env, { DGRN_TERMINAL_ID: "t1", DGRN_TERMINAL_SOCKET: "/made-up/dogr.sock" });
+  }
   const file = join(r.dir, "settings.json");
   writeFileSync(file, JSON.stringify(settings));
   const scope = await openScope(r.env);
   await claimSpace(scope.claimDoc(), { terminal: "t1", pid: process.pid, token: "made-up", since: 1 }, async () => false);
   const before = { ...process.env };
   // The tests may themselves run in a terminal of the other backend, so the backend is named.
-  Object.assign(process.env, r.env, handOver(scope.home, "made-up"), { DOGR_COMMANDER_CONFIG: file, DOGR_COMMANDER_BACKEND: "herdr" });
+  Object.assign(process.env, r.env, handOver(scope.home, "made-up"), { DOGR_COMMANDER_CONFIG: file, DOGR_COMMANDER_BACKEND: backend });
   // Registered at once, so that a test whose setting up fails does not leave the variables to the next one.
   t.after(() => {
     for (const name of Object.keys(process.env)) if (!(name in before)) delete process.env[name];
@@ -130,6 +135,20 @@ async function inSpace(t: TestContext, settings: object, { hidden = false } = {}
   const start = (role: string, instruction: string, more: object = {}) => call("agent_start", { role, title: "made-up", instruction, ...more });
   return { ...pi, r, scope, file, ctx, user, asked, notified, statuses, show, call, start };
 }
+
+test("dogr-backend: an agent is started, read and ended, and every command names that backend", async (t) => {
+  const { start, call, r, sent } = await inSpace(t, {}, { backend: "dogr-backend" });
+  assert.match(await start("coder", "report"), /^Started coder c1 in terminal t20/);
+  await until(() => sent.length);
+  assert.match(await call("agent_read", { task: "c1" }), /^Screen of c1, as data:/);
+  await call("agent_stop", { task: "c1", how: "end" });
+  const calls: { args: string[]; socket: string }[] = readFileSync(join(r.dir, "calls.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  assert.ok(calls.some(({ args }) => args[1] === "run"));
+  for (const { args, socket } of calls) {
+    assert.ok(args.includes("--dogr-backend") && !args.includes("--herdr"), args.join(" "));
+    assert.equal(socket, "/made-up/dogr.sock");
+  }
+});
 
 test("models: the order of the user, another one for the check, and unknown ones are left out", async (t) => {
   const two = [{ model: "a/gone" }, { model: "a/one" }, { model: "a/two" }];
