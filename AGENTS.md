@@ -3,6 +3,7 @@
 - **Everything in this repository is English:** code, comments, program texts, prompts, documentation and commit messages. Use Conventional Commits. Run `tools/install-hooks.sh` once per clone; its hooks reject CJK text in comments, documents and commit messages. Never bypass them with `--no-verify`. `python3 tools/check-english.py --all` checks every file.
 - Read `docs/design.md` first. It separates what the owner asked for, what is only proposed, and what was checked. Keep it current when a decision changes.
 - Every type, field and function gets a comment; public API documents each parameter and the result. Point to the tests with a `// TEST:<file>[<test>]` line.
+- **Pi only.** The commander and every agent it directs are pi. Do not add a layer or an adapter for another coding agent.
 - The commander must never get a tool that edits project files or runs a free command. Adding a tool that changes anything means updating the tool table in `docs/design.md` in the same commit.
 - Every call to `dgrs` goes through the one module that checks the scope. `dgrs` itself does not know about spaces and would act on the whole backend.
 - Test against a scratch backend (`dgrs scratch start`) with its own `DGRS_CONFIG_DIR` and `HOME`, never against a session somebody works in. Do not start a real coding agent in a test without permission: use a scripted stand-in.
