@@ -9,6 +9,8 @@ if (process.argv.includes("made-up/broken")) {
   process.exit(1);
 }
 folder.note({ kind: "started", pid: process.pid });
+// Dies before it takes its instruction: what `start` has to report alone.
+if (process.argv.includes("made-up/early")) await new Promise(() => setTimeout(() => process.exit(1), 300));
 let taken = 0;
 let stubborn = false;
 

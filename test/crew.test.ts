@@ -133,6 +133,17 @@ test("broken start: the error shows the screen, and nothing is left", async (t) 
   assert.deepEqual([crew.list(), crew.news(30)], [[], []]);
 });
 
+test("broken start: one that dies while it starts is told by `start` alone, not by the watch too", async (t) => {
+  const r = crewRig(t);
+  const { crew } = await crewOf(r);
+  const told: unknown[] = [];
+  const watch = setInterval(() => told.push(...crew.news(30)), 10);
+  t.after(() => clearInterval(watch));
+  await assert.rejects(crew.start({ ...wanted(r, "x"), models: [{ model: "made-up/early" }] }), /did not start/);
+  clearInterval(watch);
+  assert.deepEqual(told, []);
+});
+
 test("news: told once, for a report, for silence and for a crash", async (t) => {
   const r = crewRig(t);
   const { crew } = await crewOf(r);

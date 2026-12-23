@@ -89,6 +89,28 @@ export function processRuns(pid: number): boolean {
   }
 }
 
+/** What the commander asks for when it starts an agent. */
+export interface StartWanted {
+  /** The role of the agent. */
+  role: Role;
+  /** A short name of the task. */
+  title: string;
+  /** What the agent is told to do. */
+  instruction: string;
+  /** The folder it works in. */
+  folder: string;
+  /** The space of the worktree it works in; left out for the home space. */
+  space?: string;
+  /** The models of the role, the one to use first. */
+  models: Choice[];
+  /** The limits of the user. */
+  limits: Limits;
+  /** The id of the task whose work it checks. */
+  checks?: string;
+  /** What the folder was like before the work. */
+  git?: FolderFacts;
+}
+
 /** The agents of one space. */
 export class Crew {
   /** The space. */
@@ -99,6 +121,8 @@ export class Crew {
   readonly #place: string;
   /** The ids of the tasks whose agent is being closed right now. That they go is wanted, so it is no news. */
   readonly #ending = new Set<string>();
+  /** The ids of the tasks whose agent is coming up. `start` itself says how that went, so it is no news. */
+  readonly #starting = new Set<string>();
 
   /**
    * @param scope - the space
@@ -119,24 +143,34 @@ export class Crew {
    * @throws Error when a limit is reached, when another agent is changing the folder, or when pi does not come up
    */
   // TEST:crew.test.ts[start, limit, one writer, planner, broken start]
-  async start(wanted: {
-    role: Role;
-    title: string;
-    instruction: string;
-    folder: string;
-    space?: string;
-    models: Choice[];
-    limits: Limits;
-    checks?: string;
-    git?: FolderFacts;
-  }): Promise<AgentFacts> {
-    const { role, title, instruction, folder, space, models, limits, checks, git } = wanted;
+  async start(wanted: StartWanted): Promise<AgentFacts> {
+    const { role, title, folder, models, limits, checks, git } = wanted;
     this.room(role, folder, limits);
     const kept = TaskFolder.create(this.#place, {
       ...{ role, title, folder, models, since: Date.now() },
       ...(checks ? { checks: this.#find(checks).task().id } : {}),
       ...(git?.commit ? { startCommit: git.commit } : {}),
     });
+    const { id } = kept.task();
+    this.#starting.add(id);
+    try {
+      return await this.#bringUp(kept, wanted);
+    } finally {
+      this.#starting.delete(id);
+    }
+  }
+
+  /**
+   * Starts the pi of a task that was just written and waits until it takes its instruction.
+   *
+   * @param kept - the files of the task
+   * @param wanted - what `start` was asked for
+   * @returns the facts of the agent
+   * @throws Error when pi does not come up; the task counts as gone then
+   */
+  // TEST:crew.test.ts[start, broken start]
+  async #bringUp(kept: TaskFolder, wanted: StartWanted): Promise<AgentFacts> {
+    const { role, instruction, folder, space, models } = wanted;
     const { id } = kept.task();
     // The plan lies with the task and not in the project, so it never ends up in a commit by mistake.
     const plan = role === "planner" ? join(kept.path, "plan.md") : undefined;
@@ -301,7 +335,8 @@ export class Crew {
 
   /** Collects what happened in one task since the last call, see `news`. */
   #newsOf(folder: TaskFolder, minutes: number): News[] {
-    if (this.#ending.has(folder.task().id)) return [];
+    const { id } = folder.task();
+    if (this.#ending.has(id) || this.#starting.has(id)) return [];
     const seen = folder.seen();
     const notes = folder.notes();
     const fresh = notes.slice(seen.notes);
