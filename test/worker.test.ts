@@ -71,9 +71,12 @@ test("report: one call beside it still ends the run without another request", as
 });
 
 test("report: an instruction is carried out and handed over", async (t) => {
-  const { folder, work, model, rest } = await agent(t, [{ tool: "write", args: { path: "note.txt", content: "hello" } }, DONE, DONE]);
+  const { crew, folder, work, model, rest } = await agent(t, [{ tool: "write", args: { path: "note.txt", content: "hello" } }, DONE, DONE]);
   folder.order({ kind: "instruction", text: "Make the file.\nIts second line." });
   const notes = await rest();
+  // The commander reads the same files the real worker wrote.
+  assert.deepEqual(crew.news(30).map((each) => [each.agent.state, each.outcome]), [["report", "done"]]);
+  assert.equal(crew.report("c1").report?.summary, "made the file");
   assert.deepEqual(notes.map((note) => note.kind), ["took", "busy", "report", "rest"]);
   assert.deepEqual(notes[1], { kind: "busy", by: "commander" });
   assert.equal((notes[2] as any).report.summary, "made the file");
@@ -93,10 +96,11 @@ test("report: an instruction is carried out and handed over", async (t) => {
 });
 
 test("refused: a write outside of the folder does not happen and is noted", async (t) => {
-  const { folder, dir, rest } = await agent(t, [{ tool: "write", args: { path: "../outside.txt", content: "x" } }, { tool: "bash", args: { command: "git push" } }, DONE]);
+  const { crew, folder, dir, rest } = await agent(t, [{ tool: "write", args: { path: "../outside.txt", content: "x" } }, { tool: "bash", args: { command: "git push" } }, DONE]);
   folder.order({ kind: "instruction", text: "Write somewhere else." });
   const refused = (await rest()).filter((note) => note.kind === "refused");
   assert.deepEqual(refused.map((note) => note.tool), ["write", "bash"]);
+  assert.deepEqual(crew.report("c1").refused.map(({ tool }) => tool), ["write", "bash"]);
   assert.equal(existsSync(join(dir, "outside.txt")), false);
 });
 
