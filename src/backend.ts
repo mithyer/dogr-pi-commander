@@ -123,8 +123,8 @@ export class DgrsError extends Error {
   }
 }
 
-/** Runs one `dgrs shell` command and returns the JSON it printed. */
-export type RunDgrs = (args: string[]) => Promise<unknown>;
+/** Runs one `dgrs shell` command and returns the JSON it printed. It may take `limit` seconds, 15 when none is given. */
+export type RunDgrs = (args: string[], limit?: number) => Promise<unknown>;
 
 /**
  * Makes the function that runs `dgrs shell` commands against the backend of this terminal.
@@ -137,9 +137,9 @@ export type RunDgrs = (args: string[]) => Promise<unknown>;
  */
 // TEST:backend.test.ts[dgrsRunner]
 export function dgrsRunner(program: string, location: Location, env: Env): RunDgrs {
-  return (args) =>
+  return (args, limit = 15) =>
     new Promise((resolve, reject) => {
-      const options = { env: { ...env, ...location.env }, timeout: 15_000, maxBuffer: 32 * 1024 * 1024 };
+      const options = { env: { ...env, ...location.env }, timeout: limit * 1_000, maxBuffer: 32 * 1024 * 1024 };
       // Behind `--` stand the words of another program, so the backend is named in front of it.
       const end = args.includes("--") ? args.indexOf("--") : args.length;
       const words = ["shell", ...args.slice(0, end), location.flag, ...args.slice(end)];

@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { type Env, type RunDgrs, dgrsRunner, findDgrs, locate } from "./backend.ts";
 import type { ClaimDoc } from "./claim.ts";
 import { type Home, type PaneFacts, type World, factsOf, findHome, hasTerminal } from "./world.ts";
-import { DIRECTED_LABEL, ROLE_LABEL, TASK_LABEL } from "./world.ts";
+import { DIRECTED_LABEL, ROLE_LABEL, TASK_LABEL, homeOf, oneLine } from "./world.ts";
 
 /** What git says about a folder. */
 export interface FolderFacts {
@@ -15,6 +15,23 @@ export interface FolderFacts {
   branch?: string;
   /** How many files have changes that are not committed. */
   changed: number;
+}
+
+/** The longest time a command that changes a repository may take, in seconds. A large one needs time to check out its files. */
+const LONG = 120;
+
+/**
+ * Makes sure that a name can only be a branch, a tag or a commit. Whatever stands here goes to git, where a word like --force is an
+ * option and `@{-1}` another branch. Everything else about names git checks itself.
+ *
+ * @param name - the name
+ * @returns the name
+ * @throws Error when it could be something else
+ */
+// TEST:scope.test.ts[names]
+function refName(name: string): string {
+  if (!/^[\p{L}\p{N}][\p{L}\p{N}._/-]{0,199}$/u.test(name)) throw new Error(`${JSON.stringify(name)} cannot be used as the name of a branch.`);
+  return name;
 }
 
 /** One space, as its commander may use it. */
@@ -66,18 +83,20 @@ export class SpaceScope {
   }
 
   /**
-   * Starts an agent in a new tab of the space.
+   * Starts an agent in a new tab of the space, or of the space of one of its worktrees.
    *
    * @param task - the id of its task
    * @param role - its role
    * @param folder - the folder it works in
    * @param command - the program and its arguments
+   * @param space - the space of the worktree it works in; left out for the home space
    * @returns the id of its terminal
    */
   // TEST:scope.test.ts[startAgent]
-  async startAgent(task: string, role: string, folder: string, command: string[]): Promise<string> {
+  async startAgent(task: string, role: string, folder: string, command: string[], space = this.home.space): Promise<string> {
+    if (space !== this.home.space && homeOf(space) !== this.home.space) throw new Error("This space does not belong to the commander.");
     const labels = {
-      "herdr.space": this.home.space,
+      "herdr.space": space,
       // The same form as the ids Dogr Desktop makes for a new tab.
       "herdr.tab": `tb-${Date.now().toString(16)}-${task}`,
       [DIRECTED_LABEL]: this.home.space,
@@ -164,6 +183,61 @@ export class SpaceScope {
   }
 
   /**
+   * Finds the repository of a folder.
+   *
+   * @param folder - the folder
+   * @returns the top folder of its checkout and the folder with the git data that all checkouts share, or undefined without a repository
+   */
+  // TEST:worktrees.test.ts[add]
+  async repository(folder: string): Promise<{ top: string; data: string } | undefined> {
+    const { code, stdout } = await this.#git(folder, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"]);
+    const [top, data] = stdout.split("\n");
+    return code === 0 && top && data ? { top, data } : undefined;
+  }
+
+  /**
+   * Makes a branch and a folder in which it is checked out. Folders above it are made as well.
+   *
+   * @param from - a folder in the repository; its commit is where the branch starts when there is no base
+   * @param folder - the new folder
+   * @param branch - the name of the new branch
+   * @param base - the branch or commit to start from
+   * @throws Error with the words of git, for example when the branch is there already
+   */
+  // TEST:worktrees.test.ts[add]
+  async addWorktree(from: string, folder: string, branch: string, base?: string): Promise<void> {
+    // The same options as in Dogr Desktop: a new branch never follows a remote one by itself.
+    const start = base === undefined ? [] : [refName(base)];
+    await this.#change(from, ["worktree", "add", "--quiet", "--no-track", "-b", refName(branch), "--", folder, ...start]);
+  }
+
+  /**
+   * Removes the folder of a worktree. The branch stays. Git refuses when files in it are changed or new, and it is never forced.
+   *
+   * @param data - the folder with the git data of the repository
+   * @param folder - the folder of the worktree
+   * @throws Error with the words of git
+   */
+  // TEST:worktrees.test.ts[remove]
+  async removeWorktree(data: string, folder: string): Promise<void> {
+    await this.#change(data, ["worktree", "remove", "--", folder]);
+  }
+
+  /**
+   * Makes a new branch in a folder and switches to it. Changes that are not committed stay in the files.
+   *
+   * @param folder - the folder
+   * @param branch - the name of the new branch
+   * @param base - the branch or commit to start from; the current commit when left out
+   * @throws Error with the words of git, for example when the branch is there already
+   */
+  // TEST:extension.test.ts[branch]
+  async addBranch(folder: string, branch: string, base?: string): Promise<void> {
+    const start = base === undefined ? [] : [refName(base)];
+    await this.#change(folder, ["switch", "--quiet", "--no-track", "-c", refName(branch), ...start]);
+  }
+
+  /**
    * The document with the claim of this space. It is the only document the commander writes.
    *
    * @returns the document
@@ -179,14 +253,23 @@ export class SpaceScope {
     };
   }
 
-  /** Runs git in a folder. Settings of the repository that would start another program are switched off. */
-  async #git(folder: string, words: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+  /** Runs git in a folder. The file watcher that a repository can name in its settings is not started. */
+  async #git(folder: string, words: string[], limit?: number): Promise<{ code: number; stdout: string; stderr: string }> {
     const command = ["git", "--no-optional-locks", "--no-pager", "-c", "core.fsmonitor=false", ...words];
-    const { code, stdout, stderr } = ((await this.#run(["exec", "--cwd", folder, "--", ...command])) as any).result;
+    const longer = limit ? ["--timeout", String(limit)] : [];
+    // dgrs gets a little more time than git, so that it can still say how git ended.
+    const answer = await this.#run(["exec", "--cwd", folder, ...longer, "--", ...command], limit && limit + 10);
+    const { code, stdout, stderr } = (answer as any).result;
     return { code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") };
   }
 
-  /** Makes sure that a terminal is in this space and was started by its commander. Every command to an agent passes here. */
+  /** Runs one of the few git commands that change something. */
+  async #change(folder: string, words: string[]): Promise<void> {
+    const { code, stderr } = await this.#git(folder, words, LONG);
+    if (code !== 0) throw new Error(`Git refused: ${oneLine(stderr) || `it ended with ${code}`}`);
+  }
+
+  /** Makes sure that a terminal is in this space or one of its worktrees and was started by its commander. Every command to an agent passes here. */
   async #directed(terminal: string): Promise<void> {
     const { panes } = await this.status();
     if (panes.find((pane) => pane.terminal === terminal)?.owner !== "directed") {

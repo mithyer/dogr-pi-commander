@@ -1,6 +1,7 @@
 // Made-up data and stand-ins for the tests. Nothing here comes from a real computer.
 
-import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -130,4 +131,24 @@ export function crewRig(t: { after(fn: () => void): void }): Rig {
     r.remove();
   });
   return r;
+}
+
+/**
+ * Makes a git repository with one commit on the branch `main`, in the folder `repo`.
+ *
+ * @param dir - the folder to make it in
+ * @returns the path of the repository and a function that runs git in it and returns what it printed
+ */
+export function repository(dir: string): { folder: string; git: (...words: string[]) => string } {
+  const folder = join(realpathSync(dir), "repo");
+  mkdirSync(folder);
+  // Without the settings of the user, who may sign commits or have hooks.
+  const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (...words: string[]) =>
+    execFileSync("git", ["-c", "user.name=made-up", "-c", "user.email=made-up@example.invalid", ...words], { cwd: folder, env, encoding: "utf8" }).trim();
+  git("init", "--quiet", "-b", "main");
+  writeFileSync(join(folder, "a.txt"), "one\n");
+  git("add", "-A");
+  git("commit", "--quiet", "-m", "first");
+  return { folder, git };
 }

@@ -113,8 +113,8 @@ export class Crew {
   /**
    * Starts an agent and gives it its first instruction.
    *
-   * @param wanted - the role, the name of the task, the instruction, the folder, the models in their order (at least one), the limits,
-   *   the task whose work is checked, and what git said
+   * @param wanted - the role, the name of the task, the instruction, the folder, the space when the folder is a worktree, the models in
+   *   their order (at least one), the limits, the task whose work is checked, and what git said
    * @returns the agent, which is working by then
    * @throws Error when a limit is reached, when another agent is changing the folder, or when pi does not come up
    */
@@ -124,18 +124,19 @@ export class Crew {
     title: string;
     instruction: string;
     folder: string;
+    space?: string;
     models: Choice[];
     limits: Limits;
     checks?: string;
     git?: FolderFacts;
   }): Promise<AgentFacts> {
-    const { role, title, instruction, folder, models, limits, checks, git } = wanted;
+    const { role, title, instruction, folder, space, models, limits, checks, git } = wanted;
     // A resting agent counts as well: its pi is open and its tab takes the user's attention.
     const open = this.list().filter((agent) => agent.state !== "gone");
     if (open.length >= limits.agents) {
       throw new Error(`${open.length} agents are open, which is the limit. End one that is no longer needed: ${open.map((agent) => agent.task).join(", ")}.`);
     }
-    this.#oneWriter(role, folder);
+    if (role !== "planner") this.oneWriter(folder);
     const kept = TaskFolder.create(this.#place, {
       ...{ role, title, folder, models, since: Date.now() },
       ...(checks ? { checks: this.#find(checks).task().id } : {}),
@@ -150,7 +151,7 @@ export class Crew {
     const { pi, extension, env } = this.#parts;
     const prompts = ["agent", role].map((name) => join(this.#parts.prompts, `${name}.md`));
     const command = agentCommand({ pi, extension, prompts, role, task: kept.path, choice: models[0]! }, env);
-    const terminal = await this.#scope.startAgent(id, role, folder, command);
+    const terminal = await this.#scope.startAgent(id, role, folder, command, space);
     kept.save({ ...kept.task(), terminal });
 
     for (const end = Date.now() + START_LIMIT; Date.now() < end; await wait(200)) {
@@ -180,7 +181,7 @@ export class Crew {
   send(id: string, instruction: string): void {
     const folder = this.#here(id);
     const { role, folder: place } = folder.task();
-    this.#oneWriter(role, place, id);
+    if (role !== "planner") this.oneWriter(place, id);
     folder.order({ kind: "instruction", text: instruction });
   }
 
@@ -304,10 +305,14 @@ export class Crew {
 
   /**
    * Makes sure that only one agent at a time changes a folder, whatever the model decided. One that rests is not in the way: a debugger
-   * checks the work of a coder in the same folder while the coder waits.
+   * checks the work of a coder in the same folder while the coder waits. A planner never is, because it changes nothing.
+   *
+   * @param folder - the folder
+   * @param self - the id of a task that does not count
+   * @throws Error when somebody is changing it
    */
-  #oneWriter(role: Role, folder: string, self?: string): void {
-    if (role === "planner") return;
+  // TEST:crew.test.ts[one writer]
+  oneWriter(folder: string, self?: string): void {
     const other = this.list().find(
       (agent) => agent.role !== "planner" && agent.folder === folder && agent.state === "working" && agent.task !== self,
     );

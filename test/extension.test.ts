@@ -8,7 +8,7 @@ import type { AgentFacts } from "../src/crew.ts";
 import { handOver } from "../src/launch.ts";
 import { readSettings } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
-import { crewRig, until } from "./fixture.ts";
+import { crewRig, repository, until } from "./fixture.ts";
 
 /** Loads the extension into a stand-in for pi and returns what it registered. */
 function load() {
@@ -32,7 +32,10 @@ test("lock: only the tools of the commander may run", async () => {
   for (const toolName of ["bash", "edit", "write", "read", "mcp__x__y"]) {
     assert.equal((await ask({ toolName })).block, true, toolName);
   }
-  assert.deepEqual([...tools.keys()], ["space_status", "project_facts", "agent_start", "agent_send", "agent_stop", "agent_read", "task_report"]);
+  assert.deepEqual([...tools.keys()], [
+    ...["space_status", "project_facts", "agent_start", "worktree_add", "worktree_remove", "branch_add"],
+    ...["agent_send", "agent_stop", "agent_read", "task_report"],
+  ]);
   for (const toolName of tools.keys()) assert.equal(await ask({ toolName }), undefined, toolName);
 });
 
@@ -148,4 +151,44 @@ test("roles command: the user picks models in their order; leaving early changes
   assert.deepEqual(readSettings(file).roles.coder, chosen);
   await run("coder", "(done)");
   assert.deepEqual(readSettings(file).roles.coder, []);
+});
+
+test("worktree: two coders at once, each in its own folder, and the check goes where the work was done", async (t) => {
+  const { start, call, ctx, sent } = await inSpace(t, {});
+  const { folder, git } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  assert.match(await start("coder", "work"), /c1 .*repo, on branch main/);
+  await assert.rejects(start("coder", "work"), /c1 .* is working in/);
+  assert.match(await call("worktree_add", { branch: "feat/two" }), /\.dogr\/worktrees\/repo\/feat-two with the new branch feat\/two/);
+  assert.match(await start("coder", "report", { worktree: "feat/two" }), /c2 .* in the worktree .*feat-two, on branch feat\/two/);
+  await until(() => sent.some((line) => line.includes("coder c2 handed in")));
+  assert.match(await start("debugger", "report", { checks: "c2" }), /d1 .* in the worktree .*feat-two/);
+  const status = await call("space_status");
+  assert.match(status, /"space":"sp-home\.w1"[^]*Worktrees you made:\n.*"branch":"feat\/two"/);
+  assert.equal(status.match(/"owner":"directed","task":"(c1|c2|d1)"/g)?.length, 3);
+
+  await assert.rejects(call("worktree_remove", { branch: "feat/two" }), /your agent c2, your agent d1 is still open/);
+  for (const task of ["c2", "d1"]) await call("agent_stop", { task, how: "end" });
+  assert.match(await call("worktree_remove", { branch: "feat/two" }), /still there/);
+  assert.match(git("branch"), /feat\/two/);
+  await assert.rejects(start("debugger", "report", { checks: "c2" }), /neither your folder/);
+  await assert.rejects(start("coder", "work", { worktree: "main" }), /made no worktree/);
+});
+
+test("branch: not under a working agent, and changes that are not committed are asked about", async (t) => {
+  const { start, call, ctx, user, asked } = await inSpace(t, {});
+  await assert.rejects(call("branch_add", { branch: "x" }), /no git repository/);
+  const { folder, git } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  assert.match(await call("branch_add", { branch: "feat/x" }), /on the new branch feat\/x now\. Before it was on main, at [0-9a-f]{40}/);
+  await assert.rejects(call("branch_add", { branch: "main" }), /Git refused: .*already exists/);
+  assert.deepEqual(asked, []);
+  writeFileSync(join(folder, "a.txt"), "two\n");
+  user.confirm = false;
+  assert.match(await call("branch_add", { branch: "feat/y" }), /^Not made/);
+  assert.equal(git("branch", "--show-current"), "feat/x");
+  user.confirm = true;
+  await start("coder", "work");
+  await assert.rejects(call("branch_add", { branch: "feat/y" }), /c1 .* is working in/);
+  assert.deepEqual(asked, ["New branch", "Uncommitted changes"]);
 });

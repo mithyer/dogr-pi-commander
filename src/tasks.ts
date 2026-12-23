@@ -127,6 +127,17 @@ function readLog<T>(file: string): T[] {
   });
 }
 
+/**
+ * Replaces a file in one step, so that a reader never sees half of it. Only this user may read it.
+ *
+ * @param file - the path
+ * @param value - what is written, as JSON
+ */
+export function replaceFile(file: string, value: object): void {
+  writeFileSync(`${file}.new`, JSON.stringify(value), { mode: 0o600 });
+  renameSync(`${file}.new`, file);
+}
+
 /** The folder of one task. */
 export class TaskFolder {
   /** Its path. */
@@ -185,7 +196,7 @@ export class TaskFolder {
 
   /** @param task - the task as it is now */
   save(task: Task): void {
-    this.#replace("task.json", task);
+    replaceFile(join(this.path, "task.json"), task);
   }
 
   /** @returns every order so far */
@@ -216,18 +227,11 @@ export class TaskFolder {
 
   /** @param seen - how far the commander got now */
   markSeen(seen: Seen): void {
-    this.#replace("seen.json", seen);
+    replaceFile(join(this.path, "seen.json"), seen);
   }
 
   /** Adds one line to a log in a single write, so that a reader never sees two lines mixed. */
   #append(name: string, entry: object): void {
     appendFileSync(join(this.path, name), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
-  }
-
-  /** Replaces a file in one step, so that a reader never sees half of it. */
-  #replace(name: string, value: object): void {
-    const file = join(this.path, name);
-    writeFileSync(`${file}.new`, JSON.stringify(value), { mode: 0o600 });
-    renameSync(`${file}.new`, file);
   }
 }

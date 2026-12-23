@@ -82,8 +82,9 @@ kept outside the repository.
 | `agent_send` | Gives an instruction to one of its agents | the worker extension | yes |
 | `agent_stop` | Interrupts or ends one of its agents | the worker extension; `shell kill` when it does not react | yes |
 | `project_facts` | Fixed read-only git questions: status, and the commits with their files, since a task began if wanted | `shell exec` | yes |
-| `worktree_add` | Makes a branch and its folder for a task that runs next to another one (section 7) | `shell exec` with a fixed command | no |
-| `branch_add` | Makes a new branch in the home folder and switches to it (section 7) | `shell exec` with a fixed command | no |
+| `worktree_add` | Makes a branch and its folder for a task that runs next to another one (section 7) | `shell exec` with a fixed command | yes |
+| `worktree_remove` | Removes the folder of a worktree it made; the branch stays | `shell exec` with a fixed command | yes |
+| `branch_add` | Makes a new branch in the home folder and switches to it (section 7) | `shell exec` with a fixed command | yes |
 
 It asks the user by simply writing in its own pane, so there is no tool for that.
 
@@ -236,9 +237,8 @@ How it works:
 
 ### State of M3 (2026-12-23)
 
-Built: the three roles, several models per role with `/roles`, and the limits. **Not built yet: worktrees and new branches.** Everything
-works in the folder of the commander, one writer after the other. **Checked** on a scratch herdr-core 0.1.23 with dgrs 0.2.5, pi 1.11.0
-and real models, with one small goal from the wish to the result:
+Built: the three roles, several models per role with `/roles`, the limits, worktrees and new branches. **Checked** on a scratch
+herdr-core 0.1.23 with dgrs 0.2.5, pi 1.11.0 and real models. First one small goal from the wish to the result, in the home folder:
 
 | Case | Result |
 |---|---|
@@ -261,6 +261,34 @@ The limits were checked with stand-ins only, not with real models. How it works:
 - Files of agents that are gone are removed 30 days after the task began.
 
 Not built, although section 8 names the risk: a limit on money or tokens.
+
+Then two small tools that have nothing to do with each other, wanted at the same time and on a new branch:
+
+| Case | Result |
+|---|---|
+| Where the work goes | The commander made the new branch in the home folder and one worktree, and started a coder in each at once |
+| Both are done | It named both commits and asked before the merge |
+| "Check one first, then merge" | The debugger worked in the worktree of that coder and began with another model than the author |
+| Both models of the debugger failed, because the network was away | The commander sent it on later, said that it now had the author's model, and held the merge back until the check passed |
+| Merge | The coder in the home folder merged and ran both tests again |
+| The end | The commander closed the agents, removed the worktree and kept the branch |
+
+How it works:
+
+- **The folder and the name are those of Dogr Desktop**: `~/.dogr/worktrees/<repository>/<branch as a slug>`. Another parent folder that the
+  user set in the desktop is not known to the commander.
+- **The space of a worktree is `<home space>.w<number>`.** The id alone tells whose it is, also after a restart, and `dgrm` refuses to start
+  in one. The desktop finds the repository of a space through git, so it should draw the worktree inside the card of its
+  repository; this was read in its code and not yet seen in the window.
+- **Only worktrees the commander made can be removed.** They are listed in a file next to the tasks. Removal is never forced: git refuses
+  when files are changed or new, and plain code refuses while a pane is open there or when no branch is checked out, because commits
+  without a branch would be lost. Files git ignores are deleted with the folder.
+- **A new branch in the home folder** is refused while an agent of the commander changes it. Uncommitted changes and working agents of the
+  user are asked about by plain code. Names that git could take for an option never reach it.
+- **A check goes where the work was done**, also when the model forgets to name the worktree.
+
+Not covered: submodules in a worktree (it starts without them), and a commander whose own model cannot be reached. It stops after
+pi's retries and waits for the user; only the agents have further models.
 
 ## 10. Not checked yet
 

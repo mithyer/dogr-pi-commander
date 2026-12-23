@@ -94,3 +94,22 @@ test("projectFacts: fixed commands that only read, and nothing but a commit id i
   for (const from of ["--output=/tmp/x", "HEAD", "", "abcdef1..x"]) await assert.rejects(scope.projectFacts("/work", from), /id of a commit/, from);
   assert.equal(calls.length, 2);
 });
+
+test("names: nothing that git could take for an option or another branch, and no foreign space", async () => {
+  const calls: string[][] = [];
+  const run = async (args: string[]) => {
+    calls.push(args);
+    return { result: { code: 0, stdout: "", stderr: "" } };
+  };
+  const scope = new SpaceScope(run, { machine: "local", space: "sp-home" }, "t1", "made-up");
+  for (const name of ["-f", "--force", "@{-1}", "a b", "", "a:b", "a\nb", "HEAD~1"]) {
+    await assert.rejects(scope.addBranch("/work", name), /cannot be used/, name);
+    await assert.rejects(scope.addBranch("/work", "ok", name), /cannot be used/, name);
+    await assert.rejects(scope.addWorktree("/work", "/new", "ok", name), /cannot be used/, name);
+  }
+  for (const space of ["sp-other", "sp-other.w1"]) await assert.rejects(scope.startAgent("c1", "coder", "/work", ["pi"], space), /does not belong/);
+  assert.equal(calls.length, 0);
+  await scope.addBranch("/work", "\u529f\u80fd/x-1", "origin/main");
+  assert.deepEqual(calls[0]!.slice(-3), ["-c", "\u529f\u80fd/x-1", "origin/main"]);
+  assert.ok(calls[0]!.indexOf("--timeout") < calls[0]!.indexOf("--"));
+});

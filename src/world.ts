@@ -46,6 +46,8 @@ export interface Home {
 export interface PaneFacts {
   /** The id of the terminal. */
   terminal: string;
+  /** The id of its space, when that is not the home space but one of a worktree. */
+  space?: string;
   /** The name of the tab. */
   tab: string;
   /** The name of the program in front. Its arguments are left out: they can hold a password or a token. */
@@ -72,6 +74,30 @@ export const ROLE_LABEL = "dogr.role";
 
 /** The label with the id of the task of an agent the commander started. */
 export const TASK_LABEL = "dogr.task";
+
+/**
+ * Makes the id of the space of a worktree. It is made of the id of the home space, so that everybody can tell from the id alone whose
+ * it is, also after a restart.
+ *
+ * @param home - the id of the home space
+ * @param number - the number of the worktree
+ * @returns the id
+ */
+// TEST:world.test.ts[worktree spaces]
+export function worktreeSpace(home: string, number: number): string {
+  return `${home}.w${number}`;
+}
+
+/**
+ * Tells to which home space the space of a worktree belongs.
+ *
+ * @param space - the id of a space
+ * @returns the id of the home space, or undefined when it is not the space of a worktree
+ */
+// TEST:world.test.ts[worktree spaces]
+export function homeOf(space: string): string | undefined {
+  return /^(.+)\.w\d+$/.exec(space)?.[1];
+}
 
 /** The longest text that is taken over from a pane. */
 const MAX_TEXT = 160;
@@ -103,6 +129,7 @@ export function findHome(world: World, terminal: string): Home {
     for (const space of machine.workspaces) {
       if (!space.tabs.some((tab) => tab.panes.some((pane) => pane.id.native === terminal))) continue;
       if (space.implicit) throw new Error("This terminal belongs to no space. Start the commander in a pane of a space.");
+      if (homeOf(space.id.native)) throw new Error("This space is a worktree of another commander. Start the commander in a space of its own.");
       return { machine: machine.id.machine, space: space.id.native };
     }
   }
@@ -126,7 +153,7 @@ export function hasTerminal(world: World, terminal: string): boolean {
 }
 
 /**
- * Lists the panes of one space and nothing else.
+ * Lists the panes of one space and of its worktrees, and nothing else.
  *
  * @param world - the picture
  * @param home - the space
@@ -139,11 +166,14 @@ export function factsOf(world: World, home: Home, self: string): { name: string;
   const machine = world.machines.find((m) => m.id.machine === home.machine);
   const space = machine?.workspaces.find((s) => s.id.native === home.space);
   if (!space) throw new Error("The space of this commander is gone.");
-  const panes = space.tabs.flatMap((tab) =>
+  const all = [space, ...machine!.workspaces.filter((s) => homeOf(s.id.native) === home.space)];
+  const tabs = all.flatMap((s) => s.tabs.map((tab) => ({ ...tab, space: s.id.native })));
+  const panes = tabs.flatMap((tab) =>
     tab.panes.map((pane): PaneFacts => {
       const directed = pane.labels?.[DIRECTED_LABEL] === home.space;
       return {
         terminal: pane.id.native,
+        ...(tab.space === home.space ? {} : { space: tab.space }),
         tab: oneLine(tab.label),
         program: oneLine(pane.foreground?.name) || "unknown",
         folder: oneLine(pane.foreground?.cwd ?? pane.cwd),

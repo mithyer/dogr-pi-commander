@@ -4,8 +4,9 @@
 the commander of a space in [Dogr Desktop](https://github.com/mithyer/dogr-desktop); it works out what you want, starts a pi
 agent for each role with a model you chose, watches them, and reports back.
 
-> **State: third step, first half (M3).** The commander claims its space, tells you what runs there, and takes a goal through planner,
-> coder and debugger with the models you set for each role. Worktrees, new branches and the settings in Dogr Desktop are not built yet.
+> **State: third step (M3).** The commander claims its space, tells you what runs there, and takes a goal through planner, coder and
+> debugger with the models you set for each role, in worktrees when tasks run at the same time. The settings in Dogr Desktop are not
+> built yet.
 > The plan is in [docs/design.md](docs/design.md).
 
 ## The idea
@@ -36,9 +37,12 @@ cd dogr-pi-commander
 extensions, skills and MCP servers, because any of them could bring a tool that writes.
 
 Then say what you want. A small change goes to one coder; for a larger one a planner writes a plan first and you agree to it before a
-coder starts. Each agent opens in a new tab, and the coder commits on the branch that is checked out. `git push` and other risky
-commands are refused, and so are `edit` and `write` outside the folder. That catches mistakes; it is **not a sandbox**, because a shell
-command can hide what it does.
+coder starts. Each agent opens in a new tab. `git push` and other risky commands are refused, and so are `edit` and `write` outside the
+folder. That catches mistakes; it is **not a sandbox**, because a shell command can hide what it does.
+
+The coder commits on the branch that is checked out, or on a new one the commander agreed on with you. Tasks that change files at the
+same time get a worktree each, except the first: a folder `~/.dogr/worktrees/<repository>/<branch>` with a branch of its own. The
+commander asks before such a branch is merged and removes the folder afterwards; the branch stays.
 
 ### Models and limits
 

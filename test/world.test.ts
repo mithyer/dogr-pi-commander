@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { factsOf, findHome, hasTerminal, oneLine } from "../src/world.ts";
+import { factsOf, findHome, hasTerminal, homeOf, oneLine, worktreeSpace } from "../src/world.ts";
 import { pane, world } from "./fixture.ts";
 
 const home = { machine: "local", space: "sp-home" };
@@ -44,4 +44,21 @@ test("factsOf: a label of another commander does not make a pane ours, and argum
   const { panes } = factsOf(picture, home, "t2");
   assert.equal(panes[0]!.owner, "user");
   assert.doesNotMatch(JSON.stringify(panes), /made-up-value/);
+});
+
+test("worktree spaces: the id tells whose they are, and none of them gets a commander", () => {
+  assert.equal(homeOf(worktreeSpace("sp-home", 2)), "sp-home");
+  for (const id of ["sp-home", "sp-19a-0", "sp-home.w", ".w1"]) assert.equal(homeOf(id), undefined, id);
+  const picture = world();
+  const labels = { "dogr.commander": "sp-home", "dogr.task": "c2" };
+  for (const [native, panes] of [["sp-home.w1", [pane("t6", { labels }), pane("t7")]], ["sp-homes.w1", [pane("t8")]]] as const) {
+    picture.machines[1]!.workspaces.push({ id: { native }, tabs: [{ label: "1", panes: [...panes] }] });
+  }
+  const { panes } = factsOf(picture, home, "t1");
+  assert.deepEqual(
+    panes.slice(3).map((p) => [p.terminal, p.space, p.owner, p.task]),
+    [["t6", "sp-home.w1", "directed", "c2"], ["t7", "sp-home.w1", "user", undefined]],
+  );
+  assert.ok(!("space" in panes[0]!));
+  assert.throws(() => findHome(picture, "t7"), /worktree of another commander/);
 });

@@ -33,7 +33,11 @@ if (args[1] === "world") {
   const spaces = world.machines.find((machine) => machine.origin === "host").workspaces;
   for (const { pid, pane } of Object.values(started)) {
     // Like a real backend: a terminal goes away with its program.
-    if (runs(pid)) spaces.find((space) => space.id.native === pane.labels["herdr.space"]).tabs.push({ label: "new", panes: [pane] });
+    if (!runs(pid)) continue;
+    const native = pane.labels["herdr.space"];
+    // A label with a new id makes a new space.
+    if (!spaces.some((space) => space.id.native === native)) spaces.push({ id: { native }, tabs: [] });
+    spaces.find((space) => space.id.native === native).tabs.push({ label: "new", panes: [pane] });
   }
   process.stdout.write(JSON.stringify(world));
 } else if (args[1] === "run") {

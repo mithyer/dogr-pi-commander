@@ -18,7 +18,7 @@ test("tools: only those of an agent", () => {
 
 test("files: only below the work folder, and not the git data", (t) => {
   for (const path of ["a.txt", "src/new/a.ts", `${WORK}/b`, "x/../y", "..file"]) assert.equal(refuse("write", { path }, coder()), undefined, path);
-  for (const path of ["../a", "/etc/hosts", "~/.zshrc", "file:///etc/hosts", `${WORK}-2/a`, ".git/hooks/pre-commit", ".", "", "src/../../a"]) {
+  for (const path of ["../a", "/etc/hosts", "~/.zshrc", "file:///etc/hosts", `${WORK}-2/a`, ".git/hooks/pre-commit", ".git", ".", "", "src/../../a"]) {
     assert.ok(refuse("edit", { path }, coder()), path);
   }
   // A link inside the folder that leads out of it.
@@ -36,6 +36,7 @@ test("commands: the usual ones run", () => {
     "git status; git diff | head # git push",
     "git stash push -m wip",
     "git clean -n",
+    "git worktree list",
     "git reset HEAD~1",
     "rm -rf node_modules dist/*.js",
     "cd src && rm old.ts",
@@ -60,6 +61,7 @@ test("commands: those that leave the task are refused", () => {
     "git clean -fdx",
     "git branch -D old",
     "git stash drop",
+    "git worktree remove --force ../x",
     "sudo rm x",
     "rm -rf ..",
     "rm -rf .",

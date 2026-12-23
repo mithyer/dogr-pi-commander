@@ -53,7 +53,7 @@ function real(path: string): string {
  * @param folder - the folder
  * @returns true when it does
  */
-function below(path: string, folder: string): boolean {
+export function below(path: string, folder: string): boolean {
   const way = relative(real(folder), real(path));
   return way !== "" && way !== ".." && !way.startsWith("../") && !isAbsolute(way);
 }
@@ -128,6 +128,7 @@ function refuseGit(words: string[]): string | undefined {
   if (name === "reset" && has("--hard", /^$/)) return "git reset --hard throws changes away.";
   if (name === "clean" && has("--force", /^-[a-zA-Z]*f/)) return "git clean removes files that nobody can bring back.";
   if (name === "branch" && has("--force", /^-[a-zA-Z]*[DfM]/)) return "Forced changes of a branch are not part of a task.";
+  if (name === "worktree" && rest[0] !== "list") return "Only the commander makes and removes worktrees.";
   if (name === "stash" && ["drop", "clear"].includes(rest[0] ?? "")) return "A stash may hold work of the user.";
   return undefined;
 }
@@ -209,7 +210,9 @@ export function refuse(tool: string, input: Record<string, unknown>, task: Pick<
       return plan && real(path) === real(plan) ? undefined : `A planner writes only its plan file, ${plan}.`;
     }
     if (!below(path, folder)) return `${input.path} is not inside the work folder ${folder}.`;
-    if (below(path, join(folder, ".git"))) return "The git data may only be changed by git itself.";
+    // In a worktree .git is a file that names the place of the git data.
+    const data = join(folder, ".git");
+    if (below(path, data) || real(path) === real(data)) return "The git data may only be changed by git itself.";
   }
   if (tool === "bash") return refuseShell(String(input.command ?? ""), folder);
   return undefined;
