@@ -40,7 +40,8 @@ provider of the user's own. What it gives: exact states, structured results and 
 | **commander extension** | The tools of section 5, the rules for directing, the scope check, the ledger, waking the model | The pi of the start command |
 | **worker extension** | A pi extension that is loaded into every agent the commander starts | Each agent's own pane |
 
-The commander's pi runs with `-ne -ns -nbt -e <commander extension>`: no extension or skill of the user and no built-in tool.
+The commander's pi runs with `-ne -ns -nbt --no-mcp -e <commander extension>`: no extension or skill of the user, no built-in tool,
+and no MCP server, which the other flags do not switch off.
 **Checked** with pi 1.11.0 and a probe extension: the model then gets the extension's own tool only; without `-nbt` it also gets
 `read`, `bash`, `edit` and `write`. As a second lock the extension refuses every tool call that is not on its own list. Models from
 the user's `models.json` stay available with `-ne` (checked). The user's extensions are left out because any of them could bring a
@@ -72,19 +73,20 @@ In Dogr a worktree is a space of its own. "Only its space" and "works with workt
 "Produces nothing" is a property of the tool set. The commander writes instructions to agents and its own task ledger, which is
 kept outside the repository.
 
-| Tool | Does | Through |
-|---|---|---|
-| `space_status` | Lists the panes, agents, roles, states and tasks in scope | `shell world`, the workers' states |
-| `agent_read` | Reads an agent's screen or history | `shell read`, `shell history` |
-| `task_report` | Reads the report of a task | the worker extension |
-| `project_facts` | Fixed read-only git questions: status, diff, log, worktrees | `shell exec` |
-| `file_read` | Reads a text file below a folder in scope, for example a plan | `shell file read` |
-| `agent_start` | Starts the pi of a role with a task and a model of that role | `shell run` |
-| `agent_send` | Sends an instruction to one of its agents | `shell send` |
-| `agent_stop` | Interrupts or ends one of its agents | `shell interrupt`, `shell kill` |
-| `worktree_add` | Makes a branch and its folder for a task that runs next to another one (section 7) | `shell exec` with a fixed command |
-| `branch_add` | Makes a new branch in the home folder and switches to it (section 7) | `shell exec` with a fixed command |
-| `ask_user` | Asks the user to decide | its own pane |
+| Tool | Does | Through | Built |
+|---|---|---|---|
+| `space_status` | Lists the panes, agents, roles, states and tasks in scope | `shell world`, the workers' logs | yes |
+| `agent_read` | Reads an agent's screen | `shell read` | yes |
+| `task_report` | Reads the last report of a task and the refused tool calls | the worker's log | yes |
+| `agent_start` | Starts the pi of a role with a task and a model of that role | `shell run`; before it a fixed `git status` through `shell exec` | coder only |
+| `agent_send` | Gives an instruction to one of its agents | the worker extension | yes |
+| `agent_stop` | Interrupts or ends one of its agents | the worker extension; `shell kill` when it does not react | yes |
+| `project_facts` | Fixed read-only git questions: status, diff, log, worktrees | `shell exec` | no |
+| `file_read` | Reads a text file below a folder in scope, for example a plan | `shell file read` | no |
+| `worktree_add` | Makes a branch and its folder for a task that runs next to another one (section 7) | `shell exec` with a fixed command | no |
+| `branch_add` | Makes a new branch in the home folder and switches to it (section 7) | `shell exec` with a fixed command | no |
+
+It asks the user by simply writing in its own pane, so there is no tool for that.
 
 Absent on purpose: a shell, editing or writing files, free `exec`, free `doc set`. Commits are made by the coder, on the
 branch the commander decided on (section 7). A merge of a new branch into the user's branch is done by an agent, and only after the
@@ -199,10 +201,43 @@ Asked to write a file, it said that it cannot, and no file appeared. The tests u
 - A claim counts as left behind when its start command or its terminal is gone.
 - Program arguments are not shown to the model, because they can hold a password.
 
+### State of M2 (2026-12-23)
+
+Built: one coder at a time, in the folder of the commander. **Checked** on a scratch herdr-core 0.1.23 with dgrs 0.2.5, pi 1.11.0 and a
+real model:
+
+| Case | Result |
+|---|---|
+| A small change with a test | The coder wrote it, ran the test, committed and reported; the commander woke up, read the report and said what it had not verified |
+| `write` outside the work folder | Refused, noted, no file appeared |
+| A correction to the same coder | Done in the same session, with a second commit |
+| The user typed into the coder's pane | The next instruction waited for the user's yes |
+| The user asks the coder something directly | Answered in its pane; the commander is not woken |
+| The commander is closed and started again | It finds the coder and its state |
+| Uncommitted changes in the folder | Asked first; after a no nothing started, after a yes the coder left the other file alone |
+| A coder that does not react to `end` | Its program is ended after 6 seconds |
+
+How it works:
+
+- **Orders and reports are files**, in `$XDG_STATE_HOME/dogr-pi-commander/<space>/<task>/` (`~/.local/state` without the variable),
+  readable by the user only. Each file has one writer: the commander writes `task.json`, `orders.jsonl` and `seen.json`, the agent
+  `notes.jsonl`. So nothing is lost when one of them restarts. A backend can set `XDG_STATE_HOME` for its terminals; the files are then there.
+- **Instructions are not typed into the terminal.** The worker extension hands them to pi. A text with several lines stays one message,
+  it cannot mix with what the user is typing, and the log can tell the two apart.
+- **News names facts only.** The line that wakes the commander's model holds no text of the agent, because it stands where the user's words
+  stand. The report is read with a tool, as data.
+- **Plain code asks the user**, not the model, before a coder starts next to uncommitted changes and before the commander goes on after the
+  user typed.
+- A new terminal has the environment of the backend. `PATH` and `PI_CODING_AGENT_DIR` are handed on; an API key that exists only as a
+  variable of the user's shell is not, because other users of the computer can read program arguments.
+- An agent runs without the user's extensions, skills and MCP servers, and without the project's own pi settings (`--no-approve`).
+
+Not built yet, although sections 7 and 8 ask for it: a limit on time or cost per task, news about an agent that works for too long
+without a result, and a count of the rounds in plain code (the limit of three rounds is only in the prompt).
+
 ## 10. Not checked yet
 
 - The commander on dogr-backend. The code names its variables, but only herdr-core was tried.
-- How the worker extension hands states and reports to the commander: files in the commander's state folder, or a local socket.
 - How the package is installed, and whether the desktop ships it. It runs from a checkout now; Node.js does not run TypeScript files
   below `node_modules`, so an npm package needs a build step.
 - A space on another machine. Version 1 assumes the commander runs where the backend runs.

@@ -4,8 +4,9 @@
 the commander of a space in [Dogr Desktop](https://github.com/mithyer/dogr-desktop); it works out what you want, starts a pi
 agent for each role with a model you chose, watches them, and reports back.
 
-> **State: first step (M1).** The commander starts, claims its space and tells you what runs there. It cannot direct agents yet.
-> The plan is in [docs/design.md](docs/design.md).
+> **State: second step (M2).** The commander claims its space, tells you what runs there, and directs one coder at a time from the
+> instruction to the report. Planner, debugger, several models and worktrees are not built yet. The plan is in
+> [docs/design.md](docs/design.md).
 
 ## The idea
 
@@ -32,7 +33,11 @@ cd dogr-pi-commander
 ```
 
 `dgrm --help` lists the options. Leave pi as usual and the space is free again. The start command runs pi without your own
-extensions and skills, because any of them could bring a tool that writes.
+extensions, skills and MCP servers, because any of them could bring a tool that writes.
+
+Then say what you want. The coder opens in a new tab, uses the model of the commander unless you name another one, and commits on the
+branch that is checked out. `git push` and other risky commands are refused, and so are `edit` and `write` outside the folder. That
+catches mistakes; it is **not a sandbox**, because a shell command can hide what it does.
 
 ## Develop
 
@@ -40,7 +45,7 @@ extensions and skills, because any of them could bring a tool that writes.
 |---|---|
 | Install the type checker and pi's types | `npm install --ignore-scripts` |
 | Check the types | `npm run check` |
-| Run the tests (stand-ins for dgrs and pi, no model) | `npm test` |
+| Run the tests (stand-ins for dgrs and the model; no real model is called) | `npm test` |
 
 ## License
 

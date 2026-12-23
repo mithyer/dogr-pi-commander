@@ -1,0 +1,34 @@
+#!/usr/bin/env node
+// Stand-in for the pi of an agent with the worker extension: it writes the same notes, but the text of the instruction says what happens.
+import { TaskFolder } from "../src/tasks.ts";
+
+const folder = new TaskFolder(process.env.DOGR_COMMANDER_TASK);
+if (process.argv.includes("made-up/broken")) {
+  console.log("No API key found for made-up.");
+  process.exit(1);
+}
+folder.note({ kind: "started", pid: process.pid });
+let taken = 0;
+let stubborn = false;
+
+setInterval(() => {
+  for (const order of folder.orders().slice(taken)) {
+    folder.note({ kind: "took", order: taken++ });
+    if (order.kind === "end" && !stubborn) {
+      folder.note({ kind: "ended" });
+      process.exit(0);
+    }
+    if (order.kind === "stop") folder.note({ kind: "rest", why: "stopped" });
+    if (order.kind !== "instruction") continue;
+    folder.note({ kind: "busy", by: "commander" });
+    stubborn = order.text.includes("stubborn");
+    if (order.text.includes("refused")) folder.note({ kind: "refused", tool: "write", reason: "outside" });
+    if (order.text.includes("silent")) folder.note({ kind: "rest", why: "silent" });
+    if (order.text.includes("report")) {
+      folder.note({ kind: "report", report: { outcome: "done", summary: order.text } });
+      folder.note({ kind: "rest", why: "report" });
+    }
+    if (order.text.includes("user")) folder.note({ kind: "user" });
+    if (order.text.includes("crash")) process.exit(1);
+  }
+}, 20);

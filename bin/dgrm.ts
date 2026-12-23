@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
 import { fileURLToPath } from "node:url";
 import { type Claim, claimSpace, releaseSpace } from "../src/claim.ts";
+import { processRuns } from "../src/crew.ts";
 import { OLDEST_PI, handOver, isSupportedPi, piArguments } from "../src/launch.ts";
 import { openScope } from "../src/scope.ts";
 
@@ -19,21 +20,6 @@ Environment:
   DOGR_PI                 path of pi (default: pi)
   DOGR_COMMANDER_BACKEND  herdr or dogr-backend, when a terminal belongs to both
 `;
-
-/**
- * Tells whether a process of this computer still runs.
- *
- * @param pid - its id
- * @returns true when it does, also when it belongs to another user
- */
-function processRuns(pid: number): boolean {
-  try {
-    process.kill(pid, 0);
-    return true;
-  } catch (error) {
-    return (error as NodeJS.ErrnoException).code === "EPERM";
-  }
-}
 
 /**
  * Runs pi in this terminal until it ends.

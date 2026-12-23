@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { handOver, isSupportedPi, piArguments, takeOver } from "../src/launch.ts";
+import { agentCommand, handOver, isSupportedPi, piArguments, takeOver } from "../src/launch.ts";
 
 test("piArguments: the fixed options are always there", () => {
-  const fixed = ["-ne", "-ns", "-nbt", "-e", "/x.ts", "--system-prompt", "/p.md"];
+  const fixed = ["-ne", "-ns", "-nbt", "--no-mcp", "-e", "/x.ts", "--system-prompt", "/p.md"];
   assert.deepEqual(piArguments("/x.ts", "/p.md", []), fixed);
   assert.deepEqual(piArguments("/x.ts", "/p.md", ["--model", "a/b", "--continue"]), [...fixed, "--model", "a/b", "--continue"]);
 });
@@ -26,4 +26,12 @@ test("takeOver: reads what handOver wrote, and refuses a pi that was started by 
   const home = { machine: "local", space: "sp-home" };
   assert.deepEqual(takeOver(handOver(home, "abc")), { home, token: "abc" });
   assert.throws(() => takeOver({}), /dgrm/);
+});
+
+test("agentCommand: hands on what pi needs, and nothing that could be a secret", () => {
+  const start = { pi: "pi", extension: "/w.ts", prompt: "/w.md", task: "/tasks/c1", model: "a/b", thinking: "high" };
+  const command = agentCommand(start, { PATH: "/bin", HOME: "/home/x", SOME_API_KEY: "made-up" });
+  assert.deepEqual(command.slice(0, 4), ["/usr/bin/env", "PATH=/bin", "DOGR_COMMANDER_TASK=/tasks/c1", "pi"]);
+  assert.ok(!command.join(" ").includes("made-up"));
+  for (const flag of ["-ne", "-ns", "--no-mcp", "--no-approve"]) assert.ok(command.includes(flag), flag);
 });

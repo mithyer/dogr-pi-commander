@@ -15,7 +15,7 @@ test("openScope: finds the space of this terminal, and keeps to a known one", as
 });
 
 test("status: nothing of another space comes out", async () => {
-  const scope = new SpaceScope(async () => world(), { machine: "local", space: "sp-home" }, "t1");
+  const scope = new SpaceScope(async () => world(), { machine: "local", space: "sp-home" }, "t1", "made-up");
   const text = JSON.stringify(await scope.status());
   assert.match(text, /"t3"/);
   assert.doesNotMatch(text, /"t4"|secret|remote/);
@@ -27,12 +27,56 @@ test("claimDoc: writes the document of this space and no other", async () => {
     calls.push(args);
     return { result: { version: 3, value: null } };
   };
-  const doc = new SpaceScope(run, { machine: "local", space: "sp-home" }, "t1").claimDoc();
+  const doc = new SpaceScope(run, { machine: "local", space: "sp-home" }, "t1", "made-up").claimDoc();
   assert.deepEqual(await doc.get(), { version: 3, value: null });
   await doc.set(3, { a: 1 });
   assert.deepEqual(calls, [
     ["doc", "get", "dogr-pi-commander.sp-home"],
     ["doc", "set", "dogr-pi-commander.sp-home", "--version", "3", "--value", '{"a":1}'],
   ]);
-  assert.throws(() => new SpaceScope(run, { machine: "local", space: "--force x" }, "t1"), /not supported/);
+  assert.throws(() => new SpaceScope(run, { machine: "local", space: "--force x" }, "t1", "made-up"), /not supported/);
+});
+
+test("directed: nothing of the user, of another space or of the commander itself can be read or ended", async () => {
+  const calls: string[][] = [];
+  const run = async (args: string[]) => {
+    calls.push(args);
+    return args[0] === "world" ? world() : { result: { text: "x" } };
+  };
+  const scope = new SpaceScope(run, { machine: "local", space: "sp-home" }, "t1", "made-up");
+  for (const terminal of ["t1", "t2", "t4", "t5", "t9", "--all", ""]) {
+    await assert.rejects(scope.readAgent(terminal), /not an agent/, terminal);
+    await assert.rejects(scope.killAgent(terminal), /not an agent/, terminal);
+  }
+  assert.ok(calls.every(([name]) => name === "world"));
+  assert.equal(await scope.readAgent("t3"), "x");
+  await scope.killAgent("t3");
+  assert.deepEqual(calls.at(-1), ["kill", "t3"]);
+});
+
+test("startAgent: the words of the program stay behind the separator", async () => {
+  let words: string[] = [];
+  const run = async (args: string[]) => {
+    words = args;
+    return { result: { herdr: { machine: {}, native: "t7" } } };
+  };
+  const scope = new SpaceScope(run, { machine: "local", space: "sp-home" }, "t1", "made-up");
+  assert.equal(await scope.startAgent("c1", "coder", "/work", ["pi", "--label", "x"]), "t7");
+  assert.deepEqual(words.slice(words.indexOf("--cwd")), ["--cwd", "/work", "--", "pi", "--label", "x"]);
+  assert.match(words[words.indexOf("--label", 2) + 1]!, /^herdr\.tab=tb-[0-9a-f]+-c1$/);
+});
+
+test("folderFacts: branch, commit and the number of changed files", async () => {
+  const facts = async (code: number, stdout: string) =>
+    new SpaceScope(async () => ({ result: { code, stdout } }), { machine: "local", space: "sp-home" }, "t1", "made-up").folderFacts("/work");
+  const head = "# branch.oid abc\n# branch.head main\n# branch.upstream origin/main\n";
+  assert.deepEqual(await facts(0, `${head}1 .M N... x a.ts\n? b.ts\n`), { commit: "abc", branch: "main", changed: 2 });
+  assert.deepEqual(await facts(0, "# branch.oid (initial)\n# branch.head (detached)\n"), { changed: 0 });
+  assert.equal(await facts(128, ""), undefined);
+});
+
+test("key: the same space of another backend is another one", () => {
+  const key = (backend: string) => new SpaceScope(async () => null, { machine: "local", space: "sp-home" }, "t1", backend).key;
+  assert.equal(key("a"), key("a"));
+  assert.notEqual(key("a"), key("b"));
 });

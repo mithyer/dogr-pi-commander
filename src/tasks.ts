@@ -1,0 +1,218 @@
+// The folder of a task: how the commander and one agent talk to each other. Every file has one writer, and the two logs only grow, so
+// neither side needs a lock and a restarted commander finds everything again.
+//
+//   task.json     written by the commander: what the task is
+//   orders.jsonl  written by the commander: what the agent shall do
+//   notes.jsonl   written by the agent's worker extension: what happened
+//   seen.json     written by the commander: how many notes it already dealt with
+
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { Env } from "./backend.ts";
+
+/** The variable that tells the worker extension the folder of its task. */
+export const TASK_VAR = "DOGR_COMMANDER_TASK";
+
+/** What a task is. */
+export interface Task {
+  /** The id, `c1` for the first coder. */
+  id: string;
+  /** The role of the agent. */
+  role: "coder";
+  /** A short name for people. */
+  title: string;
+  /** The folder the agent works in and may change. */
+  folder: string;
+  /** The model, as `provider/id`. */
+  model: string;
+  /** The commit that was checked out when the task began, when the folder is in a git repository. */
+  startCommit?: string;
+  /** The terminal of the agent, once it was started. */
+  terminal?: string;
+  /** When the task was made, in milliseconds. */
+  since: number;
+}
+
+/** Something the commander wants from the agent. */
+export interface Order {
+  /** `instruction` starts or continues work, `stop` interrupts it, `end` closes the agent. */
+  kind: "instruction" | "stop" | "end";
+  /** The text of an instruction. */
+  text?: string;
+}
+
+/** What an agent hands over at the end of its work. All of it is a claim of the agent. */
+export interface Report {
+  /** Whether the work is done, failed, or waits for an answer. */
+  outcome: "done" | "failed" | "question";
+  /** What was done, or why it failed. */
+  summary: string;
+  /** The question, when the outcome is one. */
+  question?: string;
+  /** The commits it made. */
+  commits?: string[];
+  /** The checks it ran. */
+  checks?: { command: string; passed: boolean }[];
+  /** The files somebody should read. */
+  files?: string[];
+}
+
+/** Why an agent came to rest. */
+export type Rest = "report" | "silent" | "stopped" | "error" | "user";
+
+/** One line in the log of an agent. */
+export type Note =
+  | { kind: "started"; pid: number }
+  /** The order with this number was taken. */
+  | { kind: "took"; order: number }
+  /** A run began; the user began it by typing, or the commander by an order. */
+  | { kind: "busy"; by: "commander" | "user" }
+  /** The user typed into the agent's pane. */
+  | { kind: "user" }
+  /** A tool call was refused. */
+  | { kind: "refused"; tool: string; reason: string }
+  | { kind: "report"; report: Report }
+  /** The agent came to rest. */
+  | { kind: "rest"; why: Rest; error?: string }
+  /** pi was closed. */
+  | { kind: "ended" };
+
+/** How far the commander got with the notes of a task. */
+export interface Seen {
+  /** The number of notes it dealt with. */
+  notes: number;
+  /** Whether it already knows that the agent is gone. */
+  gone: boolean;
+}
+
+/**
+ * Tells where the tasks of a space are kept. That is outside of every project, so that they never end up in a commit.
+ *
+ * @param env - the environment
+ * @param key - the key of the space, see `SpaceScope.key`
+ * @returns the folder
+ */
+// TEST:tasks.test.ts[place]
+export function tasksPlace(env: Env, key: string): string {
+  const state = env.XDG_STATE_HOME || join(env.HOME || homedir(), ".local", "state");
+  return join(state, "dogr-pi-commander", key);
+}
+
+/**
+ * Reads a log. A line that is not finished yet is left for the next time, a broken one is skipped.
+ *
+ * @param file - the path of the log
+ * @returns its entries
+ */
+// TEST:tasks.test.ts[log]
+function readLog<T>(file: string): T[] {
+  if (!existsSync(file)) return [];
+  const lines = readFileSync(file, "utf8").split("\n").slice(0, -1);
+  return lines.flatMap((line) => {
+    try {
+      return [JSON.parse(line) as T];
+    } catch {
+      return [];
+    }
+  });
+}
+
+/** The folder of one task. */
+export class TaskFolder {
+  /** Its path. */
+  readonly path: string;
+
+  /** @param path - the path of a folder that exists */
+  constructor(path: string) {
+    this.path = path;
+  }
+
+  /**
+   * Makes the folder of a new task with the next free id.
+   *
+   * @param place - the folder with all tasks of the space
+   * @param task - the task without its id
+   * @returns the folder
+   */
+  // TEST:tasks.test.ts[create]
+  static create(place: string, task: Omit<Task, "id">): TaskFolder {
+    // Instructions and reports can hold what a project keeps to itself, so only this user may read them.
+    mkdirSync(place, { recursive: true, mode: 0o700 });
+    const letter = task.role[0]!;
+    const used = readdirSync(place).map((name) => (name.startsWith(letter) ? Number(name.slice(1)) || 0 : 0));
+    const id = `${letter}${Math.max(0, ...used) + 1}`;
+    const folder = new TaskFolder(join(place, id));
+    mkdirSync(folder.path, { mode: 0o700 });
+    folder.save({ ...task, id });
+    return folder;
+  }
+
+  /**
+   * Finds the tasks of a space.
+   *
+   * @param place - the folder with all of them
+   * @returns their folders, the oldest first
+   */
+  // TEST:tasks.test.ts[create]
+  static all(place: string): TaskFolder[] {
+    if (!existsSync(place)) return [];
+    return readdirSync(place)
+      .map((name) => new TaskFolder(join(place, name)))
+      .filter((folder) => existsSync(join(folder.path, "task.json")))
+      .sort((a, b) => a.task().since - b.task().since);
+  }
+
+  /** @returns what the task is */
+  task(): Task {
+    return JSON.parse(readFileSync(join(this.path, "task.json"), "utf8"));
+  }
+
+  /** @param task - the task as it is now */
+  save(task: Task): void {
+    this.#replace("task.json", task);
+  }
+
+  /** @returns every order so far */
+  orders(): Order[] {
+    return readLog(join(this.path, "orders.jsonl"));
+  }
+
+  /** @param order - a new order */
+  order(order: Order): void {
+    this.#append("orders.jsonl", order);
+  }
+
+  /** @returns every note so far */
+  notes(): Note[] {
+    return readLog(join(this.path, "notes.jsonl"));
+  }
+
+  /** @param note - a new note */
+  note(note: Note): void {
+    this.#append("notes.jsonl", note);
+  }
+
+  /** @returns how far the commander got */
+  seen(): Seen {
+    const file = join(this.path, "seen.json");
+    return existsSync(file) ? JSON.parse(readFileSync(file, "utf8")) : { notes: 0, gone: false };
+  }
+
+  /** @param seen - how far the commander got now */
+  markSeen(seen: Seen): void {
+    this.#replace("seen.json", seen);
+  }
+
+  /** Adds one line to a log in a single write, so that a reader never sees two lines mixed. */
+  #append(name: string, entry: object): void {
+    appendFileSync(join(this.path, name), `${JSON.stringify(entry)}\n`, { mode: 0o600 });
+  }
+
+  /** Replaces a file in one step, so that a reader never sees half of it. */
+  #replace(name: string, value: object): void {
+    const file = join(this.path, name);
+    writeFileSync(`${file}.new`, JSON.stringify(value), { mode: 0o600 });
+    renameSync(`${file}.new`, file);
+  }
+}

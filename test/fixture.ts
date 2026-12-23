@@ -70,7 +70,7 @@ export interface Rig {
 }
 
 /**
- * Sets up the stand-ins `fake-dgrs.mjs` and `fake-pi.mjs`.
+ * Sets up the stand-ins `fake-dgrs.mjs`, `fake-pi.mjs` and `fake-agent.mjs`.
  *
  * @returns the folder and the environment
  */
@@ -78,7 +78,7 @@ export function rig(): Rig {
   const dir = mkdtempSync(join(tmpdir(), "dgrm-test-"));
   writeFileSync(join(dir, "world.json"), JSON.stringify(world()));
   const at = (name: string) => fileURLToPath(new URL(name, import.meta.url));
-  for (const name of ["fake-dgrs.mjs", "fake-pi.mjs"]) chmodSync(at(name), 0o755);
+  for (const name of ["fake-dgrs.mjs", "fake-pi.mjs", "fake-agent.mjs"]) chmodSync(at(name), 0o755);
   return {
     dir,
     env: {
@@ -92,4 +92,19 @@ export function rig(): Rig {
     },
     remove: () => rmSync(dir, { recursive: true, force: true }),
   };
+}
+
+/**
+ * Waits until something is there.
+ *
+ * @param look - returns the thing, or something falsy while it is missing
+ * @param limit - the longest time to wait, in milliseconds
+ * @returns the thing
+ */
+export async function until<T>(look: () => T | Promise<T>, limit = 15_000): Promise<NonNullable<T>> {
+  for (const end = Date.now() + limit; Date.now() < end; await new Promise((next) => setTimeout(next, 30))) {
+    const found = await look();
+    if (found) return found;
+  }
+  throw new Error(`Nothing after ${limit} ms: ${look}`);
 }

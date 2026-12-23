@@ -140,7 +140,10 @@ export function dgrsRunner(program: string, location: Location, env: Env): RunDg
   return (args) =>
     new Promise((resolve, reject) => {
       const options = { env: { ...env, ...location.env }, timeout: 15_000, maxBuffer: 32 * 1024 * 1024 };
-      execFile(program, ["shell", ...args, location.flag], options, (error, stdout, stderr) => {
+      // Behind `--` stand the words of another program, so the backend is named in front of it.
+      const end = args.includes("--") ? args.indexOf("--") : args.length;
+      const words = ["shell", ...args.slice(0, end), location.flag, ...args.slice(end)];
+      execFile(program, words, options, (error, stdout, stderr) => {
         let answer: any;
         try {
           answer = JSON.parse(stdout);

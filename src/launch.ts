@@ -1,6 +1,8 @@
 // What the start command hands to pi, and what the extension reads back.
 
 import type { Env } from "./backend.ts";
+import { AGENT_TOOLS } from "./guard.ts";
+import { TASK_VAR } from "./tasks.ts";
 import type { Home } from "./world.ts";
 
 /** The oldest pi the extensions were tested with. */
@@ -46,7 +48,47 @@ export function piArguments(extension: string, prompt: string, extra: string[]):
       if (!value || value.startsWith("-")) throw new Error(`${option} needs a value.`);
     }
   }
-  return ["-ne", "-ns", "-nbt", "-e", extension, "--system-prompt", prompt, ...extra];
+  return ["-ne", "-ns", "-nbt", "--no-mcp", "-e", extension, "--system-prompt", prompt, ...extra];
+}
+
+/** What {@link agentCommand} needs to know. */
+export interface AgentStart {
+  /** The program pi, a path or a name. */
+  pi: string;
+  /** The path of the worker extension. */
+  extension: string;
+  /** The path of the text that is added to the system prompt. */
+  prompt: string;
+  /** The folder of the task. */
+  task: string;
+  /** The model, as `provider/id`. */
+  model: string;
+  /** The thinking level. */
+  thinking: string;
+}
+
+/**
+ * Builds the command that runs the pi of an agent in a new terminal.
+ *
+ * A new terminal gets the environment of the backend, not the one of this shell. What pi needs to be found and to find its logins is
+ * therefore handed on. Only paths: other users of the computer can read the arguments of a program.
+ *
+ * @param start - what to run
+ * @param env - the environment of the commander
+ * @returns the program and its arguments
+ */
+// TEST:launch.test.ts[agentCommand]
+export function agentCommand(start: AgentStart, env: Env): string[] {
+  const handed = ["PATH", "PI_CODING_AGENT_DIR"].flatMap((name) => (env[name] ? [`${name}=${env[name]}`] : []));
+  return [
+    "/usr/bin/env",
+    ...handed,
+    `${TASK_VAR}=${start.task}`,
+    start.pi,
+    // The project's own extensions and settings stay out, so that no question about trust stops the start.
+    ...["-ne", "-ns", "--no-mcp", "--no-approve", "-e", start.extension, "--tools", AGENT_TOOLS.join(",")],
+    ...["--append-system-prompt", start.prompt, "--model", start.model, "--thinking", start.thinking],
+  ];
 }
 
 /**

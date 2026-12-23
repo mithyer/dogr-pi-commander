@@ -60,10 +60,18 @@ export interface PaneFacts {
   failed: boolean;
   /** Whose pane it is: the commander's own, an agent it directs, or one of the user. */
   owner: "commander" | "directed" | "user";
+  /** The id of the task, when the commander started the agent in it. */
+  task?: string;
 }
 
 /** The label on every terminal the commander starts; its value is the id of the home space. */
 export const DIRECTED_LABEL = "dogr.commander";
+
+/** The label with the role of an agent the commander started. */
+export const ROLE_LABEL = "dogr.role";
+
+/** The label with the id of the task of an agent the commander started. */
+export const TASK_LABEL = "dogr.task";
 
 /** The longest text that is taken over from a pane. */
 const MAX_TEXT = 160;
@@ -143,6 +151,7 @@ export function factsOf(world: World, home: Home, self: string): { name: string;
         state: oneLine(pane.activity?.state) || "unknown",
         failed: pane.activity?.failed === true,
         owner: pane.id.native === self ? "commander" : directed ? "directed" : "user",
+        ...(directed ? { task: oneLine(pane.labels?.[TASK_LABEL]) } : {}),
       };
     }),
   );
