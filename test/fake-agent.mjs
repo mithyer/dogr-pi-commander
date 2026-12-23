@@ -1,5 +1,6 @@
 #!/usr/bin/env node
 // Stand-in for the pi of an agent with the worker extension: it writes the same notes, but the text of the instruction says what happens.
+import { writeFileSync } from "node:fs";
 import { TaskFolder } from "../src/tasks.ts";
 
 const folder = new TaskFolder(process.env.DOGR_COMMANDER_TASK);
@@ -13,7 +14,7 @@ let stubborn = false;
 
 setInterval(() => {
   for (const order of folder.orders().slice(taken)) {
-    folder.note({ kind: "took", order: taken++ });
+    folder.note({ kind: "took", order: taken++, at: Date.now() });
     if (order.kind === "end" && !stubborn) {
       folder.note({ kind: "ended" });
       process.exit(0);
@@ -24,8 +25,11 @@ setInterval(() => {
     stubborn = order.text.includes("stubborn");
     if (order.text.includes("refused")) folder.note({ kind: "refused", tool: "write", reason: "outside" });
     if (order.text.includes("silent")) folder.note({ kind: "rest", why: "silent" });
+    const { plan } = folder.task();
+    if (plan && order.text.startsWith("plan")) writeFileSync(plan, "a made-up plan");
     if (order.text.includes("report")) {
-      folder.note({ kind: "report", report: { outcome: "done", summary: order.text } });
+      const outcome = order.text.includes("failed") ? "failed" : "done";
+      folder.note({ kind: "report", report: { outcome, summary: order.text }, at: Date.now() });
       folder.note({ kind: "rest", why: "report" });
     }
     if (order.text.includes("user")) folder.note({ kind: "user" });

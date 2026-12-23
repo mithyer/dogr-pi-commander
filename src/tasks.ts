@@ -6,10 +6,11 @@
 //   notes.jsonl   written by the agent's worker extension: what happened
 //   seen.json     written by the commander: how many notes it already dealt with
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, writeFileSync } from "node:fs";
+import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { join } from "node:path";
 import type { Env } from "./backend.ts";
+import type { Choice, Role } from "./roles.ts";
 
 /** The variable that tells the worker extension the folder of its task. */
 export const TASK_VAR = "DOGR_COMMANDER_TASK";
@@ -19,13 +20,17 @@ export interface Task {
   /** The id, `c1` for the first coder. */
   id: string;
   /** The role of the agent. */
-  role: "coder";
+  role: Role;
   /** A short name for people. */
   title: string;
   /** The folder the agent works in and may change. */
   folder: string;
-  /** The model, as `provider/id`. */
-  model: string;
+  /** The models to try, the first one first; never empty. The worker extension goes to the next one when a model fails. */
+  models: Choice[];
+  /** The only file a planner may write. It lies in the folder of the task, outside of the project. */
+  plan?: string;
+  /** The id of the task whose work this one checks. */
+  checks?: string;
   /** The commit that was checked out when the task began, when the folder is in a git repository. */
   startCommit?: string;
   /** The terminal of the agent, once it was started. */
@@ -65,14 +70,16 @@ export type Rest = "report" | "silent" | "stopped" | "error" | "user";
 export type Note =
   | { kind: "started"; pid: number }
   /** The order with this number was taken. */
-  | { kind: "took"; order: number }
+  | { kind: "took"; order: number; at: number }
+  /** The model failed and this one goes on in its place. */
+  | { kind: "model"; model: string; after: string }
   /** A run began; the user began it by typing, or the commander by an order. */
   | { kind: "busy"; by: "commander" | "user" }
   /** The user typed into the agent's pane. */
   | { kind: "user" }
   /** A tool call was refused. */
   | { kind: "refused"; tool: string; reason: string }
-  | { kind: "report"; report: Report }
+  | { kind: "report"; report: Report; at: number }
   /** The agent came to rest. */
   | { kind: "rest"; why: Rest; error?: string }
   /** pi was closed. */
@@ -84,6 +91,8 @@ export interface Seen {
   notes: number;
   /** Whether it already knows that the agent is gone. */
   gone: boolean;
+  /** The number of the instruction for which it already heard that the agent takes long. */
+  late?: number;
 }
 
 /**
@@ -161,6 +170,12 @@ export class TaskFolder {
       .map((name) => new TaskFolder(join(place, name)))
       .filter((folder) => existsSync(join(folder.path, "task.json")))
       .sort((a, b) => a.task().since - b.task().since);
+  }
+
+  /** Removes the folder with everything in it. */
+  // TEST:crew.test.ts[prune]
+  remove(): void {
+    rmSync(this.path, { recursive: true, force: true });
   }
 
   /** @returns what the task is */

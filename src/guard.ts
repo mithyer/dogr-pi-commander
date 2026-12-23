@@ -5,9 +5,22 @@ import { realpathSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import type { Role } from "./roles.ts";
+import type { Task } from "./tasks.ts";
 
-/** The tools an agent gets: those of pi for files and commands, and `report` of the worker extension. */
-export const AGENT_TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls", "report"];
+/** The tools an agent can have: those of pi for files and commands, and `report` of the worker extension. */
+const TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls", "report"];
+
+/**
+ * Names the tools of a role. A planner has no shell, so that it really cannot change anything but its plan.
+ *
+ * @param role - the role
+ * @returns the names
+ */
+// TEST:guard.test.ts[planner]
+export function agentTools(role: Role): string[] {
+  return role === "planner" ? TOOLS.filter((tool) => tool !== "bash") : TOOLS;
+}
 
 /** Programs that steer terminals or other agents. Only the commander and the user do that. */
 const STEERING = new Set(["dgrs", "dgrn", "dgrm", "hc", "herdr"]);
@@ -183,14 +196,18 @@ function refuseShell(text: string, folder: string): string | undefined {
  *
  * @param tool - the name of the tool
  * @param input - its parameters
- * @param folder - the work folder of the task
+ * @param task - the role, the work folder and the plan file of the task
  * @returns why the call is refused, or undefined when it may run
  */
-// TEST:guard.test.ts[tools, files, commands]
-export function refuse(tool: string, input: Record<string, unknown>, folder: string): string | undefined {
-  if (!AGENT_TOOLS.includes(tool)) return "This tool is not available in a task.";
+// TEST:guard.test.ts[tools, planner, files, commands]
+export function refuse(tool: string, input: Record<string, unknown>, task: Pick<Task, "role" | "folder" | "plan">): string | undefined {
+  const { role, folder, plan } = task;
+  if (!agentTools(role).includes(tool)) return `This tool is not available to a ${role}.`;
   if (tool === "edit" || tool === "write") {
     const path = absolute(String(input.path ?? ""), folder);
+    if (role === "planner") {
+      return plan && real(path) === real(plan) ? undefined : `A planner writes only its plan file, ${plan}.`;
+    }
     if (!below(path, folder)) return `${input.path} is not inside the work folder ${folder}.`;
     if (below(path, join(folder, ".git"))) return "The git data may only be changed by git itself.";
   }

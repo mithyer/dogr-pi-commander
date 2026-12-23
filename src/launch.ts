@@ -1,7 +1,8 @@
 // What the start command hands to pi, and what the extension reads back.
 
 import type { Env } from "./backend.ts";
-import { AGENT_TOOLS } from "./guard.ts";
+import { agentTools } from "./guard.ts";
+import type { Choice, Role } from "./roles.ts";
 import { TASK_VAR } from "./tasks.ts";
 import type { Home } from "./world.ts";
 
@@ -57,14 +58,14 @@ export interface AgentStart {
   pi: string;
   /** The path of the worker extension. */
   extension: string;
-  /** The path of the text that is added to the system prompt. */
-  prompt: string;
+  /** The paths of the texts that are added to the system prompt. */
+  prompts: string[];
+  /** The role; it decides about the tools. */
+  role: Role;
   /** The folder of the task. */
   task: string;
-  /** The model, as `provider/id`. */
-  model: string;
-  /** The thinking level. */
-  thinking: string;
+  /** The model to begin with. */
+  choice: Choice;
 }
 
 /**
@@ -86,8 +87,9 @@ export function agentCommand(start: AgentStart, env: Env): string[] {
     `${TASK_VAR}=${start.task}`,
     start.pi,
     // The project's own extensions and settings stay out, so that no question about trust stops the start.
-    ...["-ne", "-ns", "--no-mcp", "--no-approve", "-e", start.extension, "--tools", AGENT_TOOLS.join(",")],
-    ...["--append-system-prompt", start.prompt, "--model", start.model, "--thinking", start.thinking],
+    ...["-ne", "-ns", "--no-mcp", "--no-approve", "-e", start.extension, "--tools", agentTools(start.role).join(",")],
+    ...start.prompts.flatMap((prompt) => ["--append-system-prompt", prompt]),
+    ...["--model", start.choice.model, ...(start.choice.thinking ? ["--thinking", start.choice.thinking] : [])],
   ];
 }
 

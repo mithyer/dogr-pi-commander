@@ -153,7 +153,8 @@ export function dgrsRunner(program: string, location: Location, env: Env): RunDg
         // A refused command still prints JSON that names the kind, so that is looked at before the exit status.
         if (answer?.ok === false) {
           reject(new DgrsError(answer.error?.kind ?? "failed", answer.error?.message ?? "dgrs refused the command"));
-        } else if (error || answer === undefined) {
+        } else if (answer?.ok !== true && (error || answer === undefined)) {
+          // With `ok: true` the exit status belongs to the program that `exec` ran, for example git in a folder without a repository.
           reject(new DgrsError("failed", stderr.trim() || error?.message || "dgrs printed no JSON"));
         } else {
           resolve(answer);

@@ -17,6 +17,9 @@ const REMINDER =
   "You stopped without a report. If the work is not finished, go on. Otherwise call the tool `report` now: `done`, `failed`, or " +
   "`question` when you need an answer.";
 
+/** Sent to the next model after one failed. The work so far stays in the session, so it only has to go on. */
+const GO_ON = `${FROM_COMMANDER}\nThe model before you failed. Go on with the last instruction where it stopped. Look at what is already there first.`;
+
 /** The parameters of the tool `report`; the same fields as {@link Report}. */
 const REPORT_PARAMETERS = {
   type: "object",
@@ -66,6 +69,28 @@ export default function worker(pi: ExtensionAPI): void {
   let reminded = false;
   /** The error of the model at the end of the last turn, if any. */
   let error: string | undefined;
+  /** Which of the task's models is in use. A failed one is not tried again in this task. */
+  let model = 0;
+
+  /**
+   * Goes to the next model of the task that pi can use.
+   *
+   * @param ctx - the context of the event
+   * @returns whether there was one
+   */
+  const nextModel = async (ctx: ExtensionContext): Promise<boolean> => {
+    const after = task.models[model]?.model ?? "";
+    while (++model < task.models.length) {
+      const { model: name, thinking } = task.models[model]!;
+      const slash = name.indexOf("/");
+      const found = ctx.modelRegistry.find(name.slice(0, slash), name.slice(slash + 1));
+      if (!found || !(await pi.setModel(found))) continue;
+      if (thinking) pi.setThinkingLevel(thinking as any);
+      folder.note({ kind: "model", model: name, after });
+      return true;
+    }
+    return false;
+  };
 
   /** Starts to count a run anew. */
   const begin = (who: typeof by) => {
@@ -80,7 +105,7 @@ export default function worker(pi: ExtensionAPI): void {
     const taken = folder.notes().filter((note) => note.kind === "took").length;
     for (const [index, order] of folder.orders().entries()) {
       if (index < taken) continue;
-      folder.note({ kind: "took", order: index });
+      folder.note({ kind: "took", order: index, at: Date.now() });
       if (order.kind === "stop") {
         ctx.abort();
       } else if (order.kind === "end") {
@@ -124,12 +149,17 @@ export default function worker(pi: ExtensionAPI): void {
     error = last?.stopReason === "error" ? oneLine(last.errorMessage) || "The model failed." : undefined;
   });
 
-  pi.on("agent_settled", async (event) => {
+  pi.on("agent_settled", async (event, ctx) => {
     let why: Rest;
     if (reported) why = "report";
     else if (by === "user") why = "user";
     else if (event.aborted) why = "stopped";
-    else if (error) why = "error";
+    else if (error && (await nextModel(ctx))) {
+      // pi tried again on its own before this, so the model or its provider really is of no use now.
+      begin("commander");
+      pi.sendUserMessage(GO_ON);
+      return;
+    } else if (error) why = "error";
     else if (reminded) why = "silent";
     else {
       reminded = true;
@@ -141,7 +171,7 @@ export default function worker(pi: ExtensionAPI): void {
   });
 
   pi.on("tool_call", async (event) => {
-    const reason = refuse(event.toolName, event.input as Record<string, unknown>, task.folder);
+    const reason = refuse(event.toolName, event.input as Record<string, unknown>, task);
     if (!reason) return undefined;
     folder.note({ kind: "refused", tool: event.toolName, reason: oneLine(reason) });
     return { block: true, reason: `Refused: ${reason} Do not work around this. If the task needs it, report it as a question.` };
@@ -158,7 +188,7 @@ export default function worker(pi: ExtensionAPI): void {
         const text = "Not handed over: the user asked this, not the commander. Answer the user here, in plain text.";
         return { content: [{ type: "text", text }], details: undefined };
       }
-      folder.note({ kind: "report", report: params as Report });
+      folder.note({ kind: "report", report: params as Report, at: Date.now() });
       reported = true;
       return { content: [{ type: "text", text: "Handed over." }], details: params, terminate: true };
     },

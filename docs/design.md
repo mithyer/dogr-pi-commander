@@ -77,12 +77,11 @@ kept outside the repository.
 |---|---|---|---|
 | `space_status` | Lists the panes, agents, roles, states and tasks in scope | `shell world`, the workers' logs | yes |
 | `agent_read` | Reads an agent's screen | `shell read` | yes |
-| `task_report` | Reads the last report of a task and the refused tool calls | the worker's log | yes |
-| `agent_start` | Starts the pi of a role with a task and a model of that role | `shell run`; before it a fixed `git status` through `shell exec` | coder only |
+| `task_report` | Reads the last report of a task, the plan of a planner and the refused tool calls | the worker's log and the plan file | yes |
+| `agent_start` | Starts the pi of a role with a task and the models of that role | `shell run`; before it a fixed `git status` through `shell exec` | yes |
 | `agent_send` | Gives an instruction to one of its agents | the worker extension | yes |
 | `agent_stop` | Interrupts or ends one of its agents | the worker extension; `shell kill` when it does not react | yes |
-| `project_facts` | Fixed read-only git questions: status, diff, log, worktrees | `shell exec` | no |
-| `file_read` | Reads a text file below a folder in scope, for example a plan | `shell file read` | no |
+| `project_facts` | Fixed read-only git questions: status, and the commits with their files, since a task began if wanted | `shell exec` | yes |
 | `worktree_add` | Makes a branch and its folder for a task that runs next to another one (section 7) | `shell exec` with a fixed command | no |
 | `branch_add` | Makes a new branch in the home folder and switches to it (section 7) | `shell exec` with a fixed command | no |
 
@@ -106,23 +105,25 @@ user agreed.
 
 ### Several models per role (asked; the rules are proposed)
 
-A role holds an ordered list of entries: provider and model, thinking level, and optionally the tag `fast` or `strong`.
+A role holds an ordered list of entries: provider and model, and thinking level. A tag `fast` or `strong` may come later.
 
 | Rule | Version |
 |---|---|
-| Fallback: the first entry is used; when its quota is gone or it keeps failing, the next one takes the task | 1 |
-| Cross-check: the debugger uses another model than the coder of the same task, when the lists allow it; if not, the commander says so | 1 |
+| Fallback: the first entry is used; when its quota is gone or it keeps failing, the next one takes the task | built |
+| Cross-check: the debugger uses another model than the coder of the same task, when the lists allow it; if not, the commander says so | built |
 | By difficulty: the commander picks a tag, never a model name | later |
 | Several models on the same task, then the best result | Not planned: the cost multiplies and choosing costs too |
 
-A model is chosen when a task starts or is tried again, never in the middle of one. Plain code applies these rules, not the model.
+The models of a task are fixed when it starts. The change to the next one happens in the running session, after pi's own retries failed:
+the next model sees all the work so far. A model that failed is not tried again in the same task. Plain code applies these rules, not the
+model.
 
 ## 7. The loop (proposed)
 
 ```text
 talk -> goal and acceptance -> user agrees -> plan -> code -> check -> report
                                                 ^       |
-                                                +-------+  failed: at most 3 rounds, then ask the user
+                                                +-------+  failed: after 3 rounds ask the user
 ```
 
 - **Waiting costs no tokens.** Plain code follows the workers' states and `dgrs shell watch`, and wakes the model only when an agent
@@ -133,8 +134,9 @@ talk -> goal and acceptance -> user agrees -> plan -> code -> check -> report
 
 ### Worktree or not (asked; the details are proposed)
 
-The commander decides which tasks run at the same time. Plain code then holds one rule whatever the model decided: **one task that
-writes per folder**. `agent_start` refuses a second one.
+The commander decides which tasks run at the same time. Plain code then holds one rule whatever the model decided: **one agent at a time
+changes a folder**. `agent_start` and `agent_send` refuse a second one. A coder that rests is not in the way of the debugger that checks
+its work, and a planner never is, because it cannot change the project.
 
 | Situation | Where the task works |
 |---|---|
@@ -232,8 +234,33 @@ How it works:
   variable of the user's shell is not, because other users of the computer can read program arguments.
 - An agent runs without the user's extensions, skills and MCP servers, and without the project's own pi settings (`--no-approve`).
 
-Not built yet, although sections 7 and 8 ask for it: a limit on time or cost per task, news about an agent that works for too long
-without a result, and a count of the rounds in plain code (the limit of three rounds is only in the prompt).
+### State of M3 (2026-12-23)
+
+Built: the three roles, several models per role with `/roles`, and the limits. **Not built yet: worktrees and new branches.** Everything
+works in the folder of the commander, one writer after the other. **Checked** on a scratch herdr-core 0.1.23 with dgrs 0.2.5, pi 1.11.0
+and real models, with one small goal from the wish to the result:
+
+| Case | Result |
+|---|---|
+| A goal with open questions | The planner wrote the plan outside of the project and changed nothing in it; the commander named the choices and waited for the user |
+| The first model of the coder cannot be reached | The second one went on in the same session, wrote the change and committed it |
+| The debugger has the author's model first in its list | It got the other one |
+| The debugger finds a mistake | It reported `failed`; the commander sent the points to the same coder, which made a second commit; the same debugger looked again and passed it |
+| The end | The commander closed its agents and named what nobody had checked |
+| `/roles` in the real interface | Saved for that role; the other roles and the limits stayed |
+
+The limits were checked with stand-ins only, not with real models. How it works:
+
+- **The settings are read for every start**, so a change counts at once. A mistake in the file stops the start and is named, because a wrong
+  model costs the user money.
+- **The plan lies with the task**, not in the project, so it cannot end up in a commit. A planner has no shell; otherwise "changes nothing"
+  would only be a request.
+- **Rounds** are the reports that say `failed` since the last passed check or the last message of the user. The question comes from plain
+  code before the next start or instruction.
+- **Time** counts from the moment an instruction was taken. The agent is not stopped; the commander hears of it once.
+- Files of agents that are gone are removed 30 days after the task began.
+
+Not built, although section 8 names the risk: a limit on money or tokens.
 
 ## 10. Not checked yet
 

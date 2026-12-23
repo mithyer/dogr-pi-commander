@@ -1,10 +1,13 @@
 // The agents of one commander: starts them, gives them orders, and finds out what became of them. Plain code, no model.
 
+import { existsSync, readFileSync } from "node:fs";
+import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import type { Env } from "./backend.ts";
 import { agentCommand } from "./launch.ts";
+import type { Choice, Limits, Role } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
-import { type Note, type Report, type Rest, type Task, TaskFolder, tasksPlace } from "./tasks.ts";
+import { type Note, type Report, type Rest, TaskFolder, tasksPlace } from "./tasks.ts";
 
 /** How long an agent may take to come up, in milliseconds. */
 const START_LIMIT = 30_000;
@@ -12,14 +15,20 @@ const START_LIMIT = 30_000;
 /** How long an agent may take to close itself before its program is ended, in milliseconds. */
 const END_LIMIT = 6_000;
 
+/** How much of a plan the commander reads, in characters. */
+const LONGEST_PLAN = 30_000;
+
+/** How long the files of an agent that is gone are kept, in milliseconds: 30 days. */
+const KEEP = 30 * 24 * 60 * 60_000;
+
 /** The files the crew hands to an agent, and how it starts one. */
 export interface CrewParts {
   /** The program pi. */
   pi: string;
   /** The path of the worker extension. */
   extension: string;
-  /** The path of the worker prompt. */
-  prompt: string;
+  /** The folder with the prompts: `agent.md` for every agent and one file per role. */
+  prompts: string;
   /** The environment of the commander. */
   env: Env;
 }
@@ -29,15 +38,23 @@ export interface AgentFacts {
   /** The id of its task. */
   task: string;
   /** Its role. */
-  role: string;
+  role: Role;
   /** The name of its task. */
   title: string;
   /** Its terminal. */
   terminal: string;
   /** Its folder. */
   folder: string;
-  /** Its model. */
+  /** The model it uses now. */
   model: string;
+  /** The models that failed in this task before. */
+  failedModels: string[];
+  /** The plan file of a planner. */
+  plan?: string;
+  /** The id of the task whose work it checks. */
+  checks?: string;
+  /** The commit that was checked out when the task began. */
+  startCommit?: string;
   /** `working`, how it came to rest, or `gone`. */
   state: "working" | "gone" | Rest;
   /** The error of the model, when that is why it rests. */
@@ -52,6 +69,8 @@ export interface News {
   agent: AgentFacts;
   /** What its report claims, when it handed one in. */
   outcome?: Report["outcome"];
+  /** Set when it still works but has reached the time limit: the limit in minutes. */
+  late?: number;
 }
 
 /**
@@ -78,6 +97,8 @@ export class Crew {
   readonly #parts: CrewParts;
   /** The folder with the tasks of this space. */
   readonly #place: string;
+  /** The ids of the tasks whose agent is being closed right now. That they go is wanted, so it is no news. */
+  readonly #ending = new Set<string>();
 
   /**
    * @param scope - the space
@@ -90,35 +111,46 @@ export class Crew {
   }
 
   /**
-   * Starts a coder and gives it its first instruction.
+   * Starts an agent and gives it its first instruction.
    *
-   * @param wanted - the name of the task, the instruction, the folder, the model with its thinking level, and what git said
+   * @param wanted - the role, the name of the task, the instruction, the folder, the models in their order (at least one), the limits,
+   *   the task whose work is checked, and what git said
    * @returns the agent, which is working by then
-   * @throws Error when an agent already holds the folder, or when pi does not come up
+   * @throws Error when a limit is reached, when another agent is changing the folder, or when pi does not come up
    */
-  // TEST:crew.test.ts[start, one writer, broken start]
+  // TEST:crew.test.ts[start, limit, one writer, planner, broken start]
   async start(wanted: {
+    role: Role;
     title: string;
     instruction: string;
     folder: string;
-    model: string;
-    thinking: string;
+    models: Choice[];
+    limits: Limits;
+    checks?: string;
     git?: FolderFacts;
   }): Promise<AgentFacts> {
-    const { title, instruction, folder, model, thinking, git } = wanted;
-    // One agent that writes per folder, whatever the model decided. A resting agent counts too: it can be told to go on.
-    const other = this.list().find((agent) => agent.folder === folder && agent.state !== "gone");
-    if (other) {
-      throw new Error(`${other.task} (${other.title}) already works in ${folder}. Send it the instruction, or end it first.`);
+    const { role, title, instruction, folder, models, limits, checks, git } = wanted;
+    // A resting agent counts as well: its pi is open and its tab takes the user's attention.
+    const open = this.list().filter((agent) => agent.state !== "gone");
+    if (open.length >= limits.agents) {
+      throw new Error(`${open.length} agents are open, which is the limit. End one that is no longer needed: ${open.map((agent) => agent.task).join(", ")}.`);
     }
-    const task: Omit<Task, "id"> = { role: "coder", title, folder, model, since: Date.now() };
-    const kept = TaskFolder.create(this.#place, git?.commit ? { ...task, startCommit: git.commit } : task);
+    this.#oneWriter(role, folder);
+    const kept = TaskFolder.create(this.#place, {
+      ...{ role, title, folder, models, since: Date.now() },
+      ...(checks ? { checks: this.#find(checks).task().id } : {}),
+      ...(git?.commit ? { startCommit: git.commit } : {}),
+    });
     const { id } = kept.task();
-    kept.order({ kind: "instruction", text: instruction });
+    // The plan lies with the task and not in the project, so it never ends up in a commit by mistake.
+    const plan = role === "planner" ? join(kept.path, "plan.md") : undefined;
+    if (plan) kept.save({ ...kept.task(), plan });
+    kept.order({ kind: "instruction", text: plan ? `${instruction}\n\nThe plan file: ${plan}` : instruction });
 
-    const { pi, extension, prompt, env } = this.#parts;
-    const command = agentCommand({ pi, extension, prompt, task: kept.path, model, thinking }, env);
-    const terminal = await this.#scope.startAgent(id, "coder", folder, command);
+    const { pi, extension, env } = this.#parts;
+    const prompts = ["agent", role].map((name) => join(this.#parts.prompts, `${name}.md`));
+    const command = agentCommand({ pi, extension, prompts, role, task: kept.path, choice: models[0]! }, env);
+    const terminal = await this.#scope.startAgent(id, role, folder, command);
     kept.save({ ...kept.task(), terminal });
 
     for (const end = Date.now() + START_LIMIT; Date.now() < end; await wait(200)) {
@@ -144,9 +176,12 @@ export class Crew {
    * @param id - the id of its task
    * @param instruction - the text
    */
-  // TEST:crew.test.ts[send]
+  // TEST:crew.test.ts[news, one writer]
   send(id: string, instruction: string): void {
-    this.#here(id).order({ kind: "instruction", text: instruction });
+    const folder = this.#here(id);
+    const { role, folder: place } = folder.task();
+    this.#oneWriter(role, place, id);
+    folder.order({ kind: "instruction", text: instruction });
   }
 
   /**
@@ -167,29 +202,36 @@ export class Crew {
   // TEST:crew.test.ts[end]
   async end(id: string): Promise<void> {
     const folder = this.#here(id);
-    folder.order({ kind: "end" });
-    for (const end = Date.now() + END_LIMIT; Date.now() < end; await wait(200)) {
-      if (this.#facts(folder).state === "gone") break;
+    this.#ending.add(id);
+    try {
+      folder.order({ kind: "end" });
+      for (const end = Date.now() + END_LIMIT; Date.now() < end; await wait(200)) {
+        if (this.#facts(folder).state === "gone") break;
+      }
+      const { terminal } = folder.task();
+      if (this.#facts(folder).state !== "gone" && terminal) await this.#scope.killAgent(terminal);
+      folder.markSeen({ notes: folder.notes().length, gone: true });
+    } finally {
+      this.#ending.delete(id);
     }
-    const { terminal } = folder.task();
-    if (this.#facts(folder).state !== "gone" && terminal) await this.#scope.killAgent(terminal);
-    folder.markSeen({ notes: folder.notes().length, gone: true });
   }
 
   /**
    * Reads what an agent handed over last.
    *
    * @param id - the id of its task
-   * @returns the agent, its last report, and the tool calls that were refused since the last instruction
+   * @returns the agent, its last report, the text of its plan, and the tool calls that were refused since the last instruction
    */
   // TEST:crew.test.ts[report]
-  report(id: string): { agent: AgentFacts; report?: Report; refused: { tool: string; reason: string }[] } {
+  report(id: string): { agent: AgentFacts; report?: Report; plan?: string; refused: { tool: string; reason: string }[] } {
     const folder = this.#find(id);
     const notes = folder.notes();
     const round = notes.slice(notes.findLastIndex((note) => note.kind === "took") + 1);
     const report = notes.findLast((note) => note.kind === "report")?.report;
     const refused = round.flatMap((note) => (note.kind === "refused" ? [{ tool: note.tool, reason: note.reason }] : []));
-    return { agent: this.#facts(folder), ...(report ? { report } : {}), refused };
+    const { plan: file } = folder.task();
+    const plan = file && existsSync(file) ? readFileSync(file, "utf8").slice(0, LONGEST_PLAN) : undefined;
+    return { agent: this.#facts(folder), ...(report ? { report } : {}), ...(plan ? { plan } : {}), refused };
   }
 
   /**
@@ -206,24 +248,70 @@ export class Crew {
   /**
    * Collects what happened since the last call and remembers that it was told.
    *
-   * @returns the agents that came to rest or are gone. A rest after a run the user began is not news: the user was there.
+   * @param minutes - how long an agent may work on one instruction
+   * @returns the agents that came to rest, are gone, or take too long. A rest after a run the user began is not news: the user was there.
    */
-  // TEST:crew.test.ts[news]
-  news(): News[] {
+  // TEST:crew.test.ts[news, late]
+  news(minutes: number): News[] {
     return this.#open().flatMap((folder): News[] => {
+      if (this.#ending.has(folder.task().id)) return [];
       const seen = folder.seen();
       const notes = folder.notes();
       const fresh = notes.slice(seen.notes);
       const agent = this.#facts(folder);
       const gone = agent.state === "gone";
+      const taken = notes.findLast((note) => note.kind === "took");
+      if (agent.state === "working" && taken && seen.late !== taken.order && Date.now() - taken.at > minutes * 60_000) {
+        // Told once per instruction. The notes stay unread, so that what comes next is still news.
+        folder.markSeen({ ...seen, late: taken.order });
+        return [{ agent, late: minutes }];
+      }
       if (fresh.length === 0 && !gone) return [];
-      folder.markSeen({ notes: notes.length, gone });
+      folder.markSeen({ ...seen, notes: notes.length, gone });
       const rest = fresh.findLast((note) => note.kind === "rest" && note.why !== "user");
       // An agent that went back to work in the meantime will come to rest again.
       if (!gone && (!rest || agent.state === "working")) return [];
       const report = fresh.findLast((note) => note.kind === "report")?.report;
       return [{ agent, ...(report ? { outcome: report.outcome } : {}) }];
     });
+  }
+
+  /**
+   * Counts the reports that say `failed` since the last check that passed.
+   *
+   * @param since - the time from which on they count, in milliseconds: when the user last said something
+   * @returns the number
+   */
+  // TEST:crew.test.ts[rounds]
+  failedRounds(since: number): number {
+    const reports = TaskFolder.all(this.#place)
+      .flatMap((folder) => {
+        const { role } = folder.task();
+        return folder.notes().flatMap((note) => (note.kind === "report" && note.at > since ? [{ role, at: note.at, outcome: note.report.outcome }] : []));
+      })
+      .sort((a, b) => a.at - b.at);
+    const passed = reports.findLastIndex(({ role, outcome }) => role === "debugger" && outcome === "done");
+    return reports.slice(passed + 1).filter(({ outcome }) => outcome === "failed").length;
+  }
+
+  /** Removes the files of agents that are gone for long. They are looked through every second, so they must not pile up. */
+  // TEST:crew.test.ts[prune]
+  prune(): void {
+    for (const folder of TaskFolder.all(this.#place)) {
+      if (folder.seen().gone && Date.now() - folder.task().since > KEEP) folder.remove();
+    }
+  }
+
+  /**
+   * Makes sure that only one agent at a time changes a folder, whatever the model decided. One that rests is not in the way: a debugger
+   * checks the work of a coder in the same folder while the coder waits.
+   */
+  #oneWriter(role: Role, folder: string, self?: string): void {
+    if (role === "planner") return;
+    const other = this.list().find(
+      (agent) => agent.role !== "planner" && agent.folder === folder && agent.state === "working" && agent.task !== self,
+    );
+    if (other) throw new Error(`${other.task} (${other.title}) is working in ${folder}. Wait for its report, or interrupt it first.`);
   }
 
   /** The tasks whose agent is not known to be gone. */
@@ -252,6 +340,7 @@ export class Crew {
     const last = <K extends Note["kind"]>(kind: K) => notes.findLast((note) => note.kind === kind) as Extract<Note, { kind: K }> | undefined;
     const lastAt = (kind: Note["kind"]) => notes.findLastIndex((note) => note.kind === kind);
     const taken = notes.filter((note) => note.kind === "took").length;
+    const failedModels = notes.flatMap((note) => (note.kind === "model" ? [note.after] : []));
     const orders = folder.orders();
     const pid = last("started")?.pid;
     const rest = last("rest");
@@ -266,7 +355,11 @@ export class Crew {
       title: task.title,
       terminal: task.terminal ?? "",
       folder: task.folder,
-      model: task.model,
+      model: last("model")?.model ?? task.models[0]!.model,
+      failedModels,
+      ...(task.plan ? { plan: task.plan } : {}),
+      ...(task.checks ? { checks: task.checks } : {}),
+      ...(task.startCommit ? { startCommit: task.startCommit } : {}),
       state,
       ...(state === "error" && rest?.error ? { error: rest.error } : {}),
       userTyped: lastAt("user") > lastAt("took"),

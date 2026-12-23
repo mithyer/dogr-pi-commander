@@ -42,6 +42,9 @@ test("dgrsRunner: adds the backend and turns a refusal into its kind", async () 
     assert.deepEqual(call, { args: ["shell", "doc", "get", "x", "--herdr"], socket: "/made-up/core.sock" });
     const conflict = run(["doc", "set", "x", "--version", "5", "--value", "1"]);
     await assert.rejects(conflict, (error) => error instanceof DgrsError && error.kind === "conflict");
+    // A program that fails behind `exec` is an answer. The real dgrs ends with status 5 then, although it says ok.
+    const answer: any = await run(["exec", "--cwd", dir, "--", "git", "status"]);
+    assert.equal(answer.result.code, 128);
     await assert.rejects(run(["nonsense"]), (error) => error instanceof DgrsError && error.kind === "failed");
   } finally {
     remove();

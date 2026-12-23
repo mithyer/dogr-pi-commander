@@ -1,6 +1,6 @@
 // Made-up data and stand-ins for the tests. Nothing here comes from a real computer.
 
-import { chmodSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { chmodSync, existsSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -107,4 +107,27 @@ export async function until<T>(look: () => T | Promise<T>, limit = 15_000): Prom
     if (found) return found;
   }
   throw new Error(`Nothing after ${limit} ms: ${look}`);
+}
+
+/**
+ * Sets up a {@link rig} whose agents are ended after the test.
+ *
+ * @param t - the test
+ * @returns the folder and the environment, in which the stand-in for an agent is the program pi
+ */
+export function crewRig(t: { after(fn: () => void): void }): Rig {
+  const r = rig();
+  r.env.DOGR_PI = fileURLToPath(new URL("fake-agent.mjs", import.meta.url));
+  t.after(() => {
+    const file = join(r.dir, "started.json");
+    for (const { pid } of existsSync(file) ? Object.values<any>(JSON.parse(readFileSync(file, "utf8"))) : []) {
+      try {
+        process.kill(pid, "SIGKILL");
+      } catch {
+        // It ended by itself.
+      }
+    }
+    r.remove();
+  });
+  return r;
 }

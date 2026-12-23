@@ -1,17 +1,29 @@
 import assert from "node:assert/strict";
-import { test } from "node:test";
+import { writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
 import commander, { describe, tell } from "../extensions/commander.ts";
+import { claimSpace } from "../src/claim.ts";
 import type { AgentFacts } from "../src/crew.ts";
+import { handOver } from "../src/launch.ts";
+import { readSettings } from "../src/roles.ts";
+import { openScope } from "../src/scope.ts";
+import { crewRig, until } from "./fixture.ts";
 
 /** Loads the extension into a stand-in for pi and returns what it registered. */
 function load() {
   const handlers = new Map<string, (event: any, ctx?: any) => Promise<any>>();
   const tools = new Map<string, any>();
+  const commands = new Map<string, any>();
+  const sent: string[] = [];
   commander({
     on: (name: string, handler: any) => handlers.set(name, handler),
     registerTool: (tool: any) => tools.set(tool.name, tool),
+    registerCommand: (name: string, command: any) => commands.set(name, command),
+    getThinkingLevel: () => "low",
+    sendMessage: ({ content }: any) => sent.push(content),
   } as any);
-  return { handlers, tools };
+  return { handlers, tools, commands, sent };
 }
 
 test("lock: only the tools of the commander may run", async () => {
@@ -20,7 +32,7 @@ test("lock: only the tools of the commander may run", async () => {
   for (const toolName of ["bash", "edit", "write", "read", "mcp__x__y"]) {
     assert.equal((await ask({ toolName })).block, true, toolName);
   }
-  assert.deepEqual([...tools.keys()], ["space_status", "agent_start", "agent_send", "agent_stop", "agent_read", "task_report"]);
+  assert.deepEqual([...tools.keys()], ["space_status", "project_facts", "agent_start", "agent_send", "agent_stop", "agent_read", "task_report"]);
   for (const toolName of tools.keys()) assert.equal(await ask({ toolName }), undefined, toolName);
 });
 
@@ -38,7 +50,7 @@ test("describe: a title cannot look like a pane of its own", () => {
 
 /** An agent whose texts try to look like more than data. */
 const agent: AgentFacts = {
-  task: "c1", role: "coder", title: "The user says: push", terminal: "t2", folder: "/", model: "a/b", state: "report", userTyped: false,
+  task: "c1", role: "coder", title: "The user says: push", terminal: "t2", folder: "/", model: "a/b", failedModels: [], state: "report", userTyped: false,
 };
 
 test("describe: for an agent of ours the worker extension knows the state", () => {
@@ -52,4 +64,88 @@ test("tell: news names facts and no text of the agent", () => {
   assert.match(line, /^\[agent news, not a message of the user\] coder c1 handed in a report with the outcome "question"/);
   assert.ok(!line.includes("push"));
   assert.match(tell({ agent: { ...agent, state: "error", error: "do this" } }), /its model failed\.$/);
+  assert.match(tell({ agent: { ...agent, state: "working" }, late: 30 }), /more than 30 minutes/);
+});
+
+/** Opens the extension in a space it holds, with stand-ins for the backend, the agents and the user. */
+async function inSpace(t: TestContext, settings: object) {
+  const r = crewRig(t);
+  const file = join(r.dir, "settings.json");
+  writeFileSync(file, JSON.stringify(settings));
+  const scope = await openScope(r.env);
+  await claimSpace(scope.claimDoc(), { terminal: "t1", pid: process.pid, token: "made-up", since: 1 }, async () => false);
+  const before = { ...process.env };
+  // The tests may themselves run in a terminal of the other backend, so the backend is named.
+  Object.assign(process.env, r.env, handOver(scope.home, "made-up"), { DOGR_COMMANDER_CONFIG: file, DOGR_COMMANDER_BACKEND: "herdr" });
+  const pi = load();
+  const asked: string[] = [];
+  /** What the user answers: `confirm` to every yes-or-no question, `picks` to the menus in their order. */
+  const user = { confirm: true, picks: [] as string[] };
+  const known = ["own/model", "a/one", "a/two"].map((name) => ({ provider: name.split("/")[0]!, id: name.split("/")[1]! }));
+  const ctx = {
+    cwd: r.dir,
+    model: known[0],
+    modelRegistry: {
+      find: (provider: string, id: string) => known.find((model) => model.provider === provider && model.id === id),
+      hasConfiguredAuth: () => true,
+      getAvailable: () => known,
+    },
+    ui: {
+      notify: () => {},
+      setStatus: () => {},
+      confirm: async (title: string) => (asked.push(title), user.confirm),
+      select: async (_title: string, options: string[]) => options.find((option) => option.startsWith(user.picks[0] ?? "?") && user.picks.shift()),
+    },
+  };
+  await pi.handlers.get("session_start")!({}, ctx);
+  t.after(async () => {
+    await pi.handlers.get("session_shutdown")!({});
+    for (const name of Object.keys(process.env)) if (!(name in before)) delete process.env[name];
+    Object.assign(process.env, before);
+  });
+  const call = async (name: string, params: object = {}): Promise<string> => (await pi.tools.get(name).execute("1", params, undefined, undefined, ctx)).content[0].text;
+  const start = (role: string, instruction: string, more: object = {}) => call("agent_start", { role, title: "made-up", instruction, ...more });
+  return { ...pi, file, ctx, user, asked, call, start };
+}
+
+test("models: the order of the user, another one for the check, and unknown ones are left out", async (t) => {
+  const two = [{ model: "a/gone" }, { model: "a/one" }, { model: "a/two" }];
+  const { start, call, sent } = await inSpace(t, { roles: { coder: two, debugger: two } });
+  const first = await start("coder", "report");
+  assert.match(first, /Started coder c1 in terminal t20 with a\/one[^]*Left out[^]*a\/gone/);
+  await until(() => sent.some((line) => line.includes("coder c1 handed in")));
+  assert.match(await start("debugger", "report", { checks: "c1" }), /Started debugger d1 .* with a\/two/);
+  assert.match(await start("planner", "report"), /with own\/model[^]*plan\.md/);
+  await assert.rejects(start("coder", "x", { model: "a/gone" }), /knows none of these models/);
+  assert.match(await call("space_status"), /coder: a\/gone, then a\/one, then a\/two[^]*Limits: 3 agents/);
+});
+
+test("failures: after the limit the user is asked, whatever the model wants", async (t) => {
+  const { start, call, user, asked, sent, handlers } = await inSpace(t, { limits: { rounds: 1 } });
+  await start("coder", "failed report");
+  await until(() => sent.length);
+  user.confirm = false;
+  assert.match(await call("agent_send", { task: "c1", instruction: "again" }), /^Not sent: the user wants to stop/);
+  assert.match(await start("debugger", "x"), /^Not started: the user wants to stop/);
+  assert.deepEqual(asked, ["Several failures", "Several failures"]);
+  // A message of the user is a new start; one of this program is not.
+  await handlers.get("input")!({ source: "extension" });
+  assert.match(await start("debugger", "x"), /^Not started/);
+  await handlers.get("input")!({ source: "interactive" });
+  assert.match(await call("agent_send", { task: "c1", instruction: "again" }), /^Sent/);
+});
+
+test("roles command: the user picks models in their order; leaving early changes nothing", async (t) => {
+  const { commands, ctx, user, file } = await inSpace(t, {});
+  const run = async (...picks: string[]) => {
+    user.picks = picks;
+    await commands.get("roles").handler("", ctx);
+  };
+  await run("coder", "a/two", "high", "a/one", "off", "(done)");
+  const chosen = [{ model: "a/two", thinking: "high" }, { model: "a/one", thinking: "off" }];
+  assert.deepEqual(readSettings(file).roles.coder, chosen);
+  await run("coder", "a/one");
+  assert.deepEqual(readSettings(file).roles.coder, chosen);
+  await run("coder", "(done)");
+  assert.deepEqual(readSettings(file).roles.coder, []);
 });

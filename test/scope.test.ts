@@ -80,3 +80,17 @@ test("key: the same space of another backend is another one", () => {
   assert.equal(key("a"), key("a"));
   assert.notEqual(key("a"), key("b"));
 });
+
+test("projectFacts: fixed commands that only read, and nothing but a commit id is let through", async () => {
+  const calls: string[][] = [];
+  const run = async (args: string[]) => {
+    calls.push(args.slice(args.indexOf("--") + 1));
+    return { result: { code: 0, stdout: "x\n", stderr: "" } };
+  };
+  const scope = new SpaceScope(run, { machine: "local", space: "sp-home" }, "t1", "made-up");
+  assert.equal(await scope.projectFacts("/work", "abcdef1"), "x\n\nx");
+  assert.ok(calls.every((words) => words[0] === "git" && words.includes("core.fsmonitor=false")));
+  assert.equal(calls[1]!.at(-1), "abcdef1..HEAD");
+  for (const from of ["--output=/tmp/x", "HEAD", "", "abcdef1..x"]) await assert.rejects(scope.projectFacts("/work", from), /id of a commit/, from);
+  assert.equal(calls.length, 2);
+});

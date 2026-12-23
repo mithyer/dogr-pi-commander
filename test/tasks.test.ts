@@ -3,10 +3,10 @@ import { appendFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { TaskFolder, tasksPlace } from "../src/tasks.ts";
+import { type Task, TaskFolder, tasksPlace } from "../src/tasks.ts";
 
 /** A task without its id. */
-const task = { role: "coder", title: "made-up", folder: "/work", model: "local/fake", since: 1 } as const;
+const task: Omit<Task, "id"> = { role: "coder", title: "made-up", folder: "/work", models: [{ model: "local/fake" }], since: 1 };
 
 /** Makes a place for tasks that is removed after the test. */
 function place(t: { after(fn: () => void): void }): string {

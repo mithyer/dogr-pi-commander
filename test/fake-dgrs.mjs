@@ -55,6 +55,8 @@ if (args[1] === "world") {
 } else if (args[1] === "exec") {
   const { status, stdout, stderr } = spawnSync(argv[0], argv.slice(1), { cwd: option("--cwd"), encoding: "utf8" });
   say({ ok: true, result: { code: status, stdout, stderr } });
+  // Like the real one: a program that fails ends the tool with 5, although the command itself worked.
+  if (status !== 0) process.exitCode = 5;
 } else if (args[1] === "doc") {
   const doc = join(dir, `doc-${args[3]}.json`);
   const now = existsSync(doc) ? JSON.parse(readFileSync(doc, "utf8")) : { version: 0, value: null };

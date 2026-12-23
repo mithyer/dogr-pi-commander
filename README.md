@@ -4,9 +4,9 @@
 the commander of a space in [Dogr Desktop](https://github.com/mithyer/dogr-desktop); it works out what you want, starts a pi
 agent for each role with a model you chose, watches them, and reports back.
 
-> **State: second step (M2).** The commander claims its space, tells you what runs there, and directs one coder at a time from the
-> instruction to the report. Planner, debugger, several models and worktrees are not built yet. The plan is in
-> [docs/design.md](docs/design.md).
+> **State: third step, first half (M3).** The commander claims its space, tells you what runs there, and takes a goal through planner,
+> coder and debugger with the models you set for each role. Worktrees, new branches and the settings in Dogr Desktop are not built yet.
+> The plan is in [docs/design.md](docs/design.md).
 
 ## The idea
 
@@ -35,9 +35,35 @@ cd dogr-pi-commander
 `dgrm --help` lists the options. Leave pi as usual and the space is free again. The start command runs pi without your own
 extensions, skills and MCP servers, because any of them could bring a tool that writes.
 
-Then say what you want. The coder opens in a new tab, uses the model of the commander unless you name another one, and commits on the
-branch that is checked out. `git push` and other risky commands are refused, and so are `edit` and `write` outside the folder. That
-catches mistakes; it is **not a sandbox**, because a shell command can hide what it does.
+Then say what you want. A small change goes to one coder; for a larger one a planner writes a plan first and you agree to it before a
+coder starts. Each agent opens in a new tab, and the coder commits on the branch that is checked out. `git push` and other risky
+commands are refused, and so are `edit` and `write` outside the folder. That catches mistakes; it is **not a sandbox**, because a shell
+command can hide what it does.
+
+### Models and limits
+
+Type `/roles` in the commander to choose the models of a role in the order they are tried. When one fails, the next one goes on in the
+same session. A debugger gets another model than the author of the work it checks, if there is one. A role without models uses the
+model of the commander.
+
+The choice is kept in `~/.config/dogr-pi-commander/settings.json`, where you can also set the limits. A change counts for the next agent:
+
+```json
+{
+  "roles": {
+    "planner": [{ "model": "provider/strong-model", "thinking": "high" }],
+    "coder": [{ "model": "provider/fast-model" }, { "model": "other/fallback-model" }],
+    "debugger": [{ "model": "other/fallback-model" }]
+  },
+  "limits": { "agents": 3, "rounds": 3, "minutes": 30 }
+}
+```
+
+| Limit | Meaning | What happens |
+|---|---|---|
+| `agents` | Agents that are open at once | No further one starts |
+| `rounds` | Reports that say `failed`, without a passed check in between | You are asked before the work goes on |
+| `minutes` | Time an agent works on one instruction | The commander is told and tells you; the agent goes on |
 
 ## Develop
 

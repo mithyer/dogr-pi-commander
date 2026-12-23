@@ -1,47 +1,29 @@
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, readdirSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
-import { type TestContext, test } from "node:test";
-import { fileURLToPath } from "node:url";
-import { Crew, type News } from "../src/crew.ts";
+import { test } from "node:test";
+import { Crew } from "../src/crew.ts";
+import type { Role } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
-import { type Rig, rig, until } from "./fixture.ts";
+import { type Rig, crewRig, until } from "./fixture.ts";
 
 /** Opens the space of a rig with a crew whose agents are the stand-in. */
 async function crewOf(r: Rig) {
   const scope = await openScope(r.env);
-  const pi = fileURLToPath(new URL("fake-agent.mjs", import.meta.url));
-  return { scope, crew: new Crew(scope, { pi, extension: "/made-up/worker.ts", prompt: "/made-up/worker.md", env: r.env }) };
+  return { scope, crew: new Crew(scope, { pi: r.env.DOGR_PI!, extension: "/made-up/worker.ts", prompts: "/made-up", env: r.env }) };
 }
-
-/** Makes a rig whose agents are ended after the test. */
-function set(t: TestContext): Rig {
-  const r = rig();
-  t.after(() => {
-    try {
-      for (const { pid } of Object.values<any>(JSON.parse(readFileSync(join(r.dir, "started.json"), "utf8")))) {
-        try {
-          process.kill(pid, "SIGKILL");
-        } catch {}
-      }
-    } catch {}
-    r.remove();
-  });
-  return r;
-}
-
-/** Waits until a crew has news and returns them. */
-const newsOf = (crew: Crew): Promise<News[]> =>
-  until(() => {
-    const news = crew.news();
-    return news.length > 0 ? news : undefined;
-  });
 
 /** What `start` needs, with a given instruction. */
-const wanted = (r: Rig, instruction: string) => ({ title: "made-up", instruction, folder: r.dir, model: "made-up/fake", thinking: "off" });
+const wanted = (r: Rig, instruction: string, role: Role = "coder") => ({
+  ...{ role, title: "made-up", instruction, folder: r.dir, models: [{ model: "made-up/fake" }] },
+  limits: { agents: 3, rounds: 3, minutes: 30 },
+});
+
+/** Waits for news and returns the first. */
+const next = (crew: Crew, minutes = 30) => until(() => crew.news(minutes)[0]);
 
 test("start: a new tab of this space with the labels, and the agent shows up as directed", async (t) => {
-  const r = set(t);
+  const r = crewRig(t);
   const { scope, crew } = await crewOf(r);
   const agent = await crew.start({ ...wanted(r, "work"), git: { commit: "abc", changed: 0 } });
   assert.deepEqual([agent.task, agent.terminal, agent.state], ["c1", "t20", "working"]);
@@ -55,47 +37,111 @@ test("start: a new tab of this space with the labels, and the agent shows up as 
   assert.deepEqual([pane.owner, pane.task], ["directed", "c1"]);
 });
 
-test("one writer: a second agent in the same folder is refused until the first is ended", async (t) => {
-  const r = set(t);
+test("one writer: one agent at a time changes the folder; one that rests is not in the way", async (t) => {
+  const r = crewRig(t);
   const { crew } = await crewOf(r);
-  await crew.start(wanted(r, "report"));
+  await crew.start(wanted(r, "work"));
+  await assert.rejects(crew.start(wanted(r, "x", "debugger")), /c1 .* is working in/);
+  assert.equal((await crew.start(wanted(r, "work", "planner"))).task, "p1");
+  crew.send("c1", "report");
+  await until(() => crew.list()[0]!.state === "report");
+  const checker = await crew.start({ ...wanted(r, "work", "debugger"), checks: "c1" });
+  assert.deepEqual([checker.task, checker.checks], ["d1", "c1"]);
+  assert.throws(() => crew.send("c1", "more"), /d1 .* is working in/);
+  // An agent that is working itself can still be told more.
+  crew.send("d1", "report");
+});
+
+test("limit: no more agents than the user allows", async (t) => {
+  const r = crewRig(t);
+  const { crew } = await crewOf(r);
+  const limits = { agents: 1, rounds: 3, minutes: 30 };
+  await crew.start({ ...wanted(r, "report"), limits });
   await until(() => crew.list()[0]?.state === "report");
-  await assert.rejects(crew.start(wanted(r, "more")), /c1 .* already works in/);
+  await assert.rejects(crew.start({ ...wanted(r, "x"), limits }), /which is the limit\. .*c1/);
   await crew.end("c1");
   assert.deepEqual(crew.list(), []);
-  assert.equal((await crew.start(wanted(r, "more"))).task, "c2");
+  assert.equal((await crew.start({ ...wanted(r, "more"), limits })).task, "c2");
+});
+
+test("planner: its plan lies outside of the project and is read with the report", async (t) => {
+  const r = crewRig(t);
+  const { crew } = await crewOf(r);
+  const { plan } = await crew.start(wanted(r, "plan report", "planner"));
+  assert.match(plan!, /dogr-pi-commander\/[0-9a-f]{16}\/p1\/plan\.md$/);
+  await until(() => crew.report("p1").report);
+  assert.equal(crew.report("p1").plan, "a made-up plan");
+});
+
+test("rounds: failed reports count until a check passes or the user speaks", async (t) => {
+  const r = crewRig(t);
+  const { crew } = await crewOf(r);
+  await crew.start(wanted(r, "failed report"));
+  await until(() => crew.failedRounds(0) === 1);
+  await crew.start(wanted(r, "failed report", "debugger"));
+  await until(() => crew.failedRounds(0) === 2);
+  assert.equal(crew.failedRounds(Date.now()), 0);
+  crew.send("d1", "report");
+  await until(() => crew.failedRounds(0) === 0);
+});
+
+test("late: told once per instruction, and the end is still news", async (t) => {
+  const r = crewRig(t);
+  const { crew } = await crewOf(r);
+  await crew.start(wanted(r, "work"));
+  assert.deepEqual(crew.news(30), []);
+  assert.equal((await next(crew, 0)).late, 0);
+  assert.deepEqual(crew.news(0), []);
+  crew.send("c1", "report");
+  assert.equal((await until(() => crew.news(30)[0])).outcome, "done");
+});
+
+test("prune: files of agents that are gone for long are removed", async (t) => {
+  const r = crewRig(t);
+  const { crew } = await crewOf(r);
+  const place = join(r.dir, ".local/state/dogr-pi-commander");
+  await crew.start(wanted(r, "report"));
+  await crew.start({ ...wanted(r, "report", "planner") });
+  await crew.end("c1");
+  const [key] = readdirSync(place);
+  for (const id of ["c1", "p1"]) {
+    const file = join(place, key!, id, "task.json");
+    writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), since: 1 }));
+  }
+  crew.prune();
+  assert.deepEqual(readdirSync(join(place, key!)), ["p1"], "one that is still open stays");
 });
 
 test("broken start: the error shows the screen, and nothing is left", async (t) => {
-  const r = set(t);
+  const r = crewRig(t);
   const { crew } = await crewOf(r);
-  await assert.rejects(crew.start({ ...wanted(r, "x"), model: "made-up/broken" }), /did not start[^]*No API key found/);
-  assert.deepEqual([crew.list(), crew.news()], [[], []]);
+  await assert.rejects(crew.start({ ...wanted(r, "x"), models: [{ model: "made-up/broken" }] }), /did not start[^]*No API key found/);
+  assert.deepEqual([crew.list(), crew.news(30)], [[], []]);
 });
 
 test("news: told once, for a report, for silence and for a crash", async (t) => {
-  const r = set(t);
+  const r = crewRig(t);
   const { crew } = await crewOf(r);
   await crew.start(wanted(r, "report"));
-  const [first] = await newsOf(crew);
-  assert.deepEqual([first!.agent.state, first!.outcome], ["report", "done"]);
-  assert.deepEqual(crew.news(), []);
+  const first = await next(crew);
+  assert.deepEqual([first.agent.state, first.outcome], ["report", "done"]);
+  assert.deepEqual(crew.news(30), []);
   crew.send("c1", "silent");
   assert.equal(crew.list()[0]!.state, "working");
-  const [second] = await newsOf(crew);
-  assert.deepEqual([second!.agent.state, second!.outcome], ["silent", undefined]);
+  const second = await next(crew);
+  assert.deepEqual([second.agent.state, second.outcome], ["silent", undefined]);
   // A commander that was started again finds the agent and what is new, not what was already told.
   const again = (await crewOf(r)).crew;
-  assert.deepEqual([again.news(), again.list().map((agent) => agent.state)], [[], ["silent"]]);
+  assert.deepEqual([again.news(30), again.list().map((agent) => agent.state)], [[], ["silent"]]);
   again.send("c1", "crash");
-  const [third] = await newsOf(again);
-  assert.equal(third!.agent.state, "gone");
-  assert.deepEqual([again.news(), again.list()], [[], []]);
+  const third = await next(again);
+  assert.equal(third.agent.state, "gone");
+  assert.deepEqual([again.news(30), again.list()], [[], []]);
   assert.throws(() => again.send("c1", "x"), /gone/);
 });
 
 test("report: the claim, the refusals of this round, and whether the user typed", async (t) => {
-  const r = set(t);
+  const r = crewRig(t);
   const { crew } = await crewOf(r);
   await crew.start(wanted(r, "refused report user"));
   await until(() => crew.report("c1").agent.userTyped);
@@ -108,7 +154,7 @@ test("report: the claim, the refusals of this round, and whether the user typed"
 });
 
 test("stop: an interrupted agent stays; one that does not close itself is ended", async (t) => {
-  const r = set(t);
+  const r = crewRig(t);
   const { scope, crew } = await crewOf(r);
   await crew.start(wanted(r, "stubborn"));
   crew.interrupt("c1");
@@ -118,4 +164,16 @@ test("stop: an interrupted agent stays; one that does not close itself is ended"
   await crew.end("c1");
   assert.deepEqual(crew.list(), []);
   await until(async () => !(await scope.terminalExists("t20")));
+});
+
+test("end: closing an agent is no news, although somebody looks while it closes", async (t) => {
+  const r = crewRig(t);
+  const { crew } = await crewOf(r);
+  await crew.start(wanted(r, "report"));
+  await next(crew);
+  const told: unknown[] = [];
+  const timer = setInterval(() => told.push(...crew.news(30)), 5);
+  t.after(() => clearInterval(timer));
+  await crew.end("c1");
+  assert.deepEqual([told, crew.news(30), crew.list()], [[], [], []]);
 });

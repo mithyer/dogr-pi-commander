@@ -131,10 +131,9 @@ export class SpaceScope {
    */
   // TEST:scope.test.ts[folderFacts]
   async folderFacts(folder: string): Promise<FolderFacts | undefined> {
-    const command = ["git", "--no-optional-locks", "status", "--porcelain=v2", "--branch"];
-    const { code, stdout } = ((await this.#run(["exec", "--cwd", folder, "--", ...command])) as any).result;
+    const { code, stdout } = await this.#git(folder, ["status", "--porcelain=v2", "--branch"]);
     if (code !== 0) return undefined;
-    const lines = String(stdout).split("\n").filter((line) => line);
+    const lines = stdout.split("\n").filter((line) => line);
     const head = (name: string) => lines.find((line) => line.startsWith(`# branch.${name} `))?.split(" ")[2];
     const [commit, branch] = [head("oid"), head("head")];
     return {
@@ -142,6 +141,26 @@ export class SpaceScope {
       ...(branch && branch !== "(detached)" ? { branch } : {}),
       changed: lines.filter((line) => !line.startsWith("#")).length,
     };
+  }
+
+  /**
+   * Lists the commits and the changed files of a folder. The commands are fixed and only read.
+   *
+   * @param folder - the folder
+   * @param from - the commit to start after; without it the last ten commits are listed
+   * @returns the text git printed
+   */
+  // TEST:scope.test.ts[projectFacts]
+  async projectFacts(folder: string, from?: string): Promise<string> {
+    // Whatever stands here goes to git, where a word like --output=x writes a file.
+    if (from !== undefined && !/^[0-9a-f]{7,64}$/.test(from)) throw new Error("This is not the id of a commit.");
+    const range = from ? [`${from}..HEAD`] : ["-n", "10"];
+    const parts = [
+      ["status", "--short", "--branch"],
+      ["log", "--no-color", "--no-ext-diff", "--no-textconv", "--stat", "--format=%h %an: %s", ...range],
+    ];
+    const answers = await Promise.all(parts.map((words) => this.#git(folder, words)));
+    return answers.map(({ code, stdout, stderr }) => (code === 0 ? stdout : stderr).trim()).join("\n\n");
   }
 
   /**
@@ -158,6 +177,13 @@ export class SpaceScope {
         await this.#run(["doc", "set", name, "--version", String(version), "--value", JSON.stringify(value)]);
       },
     };
+  }
+
+  /** Runs git in a folder. Settings of the repository that would start another program are switched off. */
+  async #git(folder: string, words: string[]): Promise<{ code: number; stdout: string; stderr: string }> {
+    const command = ["git", "--no-optional-locks", "--no-pager", "-c", "core.fsmonitor=false", ...words];
+    const { code, stdout, stderr } = ((await this.#run(["exec", "--cwd", folder, "--", ...command])) as any).result;
+    return { code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") };
   }
 
   /** Makes sure that a terminal is in this space and was started by its commander. Every command to an agent passes here. */

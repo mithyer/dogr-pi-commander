@@ -7,23 +7,24 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { agentCommand } from "../src/launch.ts";
+import type { Choice } from "../src/roles.ts";
 import { type Note, TaskFolder } from "../src/tasks.ts";
 import { type Answer, fakeModel } from "./fake-model.ts";
 import { until } from "./fixture.ts";
 
 /** Starts pi as an agent, in a folder of its own, and closes everything after the test. */
-async function agent(t: TestContext, answers: Answer[]) {
+async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ model: "local/fake", thinking: "off" }]) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-worker-")));
   const work = join(dir, "work");
   for (const path of [work, join(dir, "pi")]) mkdirSync(path);
   const model = await fakeModel(answers);
-  const provider = { baseUrl: model.url, api: "openai-completions", apiKey: "made-up", models: [{ id: "fake" }] };
+  const provider = { baseUrl: model.url, api: "openai-completions", apiKey: "made-up", models: [{ id: "fake" }, { id: "second" }] };
   writeFileSync(join(dir, "pi", "models.json"), JSON.stringify({ providers: { local: provider } }));
   writeFileSync(join(dir, "pi", "settings.json"), JSON.stringify({ retry: { enabled: false } }));
-  const folder = TaskFolder.create(join(dir, "tasks"), { role: "coder", title: "made-up task", folder: work, model: "local/fake", since: 1 });
+  const folder = TaskFolder.create(join(dir, "tasks"), { role: "coder", title: "made-up task", folder: work, models, since: 1 });
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
   const [program, ...args] = agentCommand(
-    { pi: at("../node_modules/.bin/pi"), extension: at("../extensions/worker.ts"), prompt: at("../prompts/worker.md"), task: folder.path, model: "local/fake", thinking: "off" },
+    { pi: at("../node_modules/.bin/pi"), extension: at("../extensions/worker.ts"), prompts: [at("../prompts/agent.md"), at("../prompts/coder.md")], role: "coder", task: folder.path, choice: models[0]! },
     { PATH: process.env.PATH, PI_CODING_AGENT_DIR: join(dir, "pi") },
   );
   // RPC mode is pi without a screen. It stays open like the normal one, and its prompt command counts as typed by a person.
@@ -62,7 +63,7 @@ test("report: an instruction is carried out and handed over", async (t) => {
   // The report ends the run: no further request to the model.
   assert.equal(model.requests.length, 2);
   assert.match(model.requests[0]!, /\[instruction of the commander\]\\nMake the file\.\\nIts second line\./);
-  assert.match(model.requests[0]!, /You are the coder of one task/);
+  assert.match(model.requests[0]!, /Your place in this work[^]*Your role: coder/);
   const tools = JSON.parse(model.requests[0]!).tools.map((tool: any) => tool.function.name).sort();
   assert.deepEqual(tools, ["bash", "edit", "find", "grep", "ls", "read", "report", "write"]);
 
@@ -115,4 +116,18 @@ test("error: a failing model is reported with its reason", async (t) => {
   const last = (await rest()).at(-1) as any;
   assert.equal(last.why, "error");
   assert.match(last.error, /made-up refusal|400/);
+});
+
+test("next model: after a failure the next usable one goes on in the same session", async (t) => {
+  const models = [{ model: "local/fake" }, { model: "local/missing" }, { model: "local/second" }];
+  const { folder, model, rest } = await agent(t, [{ status: 400 }, DONE, { status: 400 }], models);
+  folder.order({ kind: "instruction", text: "Make it so." });
+  const notes = await rest();
+  assert.deepEqual(notes.map((note) => note.kind), ["took", "busy", "model", "report", "rest"]);
+  assert.deepEqual(notes[2], { kind: "model", model: "local/second", after: "local/fake" });
+  assert.equal(JSON.parse(model.requests[1]!).model, "second");
+  // The new model sees the instruction, which was given to the one before it.
+  assert.match(model.requests[1]!, /Make it so\.[^]*The model before you failed/);
+  folder.order({ kind: "instruction", text: "Again." });
+  assert.equal(((await rest(2)).at(-1) as any).why, "error", "after the last one the commander is told");
 });

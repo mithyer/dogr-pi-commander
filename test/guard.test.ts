@@ -3,28 +3,31 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync } from "node:
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { refuse, splitCommands } from "../src/guard.ts";
+import { agentTools, refuse, splitCommands } from "../src/guard.ts";
 
 /** A work folder that is not below the folder for temporary files, where removing is allowed. */
 const WORK = "/made-up/app";
 
+/** The task of a coder in a folder. */
+const coder = (folder = WORK) => ({ role: "coder", folder }) as const;
+
 test("tools: only those of an agent", () => {
-  for (const tool of ["read", "grep", "find", "ls", "report"]) assert.equal(refuse(tool, {}, WORK), undefined, tool);
-  for (const tool of ["codemode", "mcp__x__y", "powershell"]) assert.ok(refuse(tool, {}, WORK), tool);
+  for (const tool of ["read", "grep", "find", "ls", "report"]) assert.equal(refuse(tool, {}, coder()), undefined, tool);
+  for (const tool of ["codemode", "mcp__x__y", "powershell"]) assert.ok(refuse(tool, {}, coder()), tool);
 });
 
 test("files: only below the work folder, and not the git data", (t) => {
-  for (const path of ["a.txt", "src/new/a.ts", `${WORK}/b`, "x/../y", "..file"]) assert.equal(refuse("write", { path }, WORK), undefined, path);
+  for (const path of ["a.txt", "src/new/a.ts", `${WORK}/b`, "x/../y", "..file"]) assert.equal(refuse("write", { path }, coder()), undefined, path);
   for (const path of ["../a", "/etc/hosts", "~/.zshrc", "file:///etc/hosts", `${WORK}-2/a`, ".git/hooks/pre-commit", ".", "", "src/../../a"]) {
-    assert.ok(refuse("edit", { path }, WORK), path);
+    assert.ok(refuse("edit", { path }, coder()), path);
   }
   // A link inside the folder that leads out of it.
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-guard-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   for (const name of ["work", "other"]) mkdirSync(join(dir, name));
   symlinkSync(join(dir, "other"), join(dir, "work", "link"));
-  assert.ok(refuse("write", { path: "link/new.txt" }, join(dir, "work")));
-  assert.equal(refuse("write", { path: "real/new.txt" }, join(dir, "work")), undefined);
+  assert.ok(refuse("write", { path: "link/new.txt" }, coder(join(dir, "work"))));
+  assert.equal(refuse("write", { path: "real/new.txt" }, coder(join(dir, "work"))), undefined);
 });
 
 test("commands: the usual ones run", () => {
@@ -42,7 +45,7 @@ test("commands: the usual ones run", () => {
     "echo sudo",
     "bash scripts/build.sh",
   ]) {
-    assert.equal(refuse("bash", { command }, WORK), undefined, command);
+    assert.equal(refuse("bash", { command }, coder()), undefined, command);
   }
 });
 
@@ -72,7 +75,7 @@ test("commands: those that leave the task are refused", () => {
     "npm publish --access public",
     "gh pr create --fill",
   ]) {
-    assert.ok(refuse("bash", { command }, WORK), command);
+    assert.ok(refuse("bash", { command }, coder()), command);
   }
 });
 
@@ -80,4 +83,14 @@ test("split: quotes, escapes and brackets", () => {
   assert.deepEqual(splitCommands(`a "b; c" 'd|e' f\\ g; (h) | i`), [["a", "b; c", "d|e", "f g"], ["h"], ["i"]]);
   assert.deepEqual(splitCommands("a \\\n b # c\nd ''"), [["a", "b"], ["d", ""]]);
   assert.deepEqual(splitCommands("a 'open"), [["a", "open"]]);
+});
+
+test("planner: writes its plan and nothing else, and has no shell", () => {
+  const task = { role: "planner", folder: WORK, plan: "/made-up/state/p1/plan.md" } as const;
+  assert.equal(refuse("write", { path: task.plan }, task), undefined);
+  assert.equal(refuse("read", { path: "src/a.ts" }, task), undefined);
+  for (const path of ["src/a.ts", "plan.md", "/made-up/state/p1/task.json"]) assert.ok(refuse("edit", { path }, task), path);
+  assert.ok(refuse("bash", { command: "ls" }, task));
+  assert.ok(refuse("write", { path: "a" }, { role: "planner", folder: WORK }), "without a plan file nothing can be written");
+  assert.ok(!agentTools("planner").includes("bash") && agentTools("debugger").includes("bash"));
 });
