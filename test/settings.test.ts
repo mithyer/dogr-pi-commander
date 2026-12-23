@@ -23,7 +23,7 @@ function rig(t: TestContext) {
     const { status, stdout, stderr } = spawnSync(process.execPath, [fileURLToPath(new URL("../bin/dgrm.js", import.meta.url)), "settings", ...words], { env, input, encoding: "utf8" });
     return { status, stderr, answer: stdout ? JSON.parse(stdout) : undefined };
   };
-  return { file, run };
+  return { file, pi, run };
 }
 
 test("models: the table is read, a message is not", () => {
@@ -44,6 +44,19 @@ test("print: works without a file and outside of a space", (t) => {
     models: ["a/one:x", "b/two"],
   });
   assert.ok(!existsSync(file));
+});
+
+test("print: says why there is no list of models", (t) => {
+  const { pi, run } = rig(t);
+  writeFileSync(pi, "#!/bin/sh\necho 'a notice' >&2\necho 'Error: nobody is logged in' >&2\nexit 1\n", { mode: 0o755 });
+  const failed = run([]);
+  assert.equal(failed.status, 0);
+  assert.deepEqual([failed.answer.models, failed.answer.modelsProblem], [[], "Error: nobody is logged in"]);
+  // A pi that ends well and lists nothing.
+  writeFileSync(pi, "#!/bin/sh\necho 'No models available'\n", { mode: 0o755 });
+  assert.equal(run([]).answer.modelsProblem, "No models available");
+  rmSync(pi);
+  assert.match(run([]).answer.modelsProblem, /ENOENT/);
 });
 
 test("set: only what is named changes, and unknown parts of the file stay", (t) => {

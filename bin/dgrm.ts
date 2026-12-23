@@ -1,6 +1,6 @@
 // The start command, loaded by dgrm.js: claims the space of this terminal, runs pi as its commander, and gives the space back afterwards.
 
-import { spawn, spawnSync } from "node:child_process";
+import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
 import { randomUUID } from "node:crypto";
 import { readFileSync } from "node:fs";
 import { constants } from "node:os";
@@ -60,7 +60,21 @@ function settings(words: string[]): void {
   // Without the extensions of the user, like the commander and its agents: a model that only an extension brings would fail there.
   const asked = spawnSync(process.env.DOGR_PI || "pi", ["-ne", "--list-models"], { encoding: "utf8", timeout: 20_000 });
   const models = listedModels(asked.stdout ?? "");
-  process.stdout.write(`${JSON.stringify({ schema: "dogr-pi-commander.settings/1", ...found, levels: LEVELS, models })}\n`);
+  // Without a list the page of Dogr Desktop could not say why nothing can be chosen.
+  const modelsProblem = models.length ? undefined : whyNoModels(asked);
+  process.stdout.write(`${JSON.stringify({ schema: "dogr-pi-commander.settings/1", ...found, levels: LEVELS, models, modelsProblem })}\n`);
+}
+
+/**
+ * Says why `pi --list-models` gave no list.
+ *
+ * @param asked - how pi ran
+ * @returns that pi did not start or ran out of time, else the last line it wrote, else how it ended
+ */
+// TEST:settings.test.ts[print: says why there is no list of models]
+function whyNoModels(asked: SpawnSyncReturns<string>): string {
+  const lastLine = (text: string | null) => text?.trim().split("\n").at(-1)?.trim();
+  return asked.error?.message || lastLine(asked.stderr) || lastLine(asked.stdout) || `pi ended with status ${asked.status ?? asked.signal}`;
 }
 
 /**
