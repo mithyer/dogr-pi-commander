@@ -6,9 +6,10 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import type { Env } from "./backend.ts";
 import { agentCommand } from "./launch.ts";
+import { type Unchecked, type Work, runsOf, touchedChecks, uncheckedOf } from "./review.ts";
 import type { Choice, Limits, Role } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
-import { type Note, type Order, type Report, type Rest, TaskFolder, lastInstruction, nextOrder, tasksPlace, type Question, openQuestion } from "./tasks.ts";
+import { type Note, type Order, type Report, type Rest, type Task, TaskFolder, lastInstruction, nextOrder, tasksPlace, type Question, openQuestion } from "./tasks.ts";
 
 /** How long an agent may take to come up, in milliseconds. */
 const START_LIMIT = 30_000;
@@ -54,6 +55,8 @@ export interface AgentFacts {
   plan?: string;
   /** The id of the task whose work it checks. */
   checks?: string;
+  /** Set for a debugger that checks what another debugger changed. */
+  reviewer?: boolean;
   /** The commit that was checked out when the task began. */
   startCommit?: string;
   /** `working`, how it came to rest, or `gone`. */
@@ -76,6 +79,22 @@ export interface News {
   late?: number;
   /** Set when it waits for an answer: the number of the question. */
   question?: number;
+  /** Set when it is a debugger whose changes no other debugger has passed. */
+  unchecked?: boolean;
+  /** Set when it is a reviewer that changed files itself. */
+  discarded?: boolean;
+  /** Set when it is a coder that changed files in which a debugger made checks. */
+  touched?: boolean;
+}
+
+/** What plain code saw of the files an agent changed, as far as somebody has to act on it. */
+export interface Changes {
+  /** The changes of a debugger that no other debugger passed. */
+  unchecked?: Unchecked[];
+  /** Set for a reviewer that changed files itself, so that what it says about the others does not count. */
+  discarded?: true;
+  /** The files with a debugger's checks that a coder changed. */
+  touched?: string[];
 }
 
 /** How much later than a note a process may seem to have started and still be its writer, in milliseconds: the clock may move. */
@@ -133,8 +152,6 @@ export interface StartWanted {
   title: string;
   /** What the agent is told to do. */
   instruction: string;
-  /** Set when a debugger is also asked to repair what it finds. */
-  fix?: boolean;
   /** The folder it works in. */
   folder: string;
   /** The space of the worktree it works in; left out for the home space. */
@@ -173,6 +190,34 @@ export class Crew {
   }
 
   /**
+   * Finds what the debuggers changed in a folder that nobody passed.
+   *
+   * @param folder - the folder
+   * @returns the changes
+   */
+  // TEST:crew.test.ts[review]
+  unchecked(folder: string): Unchecked[] {
+    const all = this.#worksIn(folder);
+    return all
+      .filter(({ task }) => task.role === "debugger")
+      .flatMap((author) => uncheckedOf(author, all.filter(({ task }) => task.reviewer && task.checks === author.task.id)));
+  }
+
+  /**
+   * Remembers that the user wants some changes used although nobody checked them.
+   *
+   * @param changes - the changes
+   */
+  // TEST:crew.test.ts[review]
+  accept(changes: Unchecked[]): void {
+    for (const { task, key } of changes) {
+      const folder = this.#find(task);
+      const kept = folder.task();
+      folder.save({ ...kept, accepted: [...(kept.accepted ?? []), key] });
+    }
+  }
+
+  /**
    * Starts an agent and gives it its first instruction.
    *
    * @param wanted - the role, the name of the task, the instruction, the folder, the space when the folder is a worktree, the models in
@@ -184,15 +229,24 @@ export class Crew {
   async start(wanted: StartWanted): Promise<AgentFacts> {
     const { role, title, folder, models, limits, checks, git } = wanted;
     this.room(role, folder, limits);
+    const author = checks ? this.#find(checks).task() : undefined;
+    // A debugger that is asked about another one's changes judges them and writes nothing. Without git nobody can see what a
+    // debugger wrote, so it writes nothing there either.
+    const reviewer = role === "debugger" && this.unchecked(folder).some((change) => change.task === author?.id && change.after);
+    const readOnly = role === "debugger" && (reviewer || !git);
+    // Before the task is written: should git not answer, there is no half started agent.
+    const brief = await this.#brief({ role, folder, reviewer, readOnly, ...(author ? { checks: author.id } : {}) }, wanted.instruction);
     const kept = TaskFolder.create(this.#place, {
       ...{ role, title, folder, models, since: Date.now() },
-      ...(checks ? { checks: this.#find(checks).task().id } : {}),
+      ...(author ? { checks: author.id } : {}),
+      ...(reviewer ? { reviewer } : {}),
+      ...(readOnly ? { readOnly } : {}),
       ...(git?.commit ? { startCommit: git.commit } : {}),
     });
     const { id } = kept.task();
     this.#starting.add(id);
     try {
-      return await this.#bringUp(kept, wanted);
+      return await this.#bringUp(kept, wanted, brief);
     } finally {
       this.#starting.delete(id);
     }
@@ -203,22 +257,22 @@ export class Crew {
    *
    * @param kept - the files of the task
    * @param wanted - what `start` was asked for
+   * @param brief - the first instruction with what plain code added to it
    * @returns the facts of the agent
    * @throws Error when pi does not come up; the task counts as gone then
    */
   // TEST:crew.test.ts[start, broken start]
-  async #bringUp(kept: TaskFolder, wanted: StartWanted): Promise<AgentFacts> {
-    const { role, instruction, folder, space, models, fix } = wanted;
-    const { id } = kept.task();
+  async #bringUp(kept: TaskFolder, wanted: StartWanted, brief: { text: string; reviews?: string[] }): Promise<AgentFacts> {
+    const { role, folder, space, models } = wanted;
+    const { id, reviewer, readOnly } = kept.task();
     // The plan lies with the task and not in the project, so it never ends up in a commit by mistake.
     const plan = role === "planner" ? join(kept.path, "plan.md") : undefined;
     if (plan) kept.save({ ...kept.task(), plan });
-    const text = plan ? `${instruction}\n\nThe plan file: ${plan}` : instruction;
-    kept.order({ kind: "instruction", text, ...(fix ? { fix } : {}) });
+    kept.order({ kind: "instruction", ...brief, ...(plan ? { text: `${brief.text}\n\nThe plan file: ${plan}` } : {}) });
 
     const { pi, extension, env } = this.#parts;
-    const prompts = ["agent", role].map((name) => join(this.#parts.prompts, `${name}.md`));
-    const command = agentCommand({ pi, extension, prompts, role, task: kept.path, choice: models[0]! }, env);
+    const prompts = ["agent", reviewer ? "reviewer" : role].map((name) => join(this.#parts.prompts, `${name}.md`));
+    const command = agentCommand({ pi, extension, prompts, role, readOnly, task: kept.path, choice: models[0]! }, env);
     let terminal: string;
     try {
       terminal = await this.#scope.startAgent(id, role, folder, command, space);
@@ -270,12 +324,12 @@ export class Crew {
    *
    * @param id - the id of its task
    * @param instruction - the text
-   * @param fix - whether it asks a debugger to repair what it finds
    */
-  // TEST:crew.test.ts[news, one writer]
-  send(id: string, instruction: string, fix = false): void {
+  // TEST:crew.test.ts[news, one writer, review]
+  async send(id: string, instruction: string): Promise<void> {
     this.canSend(id);
-    this.#here(id).order({ kind: "instruction", text: instruction, ...(fix ? { fix } : {}) });
+    const folder = this.#here(id);
+    folder.order({ kind: "instruction", ...(await this.#brief(folder.task(), instruction)) });
   }
 
   /**
@@ -344,11 +398,11 @@ export class Crew {
    * Reads what an agent handed over last.
    *
    * @param id - the id of its task
-   * @returns the agent, its last report, `earlier` when that report answers an instruction before the last one, the text of its plan, and
-   *   the tool calls that were refused since the last instruction
+   * @returns the agent, its last report, `earlier` when that report answers an instruction before the last one, the text of its plan, the
+   *   tool calls that were refused since the last instruction, and what plain code saw of its changes
    */
-  // TEST:crew.test.ts[report]
-  report(id: string): { agent: AgentFacts; report?: Report; earlier?: true; plan?: string; refused: { tool: string; reason: string }[] } {
+  // TEST:crew.test.ts[report, review]
+  report(id: string): Changes & { agent: AgentFacts; report?: Report; earlier?: true; plan?: string; refused: { tool: string; reason: string }[] } {
     const folder = this.#find(id);
     const notes = folder.notes();
     const orders = folder.orders();
@@ -358,7 +412,8 @@ export class Crew {
     const refused = round.flatMap((note) => (note.kind === "refused" ? [{ tool: note.tool, reason: note.reason }] : []));
     const { plan: file } = folder.task();
     const plan = file && existsSync(file) ? readFileSync(file, "utf8").slice(0, LONGEST_PLAN) : undefined;
-    return { agent: this.#facts(folder), ...(report ? { report } : {}), ...(earlier ? { earlier } : {}), ...(plan ? { plan } : {}), refused };
+    const facts = { agent: this.#facts(folder), ...(report ? { report } : {}), ...(earlier ? { earlier } : {}), ...(plan ? { plan } : {}) };
+    return { ...facts, ...this.#told(folder.task()), refused };
   }
 
   /**
@@ -422,7 +477,9 @@ export class Crew {
     const report = fresh.findLast((note) => note.kind === "report")?.report;
     // The news tells how the commander's own work ended, not what the user did there afterwards.
     const ended = gone || !rest ? agent : { ...agent, state: rest.why, ...(rest.error ? { error: rest.error } : {}) };
-    return [{ agent: ended, ...(report ? { outcome: report.outcome } : {}) }];
+    const { unchecked, discarded, touched } = this.#told(folder.task());
+    const seenBy = { ...(unchecked ? { unchecked: true } : {}), ...(discarded ? { discarded } : {}), ...(touched ? { touched: true } : {}) };
+    return [{ agent: ended, ...(report ? { outcome: report.outcome } : {}), ...seenBy }];
   }
 
   /**
@@ -437,12 +494,14 @@ export class Crew {
   failedRounds(since: number): number {
     const reports = TaskFolder.all(this.#place)
       .flatMap((task) => {
-        const { role, folder } = task.task();
+        const { role, folder, reviewer } = task.task();
+        // A reviewer passes a check, not the work: its yes clears nothing, its no counts.
+        const clears = role === "debugger" && !reviewer;
         return task.notes().flatMap((note) => {
-          if (note.kind === "report" && note.at > since) return [{ role, folder, at: note.at, outcome: note.report.outcome }];
+          if (note.kind === "report" && note.at > since) return [{ clears, folder, at: note.at, outcome: note.report.outcome }];
           // Stopping without a report, although it was asked for one, is no result: the task counts as failed.
           if (note.kind === "rest" && note.why === "silent" && (note.at ?? 0) > since) {
-            return [{ role, folder, at: note.at!, outcome: "failed" }];
+            return [{ clears, folder, at: note.at!, outcome: "failed" }];
           }
           return [];
         });
@@ -450,8 +509,8 @@ export class Crew {
       .sort((a, b) => a.at - b.at);
     // How many failures of each folder are still open.
     const open = new Map<string, number>();
-    for (const { role, folder, outcome } of reports) {
-      if (role === "debugger" && outcome === "done") open.delete(folder);
+    for (const { clears, folder, outcome } of reports) {
+      if (clears && outcome === "done") open.delete(folder);
       else if (outcome === "failed") open.set(folder, (open.get(folder) ?? 0) + 1);
     }
     return [...open.values()].reduce((sum, count) => sum + count, 0);
@@ -479,6 +538,77 @@ export class Crew {
       (agent) => agent.role !== "planner" && agent.folder === folder && agent.state === "working" && agent.task !== self,
     );
     if (other) throw new Error(`${other.task} (${other.title}) is working in ${folder}. Wait for its report, or interrupt it first.`);
+  }
+
+  /** Reads what was done in a folder, gone agents included: what a debugger wrote stays when it leaves. */
+  #worksIn(folder: string): Work[] {
+    return TaskFolder.all(this.#place).flatMap((each) => {
+      const task = each.task();
+      // A planner changes nothing, so its files are not read: a broken one of them is not in the way.
+      if (task.folder !== folder || task.role === "planner") return [];
+      return [{ task, runs: runsOf(each.notes(), each.orders()), gone: this.#facts(each).state === "gone" }];
+    });
+  }
+
+  /**
+   * The same as `#changes`, for telling: a task of the folder that cannot be read must not hide the news or the report of another
+   * one. Nothing is let through by this, because the check before a coder reads the same files and fails with their error.
+   */
+  #told(task: Task): Changes {
+    try {
+      return this.#changes(task);
+    } catch {
+      return {};
+    }
+  }
+
+  /** Finds what plain code saw of the changes of a task that somebody has to act on. */
+  #changes({ id, role, folder, reviewer }: Task): Changes {
+    if (role === "planner") return {};
+    const all = this.#worksIn(folder);
+    const runs = all.find(({ task }) => task.id === id)?.runs ?? [];
+    if (role === "coder") {
+      const touched = touchedChecks(runs, all.filter(({ task }) => task.role === "debugger" && !task.reviewer));
+      return touched.length ? { touched } : {};
+    }
+    const unchecked = this.unchecked(folder).filter((change) => change.task === id);
+    const last = runs.at(-1);
+    const discarded = reviewer && last?.after !== undefined && last.before !== last.after;
+    return { ...(unchecked.length ? { unchecked } : {}), ...(discarded ? { discarded } : {}) };
+  }
+
+  /**
+   * Adds to an instruction what plain code knows about the debuggers' changes: a reviewer learns what to judge, and a coder which
+   * checks it must leave as they are.
+   *
+   * @param task - the task of the agent
+   * @param instruction - the text of the commander
+   * @returns the text and, for a reviewer, the changes its report is about
+   */
+  async #brief(
+    { role, folder, checks, reviewer, readOnly }: Pick<Task, "role" | "folder" | "checks" | "reviewer" | "readOnly">,
+    instruction: string,
+  ): Promise<{ text: string; reviews?: string[] }> {
+    if (reviewer) {
+      const changes = this.unchecked(folder).filter((change) => change.task === checks && change.after);
+      const commands = changes.map(({ before, after }) => `git diff ${before} ${after}`);
+      const text = changes.length ? `${instruction}\n\nThe changes to judge, as git shows them:\n${commands.join("\n")}` : instruction;
+      return { text, reviews: changes.map(({ key }) => key) };
+    }
+    if (readOnly) {
+      return { text: `${instruction}\n\nThis folder is not under git, so nobody could check a change: you have no tool to edit files. Change none by other means.` };
+    }
+    if (role !== "coder") return { text: instruction };
+    const made = this.#worksIn(folder)
+      .filter(({ task }) => task.role === "debugger" && !task.reviewer)
+      .flatMap(({ runs }) => runs.flatMap((run) => run.files));
+    const open = await this.#scope.uncommitted(folder, [...new Set(made)]);
+    if (!open.length) return { text: instruction };
+    const note =
+      "A debugger added or changed checks in these files, which are not committed yet (paths from the top of the repository): " +
+      `${open.map((file) => JSON.stringify(file)).join(", ")}. Make the checks pass without changing or removing them; when one is ` +
+      "wrong, report a question. Commit them with your change.";
+    return { text: `${instruction}\n\n${note}` };
   }
 
   /** The tasks whose agent is not known to be gone. */
@@ -525,6 +655,7 @@ export class Crew {
       failedModels,
       ...(task.plan ? { plan: task.plan } : {}),
       ...(task.checks ? { checks: task.checks } : {}),
+      ...(task.reviewer ? { reviewer: true } : {}),
       ...(task.startCommit ? { startCommit: task.startCommit } : {}),
       state,
       ...(state === "error" && rest?.error ? { error: rest.error } : {}),

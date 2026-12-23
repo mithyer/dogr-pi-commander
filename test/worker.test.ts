@@ -1,6 +1,6 @@
 // Runs the worker extension in the real pi of node_modules, with a stand-in for the model.
 import assert from "node:assert/strict";
-import { type ChildProcess, spawn } from "node:child_process";
+import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -211,6 +211,20 @@ test("user first: an instruction waits until the run of the user is over", async
   assert.deepEqual(notes.filter((note) => note.kind === "rest"), [{ kind: "rest", why: "user" }, { kind: "rest", why: "report" }]);
   assert.doesNotMatch(model.requests[0]!, /Go on\./);
   assert.deepEqual(crew.news(30).map((each) => each.outcome), ["done"]);
+});
+
+test("trees: what a debugger changed is noted around its run", async (t) => {
+  const write: Answer = { tool: "write", args: { path: "check.test.txt", content: "a check" } };
+  const { folder, work, rest } = await agent(t, [write, DONE], undefined, "debugger");
+  execFileSync("git", ["init", "--quiet"], { cwd: work });
+  folder.order({ kind: "instruction", text: "Look." });
+  const notes = await rest();
+  const before = notes.find((note) => note.kind === "before")!;
+  const after = notes.find((note) => note.kind === "after")!;
+  assert.deepEqual(after.files, ["check.test.txt"]);
+  assert.notEqual(before.tree, after.tree);
+  // Written before the rest, so that the commander sees the change together with the news.
+  assert.ok(notes.indexOf(after) < notes.findIndex((note) => note.kind === "rest"));
 });
 
 /** A call that the commander has to allow: a file next to the work folder. */

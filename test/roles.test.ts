@@ -67,6 +67,10 @@ test("order: the author's own model checks its work last", () => {
   assert.deepEqual(orderFor(choices), choices);
   assert.deepEqual(orderFor(choices, "a/b").map(({ model }) => model), ["c/d", "a/b"]);
   assert.deepEqual(orderFor([{ model: "a/b" }], "a/b").map(({ model }) => model), ["a/b"]);
+  // A reviewer: the model of the debugger it judges comes very last, the one of the coder before it.
+  const three = [...choices, { model: "e/f" }];
+  assert.deepEqual(orderFor(three, "a/b", "c/d").map(({ model }) => model), ["e/f", "c/d", "a/b"]);
+  assert.deepEqual(orderFor(three, "a/b", undefined).map(({ model }) => model), ["c/d", "e/f", "a/b"]);
 });
 
 test("names: provider/id only", () => {

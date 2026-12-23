@@ -8,6 +8,7 @@ import type { AgentFacts } from "../src/crew.ts";
 import { handOver } from "../src/launch.ts";
 import { readSettings } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
+import { changedFiles, snapshot } from "../src/snapshot.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { crewRig, repository, until } from "./fixture.ts";
 
@@ -404,4 +405,34 @@ test("start: a space that could not be opened at once is opened later", async (t
   // The watch tries again by itself, and so does a tool.
   await until(() => statuses.some((text) => text.startsWith("commander of app")));
   assert.match(await call("space_status"), /^Space "app"/);
+});
+
+test("unchecked changes: a coder waits for the check of what a debugger changed, unless the user says so", async (t) => {
+  const { start, call, user, asked, sent, ctx, r, scope } = await inSpace(t, {});
+  const { folder } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  const task = new TaskFolder(join(tasksPlace(r.env, scope.key), "d1"));
+  await start("coder", "report");
+  await until(() => sent.some((line) => line.includes("coder c1 handed in")));
+  await start("debugger", "work");
+  await until(() => task.notes().some((note) => note.kind === "busy"));
+  const before = snapshot(folder)!.tree!;
+  writeFileSync(join(folder, "a.test.txt"), "a check\n");
+  const after = snapshot(folder)!.tree!;
+  task.note({ kind: "before", tree: before, at: Date.now() });
+  task.note({ kind: "report", report: { outcome: "failed", summary: "made up" }, at: Date.now() });
+  task.note({ kind: "after", tree: after, files: changedFiles(folder, before, after)!, at: Date.now() });
+  task.note({ kind: "rest", why: "report", at: Date.now() });
+  await until(() => sent.some((line) => line.includes("start one with checks d1")));
+
+  user.confirm = false;
+  assert.match(await start("coder", "work"), /^Not started: no debugger has checked what d1 changed/);
+  assert.match(await call("agent_send", { task: "c1", instruction: "again" }), /^Not sent: no debugger has checked what d1 changed/);
+  assert.deepEqual(asked, ["Unchecked changes", "Unchecked changes"]);
+  user.confirm = true;
+  assert.match(await start("coder", "report"), /^Started coder c2/);
+  await until(() => sent.some((line) => line.includes("coder c2 handed in")));
+  // The yes of the user is kept: the same change is not asked about again.
+  assert.match(await call("agent_send", { task: "c1", instruction: "report" }), /^Sent to c1/);
+  assert.equal(asked.filter((title) => title === "Unchecked changes").length, 3);
 });

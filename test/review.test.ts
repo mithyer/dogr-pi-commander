@@ -1,0 +1,81 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { type Run, type Work, runsOf, touchedChecks, uncheckedOf } from "../src/review.ts";
+import type { Task } from "../src/tasks.ts";
+
+/** A run from one made-up tree to another that changed some files. */
+const run = (before: string, after: string, more: Partial<Run> = {}): Run => ({ before, after, files: [`${after}.ts`], from: 1, to: 2, reviews: [], ...more });
+
+/** What a debugger did. */
+const work = (id: string, runs: Run[], more: Partial<Task> = {}, gone = false): Work => ({
+  task: { id, role: "debugger", title: "made-up", folder: "/made-up", models: [{ model: "a/b" }], since: 1, ...more },
+  runs,
+  gone,
+});
+
+/** A reviewer whose one run left the folder as it was. */
+const reviewer = (outcome: Run["outcome"], reviews: string[], after = "t9") => work("d2", [run("t9", after, { outcome: outcome!, reviews })]);
+
+/** The changes as `before-after`. */
+const changes = (author: Work, ...reviewers: Work[]) => uncheckedOf(author, reviewers).map(({ before, after }) => `${before}-${after}`);
+
+test("runs: from the notes, with what a reviewer was asked to judge", () => {
+  const runs = runsOf(
+    [
+      { kind: "took", order: 0, at: 1 },
+      { kind: "before", tree: "t0", at: 2 },
+      { kind: "took", order: 1, at: 3 },
+      { kind: "report", report: { outcome: "done", summary: "" }, at: 4 },
+      { kind: "after", tree: "t1", files: ["a"], at: 5 },
+      { kind: "before", tree: "t1", at: 6 },
+      { kind: "after", at: 7 },
+      { kind: "before", tree: "t2", at: 8 },
+    ],
+    [{ kind: "instruction", reviews: ["x"] }, { kind: "instruction", reviews: ["x", "y"] }],
+  );
+  assert.deepEqual(runs, [
+    { before: "t0", after: "t1", files: ["a"], from: 2, to: 5, reviews: ["x", "y"], outcome: "done" },
+    { before: "t1", files: [], from: 6, to: 7, reviews: ["x", "y"] },
+    { before: "t2", files: [], from: 8, reviews: ["x", "y"] },
+  ]);
+});
+
+test("unchecked: until a reviewer that wrote nothing passes it", () => {
+  const author = work("d1", [run("t0", "t1")]);
+  assert.deepEqual(changes(author), ["t0-t1"]);
+  assert.deepEqual(changes(author, reviewer("done", ["t1"])), []);
+  assert.deepEqual(changes(author, reviewer("failed", ["t1"])), ["t0-t1"]);
+  // It changed a file itself, so it judged something else.
+  assert.deepEqual(changes(author, reviewer("done", ["t1"], "t8")), ["t0-t1"]);
+  assert.deepEqual(changes(work("d1", [run("t0", "t1")], { accepted: ["t1"] })), []);
+  assert.deepEqual(changes(work("d1", [run("t0", "t0")])), []);
+});
+
+test("unchecked: runs that follow each other are one change, and a passed one stays passed", () => {
+  const twice = work("d1", [run("t0", "t1"), run("t1", "t2")]);
+  assert.deepEqual(changes(twice), ["t0-t2"]);
+  assert.deepEqual(changes(twice, reviewer("done", ["t1"])), ["t1-t2"]);
+  // What was added and taken back leaves nothing to judge, unless it had been passed.
+  const back = work("d1", [run("t0", "t1"), run("t1", "t0")]);
+  assert.deepEqual(changes(back), []);
+  assert.deepEqual(changes(back, reviewer("done", ["t1"])), ["t1-t0"]);
+  // Something happened between the two: two changes.
+  assert.deepEqual(changes(work("d1", [run("t0", "t1"), run("t5", "t6")])), ["t0-t1", "t5-t6"]);
+});
+
+test("unchecked: a run that was cut off counts as unknown, one that goes on is not judged yet", () => {
+  const open: Run = { before: "t0", files: [], from: 7, reviews: [] };
+  assert.deepEqual(changes(work("d1", [open])), []);
+  const [lost] = uncheckedOf(work("d1", [open], {}, true), []);
+  assert.deepEqual(lost, { task: "d1", key: "unknown:7", files: [] });
+  assert.deepEqual(uncheckedOf(work("d1", [open, run("t1", "t1")]), []), [lost]);
+  assert.deepEqual(uncheckedOf(work("d1", [open], { accepted: ["unknown:7"] }, true), []), []);
+});
+
+test("touched: a file with a check that a later run changed", () => {
+  const debuggers = [work("d1", [run("t0", "t1", { files: ["a.test.ts", "b.test.ts"], from: 1, to: 2 })])];
+  const coder = [run("t1", "t2", { files: ["a.test.ts", "code.ts"], from: 3, to: 4 })];
+  assert.deepEqual(touchedChecks(coder, debuggers), ["a.test.ts"]);
+  // The check came after the coder's run.
+  assert.deepEqual(touchedChecks([run("t1", "t2", { files: ["a.test.ts"], from: 0 })], debuggers), []);
+});

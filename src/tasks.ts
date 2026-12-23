@@ -32,6 +32,12 @@ export interface Task {
   plan?: string;
   /** The id of the task whose work this one checks. */
   checks?: string;
+  /** Set when the agent has no tool to edit files: a debugger whose changes could not be checked. */
+  readOnly?: boolean;
+  /** Set for a debugger that checks what another debugger changed. */
+  reviewer?: boolean;
+  /** The changes of this debugger that the user let through unchecked, by their keys, see `Unchecked`. */
+  accepted?: string[];
   /** The commit that was checked out when the task began, when the folder is in a git repository. */
   startCommit?: string;
   /** The terminal of the agent, once it was started. */
@@ -46,8 +52,8 @@ export interface Order {
   kind: "instruction" | "stop" | "end";
   /** The text of an instruction. */
   text?: string;
-  /** Set when the instruction also asks a debugger to repair what it finds. */
-  fix?: boolean;
+  /** The trees of a debugger's changes that this instruction asks a reviewer to check. */
+  reviews?: string[];
 }
 
 /** A tool call that waits until somebody allows it. */
@@ -99,6 +105,10 @@ export type Note =
   | { kind: "took"; order: number; at: number }
   /** This model is used in place of the one before: that one failed, or with `back` the agent returned to a model it prefers. */
   | { kind: "model"; model: string; after: string; back?: boolean }
+  /** The files of the folder before a run on an instruction, as a git tree; without it git could not tell. */
+  | { kind: "before"; tree?: string; at: number }
+  /** The same after it, with the files that differ; without them git could not tell. */
+  | { kind: "after"; tree?: string; files?: string[]; at: number }
   /** A run began; the user began it by typing, or the commander by an order. */
   | { kind: "busy"; by: "commander" | "user" }
   /** The user typed into the agent's pane. */

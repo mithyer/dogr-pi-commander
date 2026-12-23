@@ -187,12 +187,15 @@ export function listedModels(table: string): string[] {
  * Puts the models of a role into the order in which a task tries them.
  *
  * @param choices - the models of the role
- * @param author - the model whose work is checked, if any: another one is better at finding its mistakes, so it goes last
+ * @param authors - the models whose work is judged, if any: another one is better at finding their mistakes, so they go last, and
+ *   the first one named goes very last
  * @returns the models, the first one to be used first
  */
 // TEST:roles.test.ts[order]
-export function orderFor(choices: Choice[], author?: string): Choice[] {
-  return [...choices.filter((choice) => choice.model !== author), ...choices.filter((choice) => choice.model === author)];
+export function orderFor(choices: Choice[], ...authors: (string | undefined)[]): Choice[] {
+  /** How late a model comes: 0 for one that did none of the work. */
+  const late = ({ model }: Choice) => (authors.includes(model) ? authors.length - authors.indexOf(model) : 0);
+  return [...choices].sort((a, b) => late(a) - late(b));
 }
 
 /**

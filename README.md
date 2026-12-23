@@ -42,7 +42,7 @@ extensions, skills and MCP servers, because any of them could bring a tool that 
 Then say what you want. A small change goes to one coder; for a larger one a planner writes a plan first and you agree to it before a
 coder starts. Each agent opens in a new tab. Before a coder or a debugger starts next to uncommitted changes or a working agent
 of yours, you are asked. `git push` and other risky commands are refused, and nobody can allow reaching for keys and logins.
-Reading or writing outside the folder, using the network, and a debugger that changes code wait until the commander allows the call;
+Reading or writing outside the folder and using the network wait until the commander allows the call;
 it asks you when it cannot tell. That catches mistakes; it is **not a sandbox**, because a shell command or a script can hide what
 it does.
 
@@ -53,6 +53,13 @@ where you ran `dgrm` does not reach the agents: log in with `/login` in pi, or s
 The coder commits on the branch that is checked out, or on a new one the commander agreed on with you. Tasks that change files at the
 same time get a worktree each, except the first: a folder `~/.dogr/worktrees/<repository>/<branch>` with a branch of its own. The
 commander asks before such a branch is merged and removes the folder afterwards; the branch stays.
+
+### Checks
+
+A debugger never changes how your program behaves: it reports, and a coder fixes. When it adds a failing test to show the problem, a
+second debugger with another model judges that test before a coder gets the work. The program holds this, by comparing the files
+before and after each run; you are asked before a coder goes on without it. It needs a git repository; elsewhere a debugger cannot
+edit files.
 
 ### Models and limits
 

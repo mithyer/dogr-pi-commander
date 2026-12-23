@@ -188,6 +188,25 @@ export class SpaceScope {
   }
 
   /**
+   * Tells which of some files are not committed. The command is fixed and only reads.
+   *
+   * @param folder - a folder of the repository
+   * @param paths - files, from the top of the repository
+   * @returns those that differ from the checked out commit or are not tracked; all of them when git cannot tell
+   */
+  // TEST:scope.test.ts[uncommitted]
+  async uncommitted(folder: string, paths: string[]): Promise<string[]> {
+    if (paths.length === 0) return [];
+    const only = paths.map((path) => `:(top,literal)${path}`);
+    const words = ["status", "--porcelain=v1", "-z", "--no-renames", "--untracked-files=all", "--", ...only];
+    const { code, stdout } = await this.#git(folder, words);
+    if (code !== 0) return paths;
+    // Each entry is two letters of state, a space and the path.
+    const dirty = new Set(stdout.split("\0").map((entry) => entry.slice(3)));
+    return paths.filter((path) => dirty.has(path));
+  }
+
+  /**
    * Lists the commits and the changed files of a folder. The commands are fixed and only read.
    *
    * @param folder - the folder

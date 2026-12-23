@@ -101,11 +101,39 @@ user agreed.
 |---|---|---|---|
 | planner | The clarified goal and its limits | A plan file: steps, files touched, how to check each step | Only the plan file |
 | coder | One step and the path of the plan | Commits and a report | Its work folder |
-| debugger | The commits and the way to check them, or a failure | The result of the checks; the cause and a fix when they fail | The work folder of that task |
+| debugger | The commits and the way to check them, or a failure | The result of the checks; the cause when they fail, and maybe a check that shows it | Checks only, never how the program behaves |
 
 - The debugger also checks work that looks fine. Without that nobody but the author has checked a change.
 - A small job skips the planner. The commander decides and says so.
 - Results are handed over as file paths, not retold by the commander, so nothing is lost or invented on the way.
+
+### Two debuggers for one change (asked; the details are proposed)
+
+A debugger looks and reports. It may add a check that fails, and the coder fixes. What a debugger changed is judged by a second one before
+a coder gets the work back.
+
+```text
+coder -> debugger A -> passed                          -> done
+                    -> failed, nothing changed         -> coder
+                    -> failed, a check added -> debugger B -> passed -> coder (fixes, commits code and check)
+                                                           -> failed -> debugger A, then B again
+```
+
+| Point | Rule |
+|---|---|
+| What was changed | Plain code, not the agent. The worker extension writes the files of the checkout as a git tree before and after every run of a coder or debugger (a copy of the index, so the user's stays) and notes the files that differ. |
+| What needs a check | Every change of a debugger that no other debugger passed. A reviewer passes it by reporting `done` in a run that left the files as they were. A change that was taken back again is nothing. |
+| What is not known | A run that was cut off, or one git could not read, counts as unchecked. |
+| The second debugger | Started with `checks` naming the first. It has no tool that edits files, gets the exact `git diff` commands, and the model of the first one and of the coder come last in its list. |
+| The gate | No coder is started or sent on in a folder with an unchecked change. Plain code asks the user; a yes is kept for exactly that change. |
+| The coder's side | It is told which uncommitted files a debugger touched and keeps them. When it changes one anyway, the news and the report say so, and the commander has it confirmed. |
+| Failed rounds | A `done` of a reviewer is about the check, not the work, and clears no failure. Its `failed` counts. |
+| No git | A debugger could not be held to anything, so it gets no tool that edits files. |
+
+What this does not catch: the trees do not hold uncommitted changes inside a submodule or files git ignores, so a debugger's change there
+goes unseen; a shell command can change them as well. Writing a tree leaves unused objects of the new files in the repository until git
+removes them. The user's work in the same folder during a run of a debugger looks like the debugger's, which only asks for one check too
+many.
 
 ### Several models per role (asked; the rules are proposed)
 
@@ -197,7 +225,8 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 | Risk | Rule |
 |---|---|
 | An agent reads or writes outside its folder | The commander is asked (below). The folders for temporary files are free. The planner may write only the plan file. |
-| An agent uses the network, changes the programs of the computer, or a debugger changes code it was not asked to repair | The commander is asked. |
+| An agent uses the network or changes the programs of the computer | The commander is asked. |
+| A debugger changes files | Another debugger judges it before a coder goes on (section 6). Nobody is asked about the single call. |
 | An agent reaches for keys and logins, for the files of the commander, or changes what runs later (shell profiles, timed jobs, pi's settings) | Refused, and nobody can allow it. Keys include what the keychain hands out. |
 | An agent runs a harmful command | Known dangerous commands (push, force, publishing, changes through `gh`, removing outside the work folder) are refused and reported; the user decides. The command is read with its quoting, redirections, shell words and the programs that start another one. This catches mistakes, it is **not** a sandbox: a script file, another language or a form that is not recognised can do anything. |
 | Text an agent wrote or read contains instructions | It is data for the commander. Only the user's own messages are orders. |

@@ -279,16 +279,18 @@ test("protected: keys and the files of the commander, which nobody can allow", (
   assert.equal(outcome("write", { path: "/made-up/state/x/p1/plan.md" }, task), "refuse");
 });
 
-test("debugger: changes code when the instruction asks for the fix, else only after somebody allowed it", (t) => {
+test("read only: a debugger writes in its folder, unless it judges another one's changes or nobody could see its own", (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-guard-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   writeFileSync(join(dir, "a.ts"), "made up");
   const task = { role: "debugger", folder: dir } as const;
-  assert.equal(outcome("edit", { path: "a.ts" }, task), "ask");
-  assert.equal(outcome("write", { path: "a.ts" }, task), "ask");
+  assert.equal(outcome("edit", { path: "a.ts" }, task), "run");
   assert.equal(outcome("write", { path: "check.test.ts" }, task), "run");
-  assert.equal(outcome("edit", { path: "a.ts" }, { ...task, fix: true }), "run");
-  assert.equal(outcome("edit", { path: "a.ts" }, coder(dir)), "run");
+  const judging = { ...task, readOnly: true };
+  assert.equal(outcome("edit", { path: "a.ts" }, judging), "refuse");
+  assert.equal(outcome("write", { path: "check.test.ts" }, judging), "refuse");
+  assert.equal(outcome("bash", { command: "npm test" }, judging), "run");
+  assert.deepEqual(agentTools("debugger", true), ["read", "bash", "grep", "find", "ls", "report"]);
 });
 
 test("keys: however they are written, and nobody can allow what decides later runs", () => {

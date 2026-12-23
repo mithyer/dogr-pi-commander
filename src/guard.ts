@@ -15,11 +15,13 @@ const TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls", "report"];
  * Names the tools of a role. A planner has no shell, so that it really cannot change anything but its plan.
  *
  * @param role - the role
+ * @param readOnly - whether the agent may not edit files
  * @returns the names
  */
-// TEST:guard.test.ts[planner]
-export function agentTools(role: Role): string[] {
-  return role === "planner" ? TOOLS.filter((tool) => tool !== "bash") : TOOLS;
+// TEST:guard.test.ts[planner, read only]
+export function agentTools(role: Role, readOnly = false): string[] {
+  const tools = role === "planner" ? TOOLS.filter((tool) => tool !== "bash") : TOOLS;
+  return readOnly ? tools.filter((tool) => tool !== "edit" && tool !== "write") : tools;
 }
 
 /** Programs that steer terminals or other agents. Only the commander and the user do that. */
@@ -75,13 +77,11 @@ const KEYCHAIN_SECRETS = /^(find-(generic|internet)-password|dump-keychain|expor
 const DEVICES = /^\/dev\/(null|stdin|stdout|stderr|fd\/\d+)$/;
 
 /** What the guard needs to know about the work of an agent. */
-export interface Work extends Pick<Task, "role" | "folder" | "plan"> {
+export interface Work extends Pick<Task, "role" | "folder" | "plan" | "readOnly"> {
   /** The folder with the files of the commander for all spaces; no agent changes anything there. */
   state?: string;
   /** The folder of pi's settings and logins, when it is not the usual one. */
   pi?: string;
-  /** Whether the present instruction asks a debugger to fix what it finds. */
-  fix?: boolean;
 }
 
 /** Why a tool call does not simply run: it is refused for good, or somebody has to allow it first. */
@@ -613,7 +613,7 @@ function refuseShell(text: string, work: Work, asks: string[], start: string | u
 // TEST:guard.test.ts[tools, planner, files, commands, asked, protected, debugger, git data, removal]
 export function judge(tool: string, input: Record<string, unknown>, work: Work): Verdict | undefined {
   const { role, folder, plan } = work;
-  if (!agentTools(role).includes(tool)) return { refuse: `This tool is not available to a ${role}.` };
+  if (!agentTools(role, work.readOnly).includes(tool)) return { refuse: `This tool is not available to a ${role} here.` };
   if (tool === "report") return undefined;
   if (tool === "bash") {
     const asks: string[] = [];
@@ -632,11 +632,6 @@ export function judge(tool: string, input: Record<string, unknown>, work: Work):
   if (below(path, folder) ? gitData(path, folder) : /\/\.git(\/|$)/i.test(real(path))) {
     return { refuse: "The git data may only be changed by git itself." };
   }
-  const verdict = judgePath(path, work, true);
-  if (verdict) return verdict;
-  // A new file may be one for a check; changing what is there is the work of the author.
-  if (role === "debugger" && !work.fix && below(path, folder) && (tool === "edit" || existsSync(path))) {
-    return { ask: "A debugger changes code only when the instruction asks for the fix." };
-  }
-  return undefined;
+  // What a debugger changes here is judged by a second one afterwards, see review.ts.
+  return judgePath(path, work, true);
 }

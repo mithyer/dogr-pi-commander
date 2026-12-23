@@ -79,6 +79,8 @@ export interface AgentStart {
   prompts: string[];
   /** The role; it decides about the tools. */
   role: Role;
+  /** Set when the agent may not edit files. */
+  readOnly?: boolean;
   /** The folder of the task. */
   task: string;
   /** The model to begin with. */
@@ -104,7 +106,7 @@ export function agentCommand(start: AgentStart, env: Env): string[] {
     `${TASK_VAR}=${start.task}`,
     start.pi,
     // The project's own extensions and settings stay out, so that no question about trust stops the start.
-    ...["-ne", "-ns", "--no-mcp", "--no-approve", "-e", start.extension, "--tools", agentTools(start.role).join(",")],
+    ...["-ne", "-ns", "--no-mcp", "--no-approve", "-e", start.extension, "--tools", agentTools(start.role, start.readOnly).join(",")],
     ...start.prompts.flatMap((prompt) => ["--append-system-prompt", prompt]),
     ...["--model", start.choice.model, ...(start.choice.thinking ? ["--thinking", start.choice.thinking] : [])],
   ];

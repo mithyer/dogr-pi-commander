@@ -75,6 +75,22 @@ test("folderFacts: branch, commit and the number of changed files", async () => 
   assert.equal(await facts(128, ""), undefined);
 });
 
+test("uncommitted: only what git still lists, and everything when git cannot tell", async () => {
+  const calls: string[][] = [];
+  let code = 0;
+  const run = async (args: string[]) => {
+    calls.push(args.slice(args.indexOf("--") + 1));
+    return { result: { code, stdout: " M a.ts\0?? new dir/b.ts\0", stderr: "" } };
+  };
+  const scope = new SpaceScope(run, { machine: "local", space: "sp-home" }, "t1", "made-up");
+  assert.deepEqual(await scope.uncommitted("/work", []), []);
+  assert.equal(calls.length, 0);
+  assert.deepEqual(await scope.uncommitted("/work", ["a.ts", "new dir/b.ts", "c.ts"]), ["a.ts", "new dir/b.ts"]);
+  assert.deepEqual(calls[0]!.slice(-3), [":(top,literal)a.ts", ":(top,literal)new dir/b.ts", ":(top,literal)c.ts"]);
+  code = 128;
+  assert.deepEqual(await scope.uncommitted("/work", ["c.ts"]), ["c.ts"]);
+});
+
 test("key: the same space of another backend is another one", () => {
   const key = (backend: string) => new SpaceScope(async () => null, { machine: "local", space: "sp-home" }, "t1", backend).key;
   assert.equal(key("a"), key("a"));

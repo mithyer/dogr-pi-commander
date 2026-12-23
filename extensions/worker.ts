@@ -5,6 +5,7 @@ import { dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { judge } from "../src/guard.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
+import { changedFiles, snapshot } from "../src/snapshot.ts";
 import { type Answer, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder } from "../src/tasks.ts";
 import { oneLine } from "../src/world.ts";
 
@@ -95,8 +96,8 @@ export default function worker(pi: ExtensionAPI): void {
   let stopping = false;
   /** Whether the end of a run is being dealt with. */
   let settling = false;
-  /** Whether the commander asked a debugger to repair what it finds. */
-  let fix = false;
+  /** The files of the folder as they were before the run on an instruction, until that run is over. */
+  let before: { tree?: string } | undefined;
   /** Ends a wait for an answer without one. */
   let giveUp: (() => void) | undefined;
 
@@ -177,8 +178,31 @@ export default function worker(pi: ExtensionAPI): void {
     error = undefined;
   };
 
+  /** Notes what the folder holds before a run on an instruction, so that nobody has to take the agent's word for what it changed. */
+  const lookBefore = () => {
+    // A planner writes only its plan, which lies outside of the project.
+    before = task.role === "planner" ? undefined : snapshot(task.folder);
+    if (before) folder.note({ kind: "before", ...before, at: Date.now() });
+  };
+
+  /**
+   * Notes what the run changed.
+   *
+   * @param ran - false when no run began, so that nothing in the folder is the agent's
+   */
+  const lookAfter = (ran = true) => {
+    if (!before) return;
+    const { tree } = before;
+    before = undefined;
+    const after = ran ? snapshot(task.folder)?.tree : tree;
+    const files = tree && after ? changedFiles(task.folder, tree, after) : undefined;
+    folder.note({ kind: "after", ...(files ? { tree: after!, files } : {}), at: Date.now() });
+  };
+
   /** Writes down that the agent came to rest. */
-  const rest = (why: Rest, reason?: string) => {
+  const rest = (why: Rest, reason?: string, ran = true) => {
+    // Before the note of the rest: it is what wakes the commander.
+    lookAfter(ran);
     busy = false;
     folder.note({ kind: "rest", why, ...(reason ? { error: reason } : {}), at: Date.now() });
   };
@@ -189,9 +213,8 @@ export default function worker(pi: ExtensionAPI): void {
    *
    * @param ctx - the context of the event
    * @param text - the instruction
-   * @param repairs - whether it asks a debugger to repair what it finds
    */
-  const instruct = async (ctx: ExtensionContext, text: string, repairs = false): Promise<void> => {
+  const instruct = async (ctx: ExtensionContext, text: string): Promise<void> => {
     // Into a run of the commander the text is steered; a new run has to be waited for.
     const fresh = !busy;
     if (fresh) {
@@ -202,8 +225,7 @@ export default function worker(pi: ExtensionAPI): void {
     }
     failed.clear();
     begin("commander");
-    // A remark steered into a run does not take back what the run was started with.
-    fix = fresh ? repairs : fix || repairs;
+    if (fresh) lookBefore();
     if (fresh) starting = Date.now() + START_WAIT;
     pi.sendUserMessage(`${FROM_COMMANDER}\n${text}`, { deliverAs: "steer" });
   };
@@ -215,7 +237,7 @@ export default function worker(pi: ExtensionAPI): void {
       // While pi compacts the session it is not idle, and the run still comes.
       if (Date.now() < starting || !ctx.isIdle()) return;
       starting = undefined;
-      rest("error", NOT_STARTED);
+      rest("error", NOT_STARTED, false);
     }
     // What is said to an interrupted run is lost with it, so the next order waits until the run is over.
     if (stopping && !ctx.isIdle()) return;
@@ -246,7 +268,7 @@ export default function worker(pi: ExtensionAPI): void {
         if (dropped) rest("stopped");
       } else {
         // One at a time: the next one has to know whether the run of this one began.
-        void instruct(ctx, order.text ?? "", order.fix);
+        void instruct(ctx, order.text ?? "");
         return;
       }
     }
@@ -262,7 +284,10 @@ export default function worker(pi: ExtensionAPI): void {
 
   pi.on("session_shutdown", async (event) => {
     clearInterval(timer);
-    if (event.reason === "quit") folder.note({ kind: "ended" });
+    if (event.reason !== "quit") return;
+    // A run that is cut off here has changed what it has changed.
+    lookAfter();
+    folder.note({ kind: "ended" });
   });
 
   pi.on("input", async (event) => {
@@ -336,7 +361,7 @@ export default function worker(pi: ExtensionAPI): void {
     const input = event.input as Record<string, unknown>;
     // The files of the commander for all spaces lie two folders above the one of this task.
     const state = dirname(dirname(folder.path));
-    const verdict = judge(event.toolName, input, { ...task, state, fix, pi: process.env.PI_CODING_AGENT_DIR });
+    const verdict = judge(event.toolName, input, { ...task, state, pi: process.env.PI_CODING_AGENT_DIR });
     if (!verdict) return undefined;
     const block = (reason: string) => {
       folder.note({ kind: "refused", tool: event.toolName, reason: oneLine(reason) });
