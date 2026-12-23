@@ -8,10 +8,12 @@ import { readFileSync } from "node:fs";
 
 /** The oldest version that works, as `package.json` names it (">=22.19.0"). */
 const oldest = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8")).engines.node.slice(2);
-const [major, minor] = oldest.split(".").map(Number);
-const [ownMajor, ownMinor] = process.version.slice(1).split(".").map(Number);
+const need = oldest.split(".").map(Number);
+const own = process.version.slice(1).split(".").map(Number);
+// The first of major, minor and patch that differs decides.
+const differs = need.findIndex((part, at) => own[at] !== part);
 
-if (ownMajor > major || (ownMajor === major && ownMinor >= minor)) {
+if (differs < 0 || own[differs] > need[differs]) {
   await import("./dgrm.ts");
 } else {
   // The path tells which of several installations was found: a login shell often finds another one than the terminal in use.

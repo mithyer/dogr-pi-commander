@@ -2,7 +2,8 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
@@ -97,5 +98,20 @@ test("old Node.js: one line says what is needed and which program was found", ()
     assert.equal(status, works ? 0 : 1, version);
     if (works) assert.match(stdout, /^Usage: dgrm/);
     else assert.equal(stderr, `dgrm: Node.js 22.19.0 or newer is needed, but ${process.execPath} is ${version}.\n`);
+  }
+});
+
+test("old Node.js: the last part of the version counts too", (t) => {
+  // A copy whose package.json asks for a patch release, which the real one does not do yet.
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-version-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  mkdirSync(join(dir, "bin"));
+  copyFileSync(fileURLToPath(new URL("../bin/dgrm.js", import.meta.url)), join(dir, "bin", "dgrm.js"));
+  writeFileSync(join(dir, "bin", "dgrm.ts"), 'console.log("ran");\n');
+  writeFileSync(join(dir, "package.json"), JSON.stringify({ type: "module", engines: { node: ">=22.19.2" } }));
+  for (const [version, works] of [["v22.19.1", false], ["v22.19.2", true], ["v22.20.0", true], ["v21.99.99", false]] as const) {
+    const pretend = `data:text/javascript,Object.defineProperty(process, "version", { value: "${version}" })`;
+    const { status } = spawnSync(process.execPath, ["--import", pretend, join(dir, "bin", "dgrm.js")], { encoding: "utf8" });
+    assert.equal(status, works ? 0 : 1, version);
   }
 });
