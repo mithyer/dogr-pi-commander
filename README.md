@@ -74,7 +74,7 @@ The choice is kept in `~/.config/dogr-pi-commander/settings.json`, where you can
 | Limit | Meaning | What happens |
 |---|---|---|
 | `agents` | Agents that are open at once | No further one starts |
-| `rounds` | Reports that say `failed`, without a passed check in between | You are asked before the work goes on |
+| `rounds` | Reports that say `failed`, in the whole space. A check that passes clears those of its own folder | You are asked before the work goes on |
 | `minutes` | Time an agent works on one instruction | The commander is told and tells you; the agent goes on |
 
 `dgrm settings` prints these settings and the models to choose from as JSON, and `dgrm settings set` changes them; both are made for

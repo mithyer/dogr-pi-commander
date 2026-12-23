@@ -398,7 +398,9 @@ export class Crew {
   }
 
   /**
-   * Counts the reports that say `failed`, and the runs that ended without a report, since the last check that passed.
+   * Counts the reports that say `failed`, and the runs that ended without a report, that no check has cleared. A check that
+   * passed clears the earlier ones of its own folder. The count runs over the whole space, so that a new task or a new worktree
+   * does not start it again.
    *
    * @param since - the time from which on they count, in milliseconds: when the user last said something
    * @returns the number
@@ -406,18 +408,25 @@ export class Crew {
   // TEST:crew.test.ts[rounds]
   failedRounds(since: number): number {
     const reports = TaskFolder.all(this.#place)
-      .flatMap((folder) => {
-        const { role } = folder.task();
-        return folder.notes().flatMap((note) => {
-          if (note.kind === "report" && note.at > since) return [{ role, at: note.at, outcome: note.report.outcome }];
+      .flatMap((task) => {
+        const { role, folder } = task.task();
+        return task.notes().flatMap((note) => {
+          if (note.kind === "report" && note.at > since) return [{ role, folder, at: note.at, outcome: note.report.outcome }];
           // Stopping without a report, although it was asked for one, is no result: the task counts as failed.
-          if (note.kind === "rest" && note.why === "silent" && (note.at ?? 0) > since) return [{ role, at: note.at!, outcome: "failed" }];
+          if (note.kind === "rest" && note.why === "silent" && (note.at ?? 0) > since) {
+            return [{ role, folder, at: note.at!, outcome: "failed" }];
+          }
           return [];
         });
       })
       .sort((a, b) => a.at - b.at);
-    const passed = reports.findLastIndex(({ role, outcome }) => role === "debugger" && outcome === "done");
-    return reports.slice(passed + 1).filter(({ outcome }) => outcome === "failed").length;
+    // How many failures of each folder are still open.
+    const open = new Map<string, number>();
+    for (const { role, folder, outcome } of reports) {
+      if (role === "debugger" && outcome === "done") open.delete(folder);
+      else if (outcome === "failed") open.set(folder, (open.get(folder) ?? 0) + 1);
+    }
+    return [...open.values()].reduce((sum, count) => sum + count, 0);
   }
 
   /** Removes the files of agents that are gone for long. They are looked through every second, so they must not pile up. */

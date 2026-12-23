@@ -87,6 +87,19 @@ test("rounds: failed reports count until a check passes or the user speaks", asy
   await until(() => crew.failedRounds(0) === 0);
 });
 
+test("rounds: a check that passes clears the failures of its own folder only", async (t) => {
+  const r = crewRig(t);
+  const { crew } = await crewOf(r);
+  const other = join(r.dir, "other");
+  mkdirSync(other);
+  await crew.start(wanted(r, "failed report"));
+  await crew.start({ ...wanted(r, "failed report"), folder: other });
+  await until(() => crew.failedRounds(0) === 2);
+  await crew.start({ ...wanted(r, "report", "debugger"), folder: other });
+  await until(() => crew.list().find((agent) => agent.task === "d1")?.state === "report");
+  assert.equal(crew.failedRounds(0), 1, "the failure in the first folder is still open");
+});
+
 test("late: told once per instruction, and the end is still news", async (t) => {
   const r = crewRig(t);
   const { crew } = await crewOf(r);
