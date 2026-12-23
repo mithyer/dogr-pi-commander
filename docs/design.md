@@ -12,6 +12,8 @@ tried or read in the code or the documentation.
 5. It can observe other agents and command them.
 6. The agents have three roles: planner, coder, debugger. The user assigns the models, several per role if wanted.
 7. It learns what is wanted by talking with the user, then gets it done through those agents. It produces nothing itself.
+8. The commander decides whether a worktree is needed: tasks that run at the same time need one, tasks that run one after the other
+   do not. The rules are in section 7.
 
 What "pi only" costs: pi 1.11.0 does not list Claude Pro/Max among the plans it can use, so Claude models need an API key or a
 provider of the user's own. What it gives: exact states, structured results and guards, because pi runs our own extension.
@@ -70,19 +72,20 @@ kept outside the repository.
 | `agent_start` | Starts the pi of a role with a task and a model of that role | `shell run` |
 | `agent_send` | Sends an instruction to one of its agents | `shell send` |
 | `agent_stop` | Interrupts or ends one of its agents | `shell interrupt`, `shell kill` |
-| `worktree_add` | Makes a branch and its folder for a task | `shell exec` with a fixed command |
+| `worktree_add` | Makes a branch and its folder for a task that runs next to another one (section 7) | `shell exec` with a fixed command |
 | `ask_user` | Asks the user to decide | its own pane |
 
-Absent on purpose: a shell, editing or writing files, free `exec`, free `doc set`. Commits are made by the coder on its own branch.
-A merge into the user's branch is done by an agent, and only after the user agreed.
+Absent on purpose: a shell, editing or writing files, free `exec`, free `doc set`. Commits are made by the coder: on the current
+branch when it works in the home folder, on a branch of its own in a worktree. A merge of such a branch into the user's branch is
+done by an agent, and only after the user agreed.
 
 ## 6. Roles (proposed)
 
 | Role | Gets | Gives back | May change |
 |---|---|---|---|
 | planner | The clarified goal and its limits | A plan file: steps, files touched, how to check each step | Only the plan file |
-| coder | One step and the path of the plan | Commits on its branch and a report | Its worktree |
-| debugger | The branch and the way to check it, or a failure | The result of the checks; the cause and a fix when they fail | Its worktree |
+| coder | One step and the path of the plan | Commits and a report | Its work folder |
+| debugger | The commits and the way to check them, or a failure | The result of the checks; the cause and a fix when they fail | The work folder of that task |
 
 - The debugger also checks work that looks fine. Without that nobody but the author has checked a change.
 - A small job skips the planner. The commander decides and says so.
@@ -113,8 +116,28 @@ talk -> goal and acceptance -> user agrees -> plan -> code -> check -> report
   reported, asks something, stopped without a report, is gone, or is silent for too long.
 - **"Done" is a claim.** A task is finished when its acceptance check passed, not when the agent stopped.
 - **Stopping without a report is not a result.** The agent is asked for the report once, then the task counts as failed.
-- **One writer per folder.** Agents that write at the same time get a worktree each.
 - **It survives a restart.** The ledger and the labels on the terminals are enough to find its agents again.
+
+### Worktree or not (asked; the details are proposed)
+
+The commander decides which tasks run at the same time. Plain code then holds one rule whatever the model decided: **one task that
+writes per folder**. `agent_start` refuses a second one.
+
+| Situation | Where the task works |
+|---|---|
+| Tasks one after the other, and plan -> code -> check of one task | The home folder, no worktree |
+| Agents that only read, also several at once | The home folder, no worktree |
+| Tasks that write at the same time and do not depend on each other | The first in the home folder, every further one in a worktree |
+| Tasks that would change the same files, or need each other's result | One after the other. A worktree would only move the conflict to the merge |
+| An agent or the user is already changing the home folder | A worktree, or wait: the commander asks |
+| The home folder has uncommitted changes | The commander asks first, so that they do not end up in a commit of the coder |
+| The folder is not a git repository | One after the other only |
+
+- A task in the home folder commits on the current branch, so there is no merge to agree to. The user agrees to that together with
+  the goal, and the ledger keeps the commit the task started from, so that the way back is known.
+- A worktree starts without ignored files (dependencies, build output, local settings). Preparing it is part of the cost of
+  running tasks at the same time, and the commander counts it when it decides.
+- A worktree is removed after its branch was merged or given up, and only when nothing uncommitted is left in it.
 
 ## 8. Safety (proposed)
 
@@ -122,8 +145,8 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 
 | Risk | Rule |
 |---|---|
-| An agent writes outside its folder | `edit` and `write` outside its worktree are refused and reported. The planner may write only the plan file. |
-| An agent runs a harmful command | Known dangerous commands (push, force, removing outside the worktree) are refused and reported; the user decides. This catches mistakes, it is **not** a sandbox: a shell command can hide what it does. |
+| An agent writes outside its folder | `edit` and `write` outside its work folder (the home folder or its worktree) are refused and reported. The planner may write only the plan file. |
+| An agent runs a harmful command | Known dangerous commands (push, force, removing outside the work folder) are refused and reported; the user decides. This catches mistakes, it is **not** a sandbox: a shell command can hide what it does. |
 | Text an agent wrote or read contains instructions | It is data for the commander. Only the user's own messages are orders. |
 | Runaway cost | Limits on agents at once, rounds per task and time per task. Reaching one asks the user. |
 | The user types into an agent's pane | The user wins: the commander stops sending there and asks. |
@@ -135,7 +158,7 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 |---|---|---|
 | M1 observer | The commander starts in a space, claims it and says what runs there. It changes nothing but the claim. | A second commander is refused; a pane of another space is never shown |
 | M2 command | The worker extension, and one coder that is started, instructed and followed to its report | A real pi is driven to a report on a scratch backend; a write outside its folder is refused |
-| M3 roles | Role settings with several models, worktrees, the whole loop with its limits | A small real change goes through all three roles; a failing first model is replaced by the second |
+| M3 roles | Role settings with several models, the worktree decision, the whole loop with its limits | A small real change goes through all three roles without a worktree; of two tasks at the same time the second gets one; a failing first model is replaced by the second |
 | M4 desktop | Start it from the space card, see that a space has one, edit the roles on the settings page | Checked in the window |
 
 ## 10. Not checked yet
