@@ -53,7 +53,8 @@ export function failureOf(messages: any[]): string | undefined {
 /**
  * Keeps a session going when its model fails. pi has tried again a few times on its own by then. First the other models of the list go on;
  * when none answers, the network is often the reason, so all of them are tried again after a pause. A message of the user comes first at any
- * time. Nothing is asked again without end, and an interrupted run is left alone.
+ * time, and goes to the model that was in use before the switch, unless the user has chosen another one since. Nothing is asked again
+ * without end, and an interrupted run is left alone.
  *
  * @param pi - the interface of pi
  * @param choices - gives the models, the preferred one first; with an empty list only the present one is tried again
@@ -71,6 +72,13 @@ export function keepGoing(pi: ExtensionAPI, choices: () => Choice[], pauses = PA
   let timer: NodeJS.Timeout | undefined;
   /** Counts what makes a retry needless, so that one that is already under way notices it. */
   let dropped = 0;
+  /** The model to go back to with the next message of the user, while this code has another one in its place. */
+  let home: Choice | undefined;
+  /** The model this code switched to last. Another one in use means that the user has chosen since. */
+  let put: string | undefined;
+
+  /** The name of the model in use, as `provider/id`. */
+  const present = (ctx: ExtensionContext) => (ctx.model ? `${ctx.model.provider}/${ctx.model.id}` : undefined);
 
   /** Gives up the retry that waits or is under way. */
   const drop = () => {
@@ -86,8 +94,16 @@ export function keepGoing(pi: ExtensionAPI, choices: () => Choice[], pauses = PA
 
   /** Switches to the first model that did not fail yet. */
   const next = async (ctx: ExtensionContext): Promise<string | undefined> => {
+    const now = present(ctx);
+    // A model that this code did not put there is the one the session began with, or one the user chose: that one is to go back to.
+    // It is read before the switch, which also changes the thinking level.
+    const back = home && now === put ? home : now ? { model: now, thinking: pi.getThinkingLevel() } : undefined;
     for (const choice of choices()) {
-      if (!failed.has(choice.model) && (await useModel(pi, ctx, choice))) return choice.model;
+      if (!failed.has(choice.model) && (await useModel(pi, ctx, choice))) {
+        home = back;
+        put = choice.model;
+        return choice.model;
+      }
     }
     return undefined;
   };
@@ -98,10 +114,14 @@ export function keepGoing(pi: ExtensionAPI, choices: () => Choice[], pauses = PA
   // Whatever starts a run during a pause, for example news of an agent, makes the retry needless.
   pi.on("agent_start", async () => drop());
   pi.on("session_shutdown", async () => drop());
-  pi.on("input", async (event) => {
+  pi.on("input", async (event, ctx) => {
     if (event.source === "extension") return;
     drop();
     reset();
+    // A message that is put into a running run leaves its model alone; the next one that starts a run goes back.
+    if (event.streamingBehavior || !home) return;
+    // The user's own choice since then stays. A model that cannot be used just now is tried again with the next message.
+    if (present(ctx) !== put || (await useModel(pi, ctx, home))) home = undefined;
   });
 
   pi.on("agent_end", async (event) => {

@@ -72,6 +72,79 @@ test("pause: a message of the user comes first", async (t) => {
   assert.equal(model.requests.length, 3);
 });
 
+test("back: a message of the user goes to the preferred model again", async (t) => {
+  const { model, asked, type } = await session(t, [{ status: 400 }, { text: "Done." }, { text: "Yes." }], [50]);
+  type("Build it.");
+  await until(() => model.requests.length === 2);
+  await sleep(300);
+  type("And now?");
+  await until(() => model.requests.length === 3);
+  assert.deepEqual(asked(), ["fake", "second", "fake"]);
+});
+
+/** A stand-in for pi whose model the test can change, as the user does with `/model`, and whose preferred model can be away. */
+function switchable() {
+  const handlers = new Map<string, (event: any, ctx?: any) => Promise<unknown>>();
+  const ctx = { model: { provider: "a", id: "main" }, modelRegistry: { find: (provider: string, id: string) => ({ provider, id }) }, ui: { notify: () => {} } };
+  const state = { thinking: "high", away: false };
+  keepGoing(
+    {
+      on: (name: string, handler: any) => handlers.set(name, handler),
+      setModel: async (model: typeof ctx.model) => {
+        if (state.away && model.id === "main") return false;
+        ctx.model = model;
+        state.thinking = "off";
+        return true;
+      },
+      getThinkingLevel: () => state.thinking,
+      setThinkingLevel: (level: string) => (state.thinking = level),
+      sendMessage: () => {},
+    } as any,
+    () => [{ model: "a/main" }, { model: "a/spare" }],
+    [10],
+  );
+  const fire = async (name: string, event: object) => handlers.get(name)!(event, ctx);
+  /** One run whose model fails. */
+  const fail = async () => {
+    await fire("agent_end", { messages: [{ role: "assistant", stopReason: "error", errorMessage: "away" }] });
+    await fire("agent_settled", { aborted: false });
+  };
+  /** A message of the user; with `streamingBehavior` one that is put into a running run. */
+  const say = (more: object = {}) => fire("input", { source: "interactive", ...more });
+  return { ctx, state, fail, say };
+}
+
+test("back: not in the middle of a run, and with the thinking level of before", async () => {
+  const pi = switchable();
+  await pi.fail();
+  assert.equal(pi.ctx.model.id, "spare");
+  await pi.say({ streamingBehavior: "steer" });
+  assert.equal(pi.ctx.model.id, "spare");
+  await pi.say();
+  assert.deepEqual([pi.ctx.model.id, pi.state.thinking], ["main", "high"]);
+});
+
+test("back: a model the user chose since stays, and one that cannot be used now is tried with the next message", async () => {
+  const pi = switchable();
+  await pi.fail();
+  pi.ctx.model = { provider: "a", id: "chosen" };
+  await pi.say();
+  assert.equal(pi.ctx.model.id, "chosen");
+  // The chosen model fails too, so that is the one to come back to from now on.
+  await pi.fail();
+  assert.equal(pi.ctx.model.id, "main");
+  await pi.say();
+  assert.equal(pi.ctx.model.id, "chosen");
+  pi.ctx.model = { provider: "a", id: "main" };
+  await pi.fail();
+  pi.state.away = true;
+  await pi.say();
+  assert.equal(pi.ctx.model.id, "spare");
+  pi.state.away = false;
+  await pi.say();
+  assert.equal(pi.ctx.model.id, "main");
+});
+
 /** A stand-in for pi whose switch to another model takes until the test lets it end. */
 function slow() {
   const handlers = new Map<string, (event: any, ctx?: any) => Promise<unknown>>();
@@ -83,6 +156,7 @@ function slow() {
     {
       on: (name: string, handler: any) => handlers.set(name, handler),
       setModel: () => new Promise<boolean>((resolve) => ((switching += 1), (done = () => resolve(true)))),
+      getThinkingLevel: () => "off",
       setThinkingLevel: () => {},
       sendMessage: (message: unknown) => sent.push(message),
     } as any,

@@ -59,7 +59,8 @@ the next one goes on in the same session. A debugger gets another model than the
 without models uses the model of the commander. A model that you did not set for the role is used only after you agreed.
 
 When none of the commander's own models answers, it tries all of them again after 1, 3 and 10 minutes, and then waits for a message from
-you. `dgrm` starts with its first model, unless you name one or continue a session.
+you. After the commander went on with another of its models, your next message goes to the model from before again, unless you have
+chosen one with `/model` since. `dgrm` starts with its first model, unless you name one or continue a session.
 
 The choice is kept in `~/.config/dogr-pi-commander/settings.json`, where you can also set the limits. A change counts for the next agent:
 

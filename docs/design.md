@@ -126,6 +126,11 @@ applies these rules, not the model.
 The commander has a list of its own (`src/recovery.ts`). Nobody watches over it, so after its last model it also waits and tries again,
 after 1, 3 and 10 minutes, and then stops until the user writes. A message of the user ends the waiting at any time.
 
+A message of the user that starts a run goes to the model from before the switch again (the owner's decision), so the commander does not
+stay on a weaker model once the preferred one is back. While that one is still away, each such message costs one more failure and the
+wait that comes with it. A model the user chose with `/model` since the switch stays, and runs that news of an agent starts, like
+messages put into a running run, keep the present model.
+
 ## 7. The loop (proposed)
 
 ```text
