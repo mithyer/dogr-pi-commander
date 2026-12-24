@@ -41,7 +41,9 @@ extensions, skills and MCP servers, because any of them could bring a tool that 
 
 Then say what you want. A small change goes to one coder; for a larger one a planner writes a plan first and you agree to it before a
 coder starts. Each agent opens in a new tab. Before a coder or a debugger starts next to uncommitted changes or a working agent
-of yours, you are asked. `git push` and other risky commands are refused, and nobody can allow reaching for keys and logins.
+of yours, you are asked. `git push`, other risky commands and git commands that remove commits are refused, and nobody can allow
+reaching for keys and logins. Git commands beyond the usual work, such as amend, rebase, reset, switching or merging branches, wait
+for the commander.
 Reading or writing outside the folder and using the network wait until the commander allows the call;
 it asks you when it cannot tell. That catches mistakes; it is **not a sandbox**, because a shell command or a script can hide what
 it does.

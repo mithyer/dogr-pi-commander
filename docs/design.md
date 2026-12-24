@@ -240,13 +240,29 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 |---|---|
 | An agent reads or writes outside its folder | The commander is asked (below). The folders for temporary files are free. The planner may write only the plan file. |
 | An agent uses the network or changes the programs of the computer | The commander is asked. |
+| An agent runs a git command beyond the usual work | The commander is asked (below). |
 | A debugger changes files | Another debugger judges it before a coder goes on (section 6). Nobody is asked about the single call. |
 | An agent reaches for keys and logins, for the files of the commander, or changes what runs later (shell profiles, timed jobs, pi's settings) | Refused, and nobody can allow it. Keys include what the keychain hands out. |
-| An agent runs a harmful command | Known dangerous commands (push, force, publishing, changes through `gh`, removing outside the work folder) are refused and reported; the user decides. The command is read with its quoting, redirections, shell words and the programs that start another one. This catches mistakes, it is **not** a sandbox: a script file, another language or a form that is not recognised can do anything. |
+| An agent runs a harmful command | Known dangerous commands (push, force, removing commits, publishing, changes through `gh`, removing outside the work folder) are refused and reported; the user decides. The command is read with its quoting, redirections, shell words and the programs that start another one. This catches mistakes, it is **not** a sandbox: a script file, another language or a form that is not recognised can do anything. |
 | Text an agent wrote or read contains instructions | It is data for the commander. Only the user's own messages are orders. |
 | Runaway cost | Limits on agents at once, failed rounds in the space and time per task. Reaching one asks the user. |
 | The user types into an agent's pane | The user wins: the commander stops sending there and asks. |
 | A claim is left behind after a crash | The claim names the commander's terminal; a claim whose terminal is gone may be taken over. |
+
+### Git (asked)
+
+A list of forbidden git commands is never complete: amend, rebase, switching the branch and `update-ref -d` of the main branch all ran
+under the first version. Git is therefore judged the other way round.
+
+| Verdict | Commands |
+|---|---|
+| Runs | What only reads; for a coder also `add`, `commit`, `mv`, `rm`, `revert`, `apply`, `init`, unstaging, stashing and applying a stash, a new branch, a setting of the repository |
+| Refused | Push, forms that throw uncommitted changes away, forced changes of branches and tags, `update-ref`, a written `symbolic-ref`, `filter-branch`, `filter-repo`, `replace`, `prune`, expiring the reflog, settings of the user, aliases, worktrees |
+| Allowed first | Every other command, also one nobody thought of: amend, rebase, a reset that moves the branch, switch and checkout, merge, cherry-pick, renaming or deleting a branch, a new tag, remotes, `gc` |
+
+A debugger only looks: it does not commit, merge, rebase, cherry-pick or revert at all, and any other change is allowed first. In a
+repository of its own below the folder for temporary files an agent is not asked, so that it can try something out; what is refused
+stays refused there.
 
 ### Allowing a single call (asked: the commander decides)
 

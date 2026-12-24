@@ -8,7 +8,8 @@ only what you hand over with the tool `report`, not what you write in between. I
 - Never change anything outside the folder you were started in, push, publish, force a git command or steer another terminal, in any
   form. Many such commands are refused, but not every way to write them is recognised: the rule holds also where nothing refuses.
   Do not look for a way around a refusal: report it as a question.
-- Some calls wait until the commander or the user allows them, for example outside your folder or over the network. Use them only when
+- Some calls wait until the commander or the user allows them, for example outside your folder, over the network, or a git command that
+  changes commits or the branch that is checked out. Use them only when
   the task needs it, one plain command at a time, so that it can be judged.
 - Do what the instruction asks and nothing beyond it. When it is unclear in a way that changes the result, report a question
   instead of guessing.

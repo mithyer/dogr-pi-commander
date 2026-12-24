@@ -98,8 +98,27 @@ interface Command {
 /** Git commands that only read, so they may look into another repository. */
 const READING = new Set([
   ...["log", "show", "diff", "status", "rev-parse", "ls-files", "ls-tree", "blame", "grep", "cat-file", "describe", "rev-list"],
-  ...["shortlog", "merge-base", "name-rev", "for-each-ref", "var", "version", "help"],
+  ...["shortlog", "merge-base", "name-rev", "for-each-ref", "var", "version", "help", "diff-tree", "diff-index", "diff-files"],
+  ...["show-ref", "show-branch", "check-ignore", "check-attr", "count-objects", "cherry", "range-diff", "whatchanged", "annotate"],
 ]);
+
+/**
+ * Git commands with which a coder does its usual work and which change something. Every other command that does not only read waits
+ * until it is allowed: a list of what is forbidden is never complete. `branch`, `commit` and `stash` are looked at further.
+ */
+const USUAL = new Set(["add", "apply", "branch", "commit", "config", "init", "mv", "restore", "revert", "rm", "stash"]);
+
+/** Git commands that make or move commits, which is not what a debugger is for. */
+const COMMITTING = new Set(["am", "cherry-pick", "commit", "merge", "pull", "rebase", "revert"]);
+
+/** Options with which `git branch` changes a branch that is there. */
+const BRANCH_CHANGES = /^(-u.*|-[a-zA-Z]*[cdm][a-zA-Z]*|--(copy|delete|move|set-upstream-to|unset-upstream|edit-description)(=.*)?)$/;
+
+/** Options with which `git branch` only lists, also when a name or a commit follows. */
+const BRANCH_LISTS = /^(-[alrv]+|--(list|all|remotes|verbose|show-current|contains|no-contains|merged|no-merged|points-at|format|sort)(=.*)?)$/;
+
+/** Options with which `git tag` only lists or verifies. */
+const TAG_LISTS = /^(-[lv]|-n\d*|--(list|verify|contains|no-contains|merged|no-merged|points-at|format|sort)(=.*)?)$/;
 
 /** How many links in a row are followed. */
 const LONGEST_CHAIN = 32;
@@ -286,19 +305,29 @@ export function splitCommands(text: string): string[][] {
 }
 
 /**
+ * Tells whether `git config` only reads.
+ *
+ * @param words - the words after `config`
+ * @returns true when it changes nothing
+ */
+function configReads(words: string[]): boolean {
+  const plain = words.filter((word) => !word.startsWith("-"));
+  const reads = words.some((word) => /^(--get.*|--list|-l)$/.test(word)) || ["get", "list"].includes(plain[0] ?? "");
+  const edits = words.some((word) => /^(--unset.*|--add|--replace-all|--remove-section|--rename-section|--edit|-e)$/.test(word));
+  // Without a word for it, a name alone reads and a name with a value writes.
+  return reads || (!edits && plain.length < 2);
+}
+
+/**
  * Checks a change of git's settings.
  *
  * @param words - the words after `config`
  * @returns why it is refused, or undefined
  */
 function refuseConfig(words: string[]): string | undefined {
-  const plain = words.filter((word) => !word.startsWith("-"));
-  const reads = words.some((word) => /^(--get.*|--list|-l)$/.test(word)) || ["get", "list"].includes(plain[0] ?? "");
-  const edits = words.some((word) => /^(--unset.*|--add|--replace-all|--remove-section|--rename-section|--edit|-e)$/.test(word));
-  // Without a word for it, a name alone reads and a name with a value writes.
-  if (reads || (!edits && plain.length < 2)) return undefined;
+  if (configReads(words)) return undefined;
   if (words.includes("--global") || words.includes("--system")) return "The settings of the user are not part of a task.";
-  if (plain.some((word) => word.startsWith("alias."))) return "An alias would hide what a later command does.";
+  if (words.some((word) => word.startsWith("alias."))) return "An alias would hide what a later command does.";
   return undefined;
 }
 
@@ -313,15 +342,68 @@ function onlyPath(word: string): boolean {
 }
 
 /**
- * Checks a git command.
+ * Tells whether a git command that is not refused only reads.
+ *
+ * @param name - the command
+ * @param rest - its words
+ * @returns true when it changes nothing in the repository
+ */
+// TEST:guard.test.ts[git]
+function gitReads(name: string, rest: string[]): boolean {
+  const plain = rest.filter((word) => !word.startsWith("-"));
+  const any = (pattern: RegExp) => rest.some((word) => pattern.test(word));
+  // No command at all is `git --version`. Of `clean`, `reflog`, `symbolic-ref` and `worktree` only the reading forms are not refused.
+  if (!name || READING.has(name) || ["archive", "clean", "ls-remote", "reflog", "symbolic-ref", "worktree"].includes(name)) return true;
+  if (name === "branch") return !any(BRANCH_CHANGES) && (!plain.length || any(BRANCH_LISTS));
+  if (name === "tag") return !plain.length || any(TAG_LISTS);
+  if (name === "config") return configReads(rest);
+  if (name === "remote") return !plain.length || plain[0] === "get-url";
+  if (name === "stash") return rest[0] === "list" || rest[0] === "show";
+  if (name === "submodule") return !plain.length || plain[0] === "status" || plain[0] === "summary";
+  return false;
+}
+
+/**
+ * Says why a git command that changes the repository has to be allowed before a coder runs it.
+ *
+ * @param name - the command
+ * @param rest - its words
+ * @param place - the folder git works in
+ * @returns why, or undefined when it is usual work
+ */
+// TEST:guard.test.ts[git]
+function askGit(name: string, rest: string[], place: string): string | undefined {
+  if (name === "reset") {
+    // Taking files out of the index is usual; anything else may move the branch.
+    const dash = rest.indexOf("--");
+    const paths = dash >= 0 && dash < rest.length - 1;
+    const names = (word: string) => word.startsWith("-") || word === "HEAD" || onlyPath(word) || existsSync(resolve(place, word));
+    return !rest.includes("--merge") && (paths || rest.every(names)) ? undefined : "git reset moves the branch away from commits that are there.";
+  }
+  if (name === "commit" && rest.some((word) => word.startsWith("--am"))) return "git commit --amend replaces a commit that is there.";
+  if (name === "rebase") return "git rebase rewrites commits that are there.";
+  if (name === "checkout" || name === "switch") return `git ${name} changes the branch or commit that is checked out.`;
+  if (name === "merge" || name === "cherry-pick") return `git ${name} brings in commits of another branch.`;
+  const unusual =
+    !USUAL.has(name) ||
+    (name === "branch" && rest.some((word) => BRANCH_CHANGES.test(word))) ||
+    (name === "stash" && rest[0] !== undefined && !rest[0].startsWith("-") && !["apply", "create", "push", "save"].includes(rest[0]));
+  return unusual ? `git ${name} is not among the git commands of the usual work.` : undefined;
+}
+
+/**
+ * Checks a git command. What destroys commits or leaves the computer is refused; what only reads and the usual work of a coder runs;
+ * everything else is allowed first, so that a command that nobody thought of does not simply run.
  *
  * @param words - its words after `git`
- * @param folder - the work folder
+ * @param work - the work
  * @param at - the folder the command runs in, or undefined when that is not known
  * @param asks - takes what somebody has to allow first
  * @returns why it is refused, or undefined
  */
-function refuseGit(words: string[], folder: string, at: string | undefined, asks: string[]): string | undefined {
+// TEST:guard.test.ts[git]
+function refuseGit(words: string[], work: Work, at: string | undefined, asks: string[]): string | undefined {
+  const { folder } = work;
   let i = 0;
   /** The folder git works in, when it is known. */
   let place = at;
@@ -347,8 +429,21 @@ function refuseGit(words: string[], folder: string, at: string | undefined, asks
     const away = named.some((value) => value.includes("$") || outside(absolute(value, at ?? folder)));
     if (away || (place !== undefined && outside(place))) return "Git changes only the repository of the work folder.";
   }
-  if (name === "push" || name === "send-pack") return "Pushing is not part of a task. Only the user decides about it.";
-  if (name === "config") return refuseConfig(rest);
+  if (["push", "send-pack", "http-push"].includes(name) || ((name === "subtree" || name === "lfs") && sub === "push")) {
+    return "Pushing is not part of a task. Only the user decides about it.";
+  }
+  if (["filter-branch", "filter-repo", "replace"].includes(name)) return `git ${name} rewrites the whole history.`;
+  if (name === "update-ref") return "git update-ref moves or removes branches without any check.";
+  if (name === "symbolic-ref" && (has("--delete", /^-d$/) || rest.filter((word) => !word.startsWith("-")).length > 1)) {
+    return "git symbolic-ref changes what HEAD points to.";
+  }
+  const prunes = name === "prune" || (name === "gc" && rest.some((word) => /^--prune=(now|all)$/.test(word)));
+  if (prunes || (name === "reflog" && ["delete", "drop", "expire"].includes(sub))) {
+    return `git ${name} removes what a lost commit could be brought back with.`;
+  }
+  if (name === "tag" && (has("--delete", /^-[a-zA-Z]*[df]/) || has("--force", /^$/))) return "Removing or moving a tag is not part of a task.";
+  const config = name === "config" ? refuseConfig(rest) : undefined;
+  if (config) return config;
   if (name === "reset" && has("--hard", /^$/)) return "git reset --hard throws changes away.";
   if (name === "clean" && !has("--dry-run", /^-[a-zA-Z]*n/)) return "git clean removes files that nobody can bring back.";
   if (name === "restore" && (!has("--staged", /^-[a-zA-Z]*S/) || has("--worktree", /^-[a-zA-Z]*W/))) {
@@ -367,10 +462,21 @@ function refuseGit(words: string[], folder: string, at: string | undefined, asks
   if (name === "switch" && (has("--force", /^-[a-zA-Z]*[fC]/) || has("--discard-changes", /^--force-create/))) {
     return "This form of git switch throws changes or commits away.";
   }
-  if (name === "branch" && has("--force", /^-[a-zA-Z]*[DfM]/)) return "Forced changes of a branch are not part of a task.";
+  if (name === "branch" && has("--force", /^-[a-zA-Z]*[DfMC]/)) return "Forced changes of a branch are not part of a task.";
   if (name === "worktree" && sub !== "list") return "Only the commander makes and removes worktrees.";
   if (name === "stash" && ["drop", "clear", "pop"].includes(sub)) return "A stash may hold work of the user. Use git stash apply.";
-  if (REMOTE.has(name) || (name === "remote" && sub === "update")) asks.push(`git ${name} goes over the network.`);
+  if (REMOTE.has(name) || (name === "remote" && ["prune", "show", "update"].includes(sub))) asks.push(`git ${name} goes over the network.`);
+  // In a repository of its own below the folder for temporary files an agent may do what is not refused above.
+  const scratch = (path: string) => (within(path, tmpdir()) || within(path, "/tmp")) && !within(path, folder) && !within(folder, path);
+  const own = place !== undefined && scratch(place) && named.every((value) => !value.includes("$") && scratch(absolute(value, at ?? folder)));
+  if (own || gitReads(name, rest)) return undefined;
+  if (work.role === "debugger") {
+    if (COMMITTING.has(name)) return "A debugger does not commit or join branches: the coder commits what it added.";
+    asks.push(`git ${name} changes the repository, which a debugger only looks at.`);
+    return undefined;
+  }
+  const why = askGit(name, rest, place ?? folder);
+  if (why) asks.push(why);
   return undefined;
 }
 
@@ -563,7 +669,7 @@ function refuseShell(text: string, work: Work, asks: string[], start: string | u
     } else if (STEERING.has(name)) {
       reason = "Only the commander steers terminals and agents.";
     } else if (name === "git") {
-      reason = refuseGit(rest, folder, at, asks);
+      reason = refuseGit(rest, work, at, asks);
     } else if (name === "rm" || name === "rmdir") {
       reason = piped ? "It is not clear what xargs hands to rm. Name the paths." : refuseRemoval(rest, folder, at);
     } else if (MANAGERS.has(name)) {

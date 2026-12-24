@@ -55,7 +55,7 @@ test("commands: the usual ones run", () => {
     "git stash push -m wip",
     "git clean -n",
     "git worktree list",
-    "git reset HEAD~1",
+    "git reset -- a.txt",
     "rm -rf node_modules dist/*.js",
     "cd src && rm old.ts",
     "rm -rf /tmp/made-up-scratch",
@@ -65,9 +65,6 @@ test("commands: the usual ones run", () => {
     "gh api repos/made-up/app",
     "gh run view 3",
     "echo sudo",
-    "git checkout main",
-    "git checkout -b feat/x",
-    "git switch -c feat/x",
     "git restore --staged a.txt",
     "git config user.name",
     "git config --global --get user.email",
@@ -177,6 +174,115 @@ test("commands: those that leave the task are refused", () => {
     "rm -rf /tmp/dogr-*",
   ]) {
     assert.ok(refuse("bash", { command }, coder()), command);
+  }
+});
+
+test("git: what reads and the usual work of a coder run", () => {
+  for (const command of [
+    "git --version",
+    "git log --oneline -5",
+    "git reset",
+    "git reset -q HEAD",
+    "git reset HEAD -- a.txt",
+    "git add -A && git commit -m 'feat: made up'",
+    "git commit --allow-empty -m x",
+    "git mv a.ts b.ts",
+    "git rm old.ts",
+    "git revert HEAD",
+    "git apply change.patch",
+    "git stash",
+    "git stash -u",
+    "git stash apply",
+    "git stash show -p",
+    "git branch",
+    "git branch -a -vv",
+    "git branch --contains abc1234",
+    "git branch feat/x",
+    "git tag",
+    "git tag -l 'v*'",
+    "git remote -v",
+    "git reflog",
+    "git reflog show HEAD",
+    "git symbolic-ref --short HEAD",
+    "git archive HEAD",
+    "git submodule status",
+    // A repository of the agent's own for a try.
+    "cd /tmp/made-up-scratch && git init && git commit -m x && git rebase HEAD && git switch -c other",
+  ]) {
+    assert.equal(outcome("bash", { command }), "run", command);
+  }
+});
+
+test("git: history, branches and whatever is not usual are allowed first", () => {
+  for (const command of [
+    "git commit --amend -m x",
+    "git commit --amen --no-edit",
+    "git rebase main",
+    "git reset HEAD~1",
+    "git reset --soft HEAD~3",
+    "git reset --merge HEAD",
+    "git reset HEAD~1 --",
+    "git switch main",
+    "git switch -c feat/x",
+    "git checkout main",
+    "git checkout -b feat/x",
+    "git merge other",
+    "git merge --abort",
+    "git cherry-pick abc1234",
+    "git bisect start",
+    "git branch -d old",
+    "git branch -dr origin/old",
+    "git branch -m old new",
+    "git branch -uorigin/main",
+    "git stash branch other",
+    "git tag v1",
+    "git remote add made-up https://example.com/x.git",
+    "git remote show origin",
+    "git gc",
+    "git submodule foreach 'echo x'",
+    // A name that nobody thought of, for example an alias of the user.
+    "git co main",
+    "cd /tmp/made-up-scratch && git --git-dir=/made-up/app/.git rebase main",
+  ]) {
+    assert.equal(outcome("bash", { command }), "ask", command);
+  }
+});
+
+test("git: what destroys commits or leaves the computer is refused", () => {
+  for (const command of [
+    "git update-ref -d refs/heads/main",
+    "git update-ref refs/heads/main abc1234",
+    "git reflog expire --expire=now --all",
+    "git reflog delete HEAD@{1}",
+    "git filter-branch -f HEAD",
+    "git filter-repo --path a",
+    "git replace abc1234 def5678",
+    "git prune",
+    "git gc --prune=now",
+    "git tag -d v1",
+    "git tag -f v1",
+    "git symbolic-ref HEAD refs/heads/other",
+    "git branch -C a b",
+    "git subtree push --prefix=a origin main",
+    "git lfs push origin main",
+    "cd /tmp/made-up-scratch && git update-ref -d refs/heads/main",
+  ]) {
+    assert.equal(outcome("bash", { command }), "refuse", command);
+  }
+});
+
+test("git: a debugger looks and does not commit", () => {
+  const task = { role: "debugger", folder: WORK } as const;
+  const shell = (command: string) => outcome("bash", { command }, task);
+  for (const command of ["git log -3", "git diff HEAD~1", "git show abc1234", "git status", "git stash list", "git config user.name"]) {
+    assert.equal(shell(command), "run", command);
+  }
+  assert.equal(shell("cd /tmp/made-up-scratch && git init && git commit -m x"), "run");
+  for (const command of ["git commit -m x", "git merge other", "git rebase main", "git cherry-pick abc1234", "git revert HEAD", "git pull"]) {
+    assert.equal(shell(command), "refuse", command);
+  }
+  for (const command of ["git add .", "git stash", "git checkout main", "git reset HEAD~1", "git branch new", "git config a.b c"]) {
+    assert.equal(shell(command), "ask", command);
   }
 });
 
