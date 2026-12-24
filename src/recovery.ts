@@ -74,6 +74,8 @@ export function keepGoing(pi: ExtensionAPI, choices: () => Choice[], pauses = PA
   let dropped = 0;
   /** The model to go back to with the next message of the user, while this code has another one in its place. */
   let home: Choice | undefined;
+  /** The preferred model of the settings when `home` was taken, to notice that the user set another one since. */
+  let preferred: string | undefined;
   /** The model this code switched to last. Another one in use means that the user has chosen since. */
   let put: string | undefined;
 
@@ -100,6 +102,7 @@ export function keepGoing(pi: ExtensionAPI, choices: () => Choice[], pauses = PA
     const back = home && now === put ? home : now ? { model: now, thinking: pi.getThinkingLevel() } : undefined;
     for (const choice of choices()) {
       if (!failed.has(choice.model) && (await useModel(pi, ctx, choice))) {
+        if (back !== home) preferred = choices()[0]?.model;
         home = back;
         put = choice.model;
         return choice.model;
@@ -120,6 +123,9 @@ export function keepGoing(pi: ExtensionAPI, choices: () => Choice[], pauses = PA
     reset();
     // A message that is put into a running run leaves its model alone; the next one that starts a run goes back.
     if (event.streamingBehavior || !home) return;
+    // Another preferred model in the settings since then is the user's newer wish: that is the one to go back to.
+    const [first] = choices();
+    if (first && first.model !== preferred) home = first;
     // The user's own choice since then stays. A model that cannot be used just now is tried again with the next message.
     if (present(ctx) !== put || (await useModel(pi, ctx, home))) home = undefined;
   });

@@ -1,13 +1,15 @@
 // The window of the commander with a stand-in for pi and a terminal in memory.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync } from "node:fs";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { type Terminal, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { readSettings } from "../src/roles.ts";
+import { ModelsPage } from "../src/ui/models.ts";
 import { asText, records, runUi } from "../src/ui/run.ts";
 import { Buttons, Card } from "../src/ui/screen.ts";
 
@@ -52,8 +54,13 @@ function open(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "dgrm-ui-"));
   const terminal = new Memory();
   const pi = fileURLToPath(new URL("fake-rpc-pi.mjs", import.meta.url));
-  const ended = runUi(process.execPath, [pi], { FAKE_DIR: dir }, terminal);
+  // Never the settings of the person who runs the test.
+  const settings = join(dir, "settings.json");
+  writeFileSync(settings, JSON.stringify({ templates: [{ id: "m1", model: "local/strong", thinking: "high" }] }));
+  const ended = runUi(process.execPath, [pi], { FAKE_DIR: dir, DOGR_COMMANDER_CONFIG: settings }, terminal);
   t.after(async () => {
+    // Ctrl+D is not taken on the models page. Escape goes one step back, so leave a list, a form and the page.
+    for (let step = 0; step < 3; step++) terminal.press("\x1b");
     terminal.press("\x04");
     await ended;
     rmSync(dir, { recursive: true, force: true });
@@ -70,7 +77,9 @@ function open(t: TestContext) {
     for (const key of text) terminal.press(key);
     terminal.press("\r");
   };
-  return { terminal, ended, told, write };
+  /** The settings as they are now. */
+  const saved = () => JSON.parse(readFileSync(settings, "utf8"));
+  return { terminal, ended, told, write, saved, settings };
 }
 
 test("window: text goes to pi as text, and what comes back is drawn", async (t) => {
@@ -117,6 +126,40 @@ test("window: starting over needs the key twice; stopping answers the question w
   terminal.press("\x1b");
   await until(() => told().some((record) => record.type === "extension_ui_response"), "Escape answers");
   assert.equal(told().find((record) => record.type === "extension_ui_response").confirmed, false);
+});
+
+test("window: the models page gives the commander a template, and pi moves to it at once", async (t) => {
+  const { terminal, told, write, saved } = open(t);
+  await until(() => told().some((record) => record.type === "get_messages"), "the history is asked for");
+  terminal.press("\x0f");
+  await until(() => told().some((record) => record.type === "get_available_models"), "the models are asked for");
+  // Done, the template, "New template", then the places of the commander; in the list the first template follows "none".
+  for (const key of ["\x1b[B", "\x1b[B", "\x1b[B", "\r", "\x1b[B", "\r"]) terminal.press(key);
+  await until(() => told().some((record) => record.type === "set_thinking_level"), "the commander is moved");
+  assert.deepEqual(saved().roles.commander, { main: "m1" });
+  const [model, level] = told().filter((record) => record.type?.startsWith("set_"));
+  assert.deepEqual([model.provider, model.modelId, level.level], ["local", "strong", "high"]);
+  // Escape leaves the page, and the box takes text again.
+  terminal.press("\x1b");
+  write("hello");
+  await until(() => told().some((record) => record.type === "prompt" && record.message === "hello"), "the text goes to pi");
+});
+
+test("window: a click on a button of the models page reaches the button under the pointer", async (t) => {
+  const { terminal, told, settings } = open(t);
+  await until(() => told().some((record) => record.type === "get_messages"), "the history is asked for");
+  terminal.press("\x0f");
+  await until(() => terminal.text.includes("New template"), "the page is drawn");
+  // Where the button stands, taken from a second page over the same file, as wide as the window.
+  const probe = new ModelsPage({ read: () => readSettings(settings), write: () => readSettings(settings) }, { use: () => {}, close: () => {}, height: () => terminal.rows });
+  probe.open();
+  const lines = probe.render(terminal.columns).map(stripTerminalSequences);
+  const row = lines.findIndex((line) => line.includes("+ New template"));
+  const column = lines[row]!.indexOf("+ New template");
+  assert.ok(row > 0);
+  // A press and a release of the left button, as a terminal reports them (counted from 1).
+  for (const end of ["M", "m"]) terminal.press(`\x1b[<0;${column + 1};${row + 1}${end}`);
+  await until(() => terminal.text.includes("Thinking"), "the form of a new template is open");
 });
 
 test("records: pieces are put together, and only a line feed ends a record", () => {

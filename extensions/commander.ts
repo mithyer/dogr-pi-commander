@@ -575,7 +575,7 @@ export default function commander(pi: ExtensionAPI): void {
       // What cannot happen is refused first; only then is the user asked anything.
       if (params.model !== undefined && !isModelName(params.model)) throw new Error("This model name is not usable. It looks like provider/id.");
       if (role === "debugger" && params.model === undefined && debuggerIncomplete(settings)) {
-        return "Not started: the debugger needs two models. The user sets debugger A and B in the settings of Dogr Desktop; tell the user.";
+        return "Not started: the debugger needs two models. The user sets debugger A and B behind the Models button of this window; tell the user.";
       }
       const checked = checks ? crew.report(checks).agent : undefined;
       // B judges what a debugger changed, A does everything else; each has the other one behind it.
@@ -588,7 +588,7 @@ export default function commander(pi: ExtensionAPI): void {
       const author = checked?.model;
       const models = orderFor(wanted, author, behind).filter((choice) => usable(ctx, choice));
       if (models.length === 0) {
-        throw new Error(`pi knows none of these models or has no login for them: ${wanted.map(({ model }) => model).join(", ") || "none set"}. Tell the user; the settings of Dogr Desktop change them.`);
+        throw new Error(`pi knows none of these models or has no login for them: ${wanted.map(({ model }) => model).join(", ") || "none set"}. Tell the user; the Models button of this window changes them.`);
       }
       const { folder, tree } = placeOf(parts, params, ctx.cwd);
       crew.room(role, folder, limits);

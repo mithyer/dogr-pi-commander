@@ -20,6 +20,8 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import type { Choice } from "../roles.ts";
+import { ModelsPage, type NoticeTone, type Store } from "./models.ts";
 import type { Entry, Question, Talk, Tone } from "./talk.ts";
 
 /** How long a new question ignores keys and clicks, in milliseconds: somebody who was typing must not answer it by accident. */
@@ -72,6 +74,10 @@ export interface ScreenActions {
   answer(question: Question, choice: number): void;
   /** Ends the program. */
   quit(): void;
+  /** The models page was opened and wants the models of pi. */
+  models(): void;
+  /** The first model of the commander was changed on the models page. */
+  use(choice: Choice): void;
 }
 
 /**
@@ -252,6 +258,13 @@ export class Screen {
   readonly #editor: Editor;
   /** What stands below the conversation. */
   readonly #bottom = new VStack();
+  /** The conversation and what stands below it. */
+  readonly #main: VStack;
+  /** The models page, and the window that holds nothing else. */
+  readonly #page: ModelsPage;
+  readonly #paged: VStack;
+  /** Whether the models page is open. A question of the program covers it until it is answered. */
+  #open = false;
   readonly #status: Component;
   readonly #buttons: Buttons;
   /** The question that is shown. */
@@ -259,7 +272,7 @@ export class Screen {
   /** Which button was pressed once and waits to be pressed again, and since when. */
   #armed?: { what: "new" | "quit"; at: number };
 
-  constructor(talk: Talk, actions: ScreenActions, terminal: Terminal = new ProcessTerminal()) {
+  constructor(talk: Talk, actions: ScreenActions, store: Store, terminal: Terminal = new ProcessTerminal()) {
     this.#talk = talk;
     this.#actions = actions;
     this.#tui = new TuiAltScreen(terminal, false);
@@ -269,13 +282,29 @@ export class Screen {
       this.#editor.addToHistory(text);
       this.#actions.say(text);
     };
-    this.#buttons = new Buttons([], (at) => (at === 0 && this.#talk.busy ? this.#actions.stop() : this.#again("new")), false);
+    // The buttons are Stop (only while the commander works), New and Models.
+    this.#buttons = new Buttons(
+      [],
+      (at) => {
+        const which = this.#talk.busy ? at : at + 1;
+        if (which === 0) this.#actions.stop();
+        else if (which === 1) this.#again("new");
+        else this.#showPage(true);
+      },
+      false,
+    );
+    this.#page = new ModelsPage(store, {
+      use: (choice) => this.#actions.use(choice),
+      close: () => this.#showPage(false),
+      height: () => terminal.rows,
+    });
+    this.#paged = new VStack([{ component: this.#page, grow: 1, basis: 0 }]);
     this.#status = {
       render: (width) => [dim(truncateToWidth(`${this.#talk.busy ? "working · " : ""}${this.#talk.status}`, width))],
       invalidate: () => {},
     };
     const conversation = new ScrollView(new Transcript(talk), { follow: "end", primary: true, scrollbar: "auto" });
-    this.#tui.setLayoutRoot(new VStack([{ component: conversation, grow: 1, basis: 0 }, this.#bottom]));
+    this.#main = new VStack([{ component: conversation, grow: 1, basis: 0 }, this.#bottom]);
     this.#tui.addInputListener((data) => this.#key(data));
     this.update();
   }
@@ -297,13 +326,48 @@ export class Screen {
     this.#buttons.labels = [
       ...(this.#talk.busy ? ["Stop (Esc)"] : []),
       this.#pressed("new") ? "Press again to start over" : "New conversation (Ctrl+N)",
+      "Models (Ctrl+O)",
     ];
     this.#bottom.clear();
     this.#bottom.addChild(this.#status);
     this.#bottom.addChild(this.#buttons);
     this.#bottom.addChild(this.#card ?? this.#editor);
-    this.#tui.setFocus(this.#card ?? this.#editor);
+    // A question has to be seen, so it covers the models page.
+    const page = this.#open && !this.#card;
+    this.#tui.setLayoutRoot(page ? this.#paged : this.#main);
+    this.#tui.setFocus(page ? this.#page : (this.#card ?? this.#editor));
     this.#tui.requestRender();
+  }
+
+  /**
+   * Takes the list of models of pi for the models page.
+   *
+   * @param models - as `provider/id`
+   */
+  setModels(models: string[]): void {
+    this.#page.setModels(models);
+    this.#tui.requestRender();
+  }
+
+  /**
+   * Shows a line on the models page.
+   *
+   * @param text - the line
+   * @param tone - whether it tells of a mistake
+   */
+  tell(text: string, tone: NoticeTone): void {
+    this.#page.tell(text, tone);
+    this.#tui.requestRender();
+  }
+
+  /** Opens the models page or goes back to the conversation. */
+  #showPage(open: boolean): void {
+    this.#open = open;
+    if (open) {
+      this.#page.open();
+      this.#actions.models();
+    }
+    this.update();
   }
 
   /** Whether a press of this kind waits for the second one. */
@@ -328,7 +392,12 @@ export class Screen {
   /** The keys that work wherever the focus is. */
   #key(data: string): { consume: true } | undefined {
     if (isKeyRelease(data)) return undefined;
-    if (matchesKey(data, Key.ctrl("c"))) {
+    // On the models page every other key belongs to the page: Ctrl+D or Ctrl+N must not act on what is not seen.
+    if (this.#open && !this.#card) {
+      if (!matchesKey(data, Key.ctrl("c")) && !matchesKey(data, Key.ctrl("o"))) return undefined;
+      this.#showPage(false);
+    } else if (matchesKey(data, Key.ctrl("o")) && !this.#card) this.#showPage(true);
+    else if (matchesKey(data, Key.ctrl("c"))) {
       if (!this.#card && this.#editor.getText()) {
         this.#editor.setText("");
         this.#tui.requestRender();

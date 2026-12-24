@@ -1,0 +1,131 @@
+// The models page, driven by keys and clicks over a settings file in a temporary folder.
+import assert from "node:assert/strict";
+import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { stripTerminalSequences, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { type Choice, readSettings, writeSettings } from "../src/roles.ts";
+import { ModelsPage } from "../src/ui/models.ts";
+
+const DOWN = "\x1b[B";
+const RIGHT = "\x1b[C";
+const ENTER = "\r";
+
+/** A page over its own settings file, with what it told the window. */
+function open(t: TestContext, content?: string, height = 200) {
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-models-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = join(dir, "settings.json");
+  if (content !== undefined) writeFileSync(file, content);
+  const used: Choice[] = [];
+  const state = { closed: 0 };
+  const page = new ModelsPage(
+    { read: () => readSettings(file), write: (change) => writeSettings(file, change) },
+    { use: (choice) => used.push(choice), close: () => state.closed++, height: () => height },
+  );
+  page.setModels(["local/fast", "local/strong"]);
+  page.open();
+  const lines = () => page.render(100).map(stripTerminalSequences);
+  const text = () => lines().join("\n");
+  /** Clicks on a text, in the first line that also holds `row`. */
+  const click = (label: string, row = label) => {
+    const all = lines();
+    const y = all.findIndex((line) => line.includes(row) && line.includes(label));
+    assert.ok(y >= 0, `"${label}" is not in a line with "${row}":\n${all.join("\n")}`);
+    const x = all[y]!.indexOf(label);
+    page.handleMouse({ type: "click", button: "left", x, y } as TuiMouseEvent);
+  };
+  const press = (...keys: string[]) => keys.forEach((key) => page.handleInput(key));
+  const saved = () => JSON.parse(readFileSync(file, "utf8"));
+  /** Makes a template by clicks. */
+  const template = (model: string, level: string) => {
+    click("+ New template");
+    click("choose", "Model");
+    click(model);
+    click("default", "Thinking");
+    click(level);
+    click("Save");
+  };
+  return { page, state, used, lines, text, click, press, saved, template };
+}
+
+test("clicks: a template is made, given to the commander, and removed only when nothing uses it", (t) => {
+  const { text, click, used, saved, template } = open(t);
+  template("local/strong", "high");
+  assert.deepEqual(saved().templates, [{ id: "m1", model: "local/strong", thinking: "high" }]);
+  assert.match(text(), /strong · high/);
+
+  click("Main: none", "commander");
+  click("strong · high");
+  assert.deepEqual(used, [{ model: "local/strong", thinking: "high" }]);
+  assert.match(text(), /used by commander/);
+
+  click("Remove");
+  assert.match(text(), /Press again to remove/);
+  click("Press again to remove");
+  assert.match(text(), /is used by commander/);
+  assert.equal(saved().templates.length, 1);
+
+  click("Main: strong · high", "commander");
+  click("none");
+  click("Remove");
+  click("Press again to remove");
+  assert.deepEqual(saved().templates, []);
+  assert.equal(used.length, 1, "an empty place moves the commander nowhere");
+});
+
+test("keys: the search takes the first find, a name is typed, and an edit keeps the id", (t) => {
+  const { press, text, saved, state } = open(t);
+  // "New template", then "Model" of the form, then the search.
+  press(DOWN, ENTER, ENTER, ..."str", ENTER);
+  assert.match(text(), /local\/strong/);
+  press(..."Quick", DOWN, DOWN, ENTER);
+  assert.deepEqual(saved().templates, [{ id: "m1", model: "local/strong", name: "Quick" }]);
+  // The keys are on the new template now. Edit it and take its name away again.
+  press(ENTER);
+  press(..."\x7f".repeat(5), DOWN, DOWN, ENTER);
+  assert.deepEqual(saved().templates, [{ id: "m1", model: "local/strong" }]);
+  press("\x1b");
+  assert.equal(state.closed, 1);
+});
+
+test("debugger: A without B is said, and two equal models are refused", (t) => {
+  const { click, text, saved, template } = open(t);
+  template("local/strong", "high");
+  template("local/strong", "low");
+  click("A: none", "debugger");
+  click("strong · high");
+  assert.match(text(), /Set both debugger A and B/);
+  click("B: none", "debugger");
+  click("strong · low");
+  assert.match(text(), /two different models/);
+  assert.deepEqual(saved().roles.debugger, { main: "m1" });
+});
+
+test("limits: they go up and down, and not below one", (t) => {
+  const { click, press, saved } = open(t);
+  click("+", "Agents at once");
+  assert.equal(saved().limits.agents, 4);
+  for (let i = 0; i < 5; i++) click("-", "Agents at once");
+  assert.equal(saved().limits.agents, 1);
+  // Right moves from "-" to "+".
+  press(RIGHT, ENTER);
+  assert.equal(saved().limits.agents, 2);
+});
+
+test("window: a settings file with a mistake is named, and a low window follows the keys", (t) => {
+  const broken = open(t, "{ not json");
+  assert.match(broken.text(), /settings\.json/);
+  broken.press(ENTER);
+  assert.equal(broken.state.closed, 1);
+
+  const low = open(t, undefined, 5);
+  assert.equal(low.lines().length, 5);
+  assert.match(low.text(), /Done/);
+  // Up from the first button is the last one, the limit of the minutes.
+  low.press("\x1b[A");
+  assert.match(low.text(), /Minutes per instruction/);
+  low.page.handleMouse({ type: "wheel", button: "wheelUp", wheelDelta: -100 } as unknown as TuiMouseEvent);
+  assert.match(low.text(), /Done/);
+});

@@ -87,6 +87,8 @@ function switchable() {
   const handlers = new Map<string, (event: any, ctx?: any) => Promise<unknown>>();
   const ctx = { model: { provider: "a", id: "main" }, modelRegistry: { find: (provider: string, id: string) => ({ provider, id }) }, ui: { notify: () => {} } };
   const state = { thinking: "high", away: false };
+  /** The models of the settings, which a test can change as the user does. */
+  const list = [{ model: "a/main" }, { model: "a/spare" }];
   keepGoing(
     {
       on: (name: string, handler: any) => handlers.set(name, handler),
@@ -100,7 +102,7 @@ function switchable() {
       setThinkingLevel: (level: string) => (state.thinking = level),
       sendMessage: () => {},
     } as any,
-    () => [{ model: "a/main" }, { model: "a/spare" }],
+    () => list,
     [10],
   );
   const fire = async (name: string, event: object) => handlers.get(name)!(event, ctx);
@@ -111,8 +113,18 @@ function switchable() {
   };
   /** A message of the user; with `streamingBehavior` one that is put into a running run. */
   const say = (more: object = {}) => fire("input", { source: "interactive", ...more });
-  return { ctx, state, fail, say };
+  return { ctx, state, list, fail, say };
 }
+
+test("back: a model the user set in the window since is the one to go back to, also when it is the fallback in use", async () => {
+  for (const [set, expected] of [["a/new", "new"], ["a/spare", "spare"]] as const) {
+    const pi = switchable();
+    await pi.fail();
+    pi.list.unshift({ model: set });
+    await pi.say();
+    assert.equal(pi.ctx.model.id, expected, set);
+  }
+});
 
 test("back: not in the middle of a run, and with the thinking level of before", async () => {
   const pi = switchable();

@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -88,6 +88,25 @@ test("write: the rest of the file stays, and a broken file is not overwritten", 
   writeFileSync(file, "{");
   assert.throws(() => writeSettings(file, { limits: { agents: 1 } }));
   assert.equal(readFileSync(file, "utf8"), "{");
+});
+
+test("write: a misspelled part, a change that is not an object and a mistake write nothing", (t) => {
+  const file = place(t);
+  const wrong = [
+    ...[{ role: {} }, { limit: { agents: 1 } }, "hello", [], null, 3],
+    ...[{ roles: { boss: {} } }, { template: { model: "--force" } }, { template: { model: "a/b", thinking: "much" } }],
+    ...[{ roles: { coder: { main: "m1" } } }, { limits: { agents: 0 } }],
+  ];
+  for (const change of wrong) assert.throws(() => writeSettings(file, change), /^Error: the change: /, JSON.stringify(change));
+  assert.ok(!existsSync(file));
+});
+
+test("write: another writer's temporary file does not get in the way", (t) => {
+  const file = place(t);
+  // A folder in the place of a shared temporary name: only a writer that uses that name fails on it.
+  mkdirSync(`${file}.new`, { recursive: true });
+  writeSettings(file, { limits: { agents: 2 } });
+  assert.equal(readSettings(file).limits.agents, 2);
 });
 
 test("template: changed, renamed, refused twice and removed only when unused", (t) => {

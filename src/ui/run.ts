@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import type { Terminal } from "@earendil-works/pi-tui";
+import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
 import { Screen } from "./screen.ts";
 import { type PiRecord, Talk, clean } from "./talk.ts";
 
@@ -64,6 +65,9 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
   return new Promise((resolve, reject) => {
     const child = spawn(program, [...args, "--mode", "rpc"], { env: { ...process.env, ...env } });
     const talk = new Talk();
+    const file = settingsFile({ ...process.env, ...env });
+    /** The model the commander is being moved to. */
+    let wanted: Choice | undefined;
     /** The last words of pi outside its records. */
     let said = "";
     let ending = false;
@@ -115,15 +119,49 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
         },
         answer: (question, at) => answer(at, question),
         quit,
+        models: () => send({ id: "models", type: "get_available_models" }),
+        use: (choice) => {
+          wanted = choice;
+          const slash = choice.model.indexOf("/");
+          // pi does not keep a model set this way as its default.
+          send({ id: "use", type: "set_model", provider: choice.model.slice(0, slash), modelId: choice.model.slice(slash + 1) });
+        },
       },
+      { read: () => readSettings(file), write: (change) => writeSettings(file, change) },
       terminal,
     );
+
+    /** Takes the answers that belong to the models page; tells whether it was one. */
+    const forModels = (record: PiRecord): boolean => {
+      if (record.command === "get_available_models") {
+        const found: any[] = record.success ? record.data.models : [];
+        screen.setModels(found.map(({ provider, id }) => `${provider}/${id}`).filter(isModelName).sort());
+        if (!record.success) screen.tell(`pi gave no models: ${clean(record.error)}`, "error");
+      } else if (record.command === "set_model" && wanted) {
+        const { model, thinking } = wanted;
+        wanted = undefined;
+        if (!record.success) {
+          const text = `The commander could not move to ${model}: ${clean(record.error)}`;
+          screen.tell(text, "error");
+          talk.note(text, "error");
+          return true;
+        }
+        // Only now: pi sets a level of its own with every change of the model.
+        if (thinking) send({ type: "set_thinking_level", level: thinking });
+        const text = `The commander now uses ${model}.`;
+        screen.tell(text, "info");
+        talk.note(text, "info");
+      } else return false;
+      return true;
+    };
 
     child.stdout.on(
       "data",
       records((record) => {
         if (record.type === "response") {
-          if (!record.success) talk.note(`Not done: ${clean(record.error)}`, "error");
+          if (forModels(record)) {
+            // Shown on the page already.
+          } else if (!record.success) talk.note(`Not done: ${clean(record.error)}`, "error");
           else if (record.command === "get_messages") talk.load(record.data.messages);
         } else {
           const reply = talk.apply(record);

@@ -19,6 +19,10 @@ process.stdin.on("data", (piece) => {
     const record = JSON.parse(line);
     note(record);
     if (record.type === "get_messages") send({ type: "response", command: "get_messages", success: true, data: { messages: [] } });
+    else if (record.type === "get_available_models") {
+      const models = [{ provider: "local", id: "strong" }, { provider: "local", id: "fast" }];
+      send({ type: "response", command: "get_available_models", success: true, data: { models } });
+    } else if (record.type === "set_model") send({ type: "response", command: "set_model", success: true, data: {} });
     else if (record.type === "extension_ui_response") say("Thank you.");
     else if (record.type === "prompt" && record.message === "ask") {
       send({ type: "extension_ui_request", id: "q1", method: "confirm", title: "New branch", message: "Switch anyway?" });

@@ -73,9 +73,18 @@ In a terminal, `dgrm` therefore runs pi with `--mode rpc` as its child and draws
 | Questions | Every question of plain code (section 8) is a card with buttons, clicked or chosen with the arrows. The harmless choice is last; Enter takes it at the start and Escape always does. A card takes nothing for a moment after it appeared. |
 | Box | Plain text. A leading slash is sent with a space before it, so that no command of pi runs. |
 | Keys and buttons | Escape stops the run; Ctrl+N starts a new conversation and Ctrl+C closes, both at the second press; Ctrl+D closes on an empty box. |
+| Models page | Button or Ctrl+O. Templates, the places of each role and the limits (section 7). A question covers it until it is answered. |
 
-The window takes the mouse and the alternate screen, so the pane has no scrollback of its own; the window scrolls. The models are
-set in Dogr Desktop, so there is no `/roles` any more.
+The window takes the mouse and the alternate screen, so the pane has no scrollback of its own; the window scrolls.
+
+**Where the models are set** (owner's decision of 2026-12-24): only here. A settings tab in Dogr Desktop and the commands
+`dgrm settings` that served it were built and then removed before any release. One place is enough, it also works over SSH and
+without the desktop. The price: it is in English only, and a commander has to run.
+
+- Only the user's clicks and keys change the settings. The model has no tool for it, because the reports of agents, which it reads,
+  could talk it into a change. Agents may not run `dgrm` or write the file (section 8).
+- The file is shared by the commanders of a computer, and the page reads it anew each time, so it keeps no copy that could go stale.
+- A new first model of the commander takes effect at once, without changing pi's own default.
 
 **Checked** on herdr-core with a made-up model, backend and agent: the window draws, a click on a button answers the question, a
 text that begins with a slash reaches the model, and Ctrl+D ends the commander.
@@ -347,7 +356,7 @@ into the log of the task; the commander is woken by a line without any text of t
 | M1 observer | The start command and the commander extension: it claims the space and says what runs there. It changes nothing but the claim. | A second commander is refused; a pane of another space is never shown |
 | M2 command | The worker extension, and one coder that is started, instructed and followed to its report | A real pi is driven to a report on a scratch backend; a write outside its folder is refused |
 | M3 roles | Role settings with several models, the worktree decision, the whole loop with its limits | A small real change goes through all three roles without a worktree; of two tasks at the same time the second gets one; a failing first model is replaced by the second |
-| M4 desktop | Start it from the space card, see that a space has one, edit the roles on the settings page | Checked in the window |
+| M4 desktop | Start it from the space card, see that a space has one, edit the roles on the settings page (moved into the commander's window later) | Checked in the window |
 
 ### State of M1 (2026-12-23)
 
@@ -358,10 +367,8 @@ Asked to write a file, it said that it cannot, and no file appeared. The tests u
 - The start command finds its backend by the socket in its own terminal's environment (`HC_TERMINAL_SOCKET`,
   `DGRN_TERMINAL_SOCKET`), never by the connection `dgrs use` made current: ids like `t1` exist in every backend.
 - A claim counts as left behind when its start command or its terminal is gone.
-- `dgrm settings` and `dgrm settings set` let another program read and change the settings of the computer they run on (schema
-  `dogr-pi-commander.settings/2`: templates, places, limits, and the models to choose from). The rules of the file stay in this
-  repository that way. The models are those pi lists without the user's extensions (`-ne`), because the
-  commander and its agents run without them, too.
+- The models page offers the models pi itself names. pi runs without the user's extensions (`-ne`), so a model that only an
+  extension brings is not offered; the commander and its agents could not use it either.
 - Program arguments are not shown to the model, because they can hold a password.
 
 ### State of M2 (2026-12-23)
@@ -454,8 +461,8 @@ Not covered: submodules in a worktree (it starts without them).
 ### State of M4 (2026-12-23)
 
 Built in Dogr Desktop, not in a released version yet. **Checked** in its window on macOS with a scratch herdr-core: the commander starts
-from the card of a space, is marked there, and is offered again after it was killed; the settings page changes models and limits through
-`dgrm settings set`. The models were made up and none answered, so this says nothing about directing agents. What the window shows is
+from the card of a space, is marked there, and is offered again after it was killed. A settings page of the desktop was checked too
+and removed on 2026-12-24 (section 3, "The window"). The models were made up and none answered, so this says nothing about directing agents. What the window shows is
 described in the design page of [Dogr Desktop](https://github.com/mithyer/dogr-desktop), section "Commander".
 
 - **`bin/dgrm.js` checks the version of Node.js** before it loads the TypeScript. A login shell often finds an older Node.js than the

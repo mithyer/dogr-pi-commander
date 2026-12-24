@@ -1,29 +1,23 @@
 // The start command, loaded by dgrm.js: claims the space of this terminal, runs pi as its commander, and gives the space back afterwards.
 
-import { spawn, spawnSync, type SpawnSyncReturns } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { readFileSync } from "node:fs";
 import { constants } from "node:os";
 import { fileURLToPath } from "node:url";
 import { type Claim, claimSpace, releaseSpace } from "../src/claim.ts";
 import { processRuns } from "../src/crew.ts";
 import { OLDEST_PI, handOver, isSupportedPi, piArguments, withPreferred } from "../src/launch.ts";
-import { LEVELS, labelOf, listedModels, readSettings, settingsFile, writeSettings } from "../src/roles.ts";
+import { readSettings, settingsFile } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
 
 /** Printed for `--help`. */
 const HELP = `Usage: dgrm [--provider NAME] [--model PATTERN] [--thinking LEVEL] [--session ID | --continue]
-       dgrm settings
-       dgrm settings set
 
 Starts the commander of the space this terminal is in. A space has at most one. Without a model or a session among the options it takes
-the first model that was set for the commander in the settings of Dogr Desktop.
+the first model that was set for the commander.
 
-In a terminal it shows a window of its own: the conversation, buttons and a box for plain text. There are no commands in it.
-
-"settings" prints the templates, the places of each role, the limits and the models to choose from, as JSON for other programs;
-"settings set" reads a change from its input: "template" (a new or changed one), "removeTemplate", "roles" or "limits". Dogr Desktop
-uses both. They work outside of a space, too.
+In a terminal it shows a window of its own: the conversation, buttons and a box for plain text. There are no commands in it. The
+models and the limits are set behind its "Models" button.
 
 Environment:
   DOGR_DGRS               path of dgrs, when it is not found by itself
@@ -67,39 +61,6 @@ async function ownWindow(): Promise<typeof runPi> {
 }
 
 /**
- * Prints the settings as JSON, after it changed them when that is wanted.
- *
- * @param words - what follows `settings` on the command line
- */
-// TEST:settings.test.ts
-function settings(words: string[]): void {
-  if (words.length > 1 || (words[0] !== undefined && words[0] !== "set")) throw new Error('After "settings" only "set" may follow.');
-  const file = settingsFile(process.env);
-  const found = words[0] ? writeSettings(file, JSON.parse(readFileSync(0, "utf8"))) : readSettings(file);
-  // Without the extensions of the user, like the commander and its agents: a model that only an extension brings would fail there.
-  const asked = spawnSync(process.env.DOGR_PI || "pi", ["-ne", "--list-models"], { encoding: "utf8", timeout: 20_000 });
-  const models = listedModels(asked.stdout ?? "");
-  // Without a list the page of Dogr Desktop could not say why nothing can be chosen.
-  const modelsProblem = models.length ? undefined : whyNoModels(asked);
-  // The shape of the file, plus the names that are shown: Dogr Desktop does not make them up itself.
-  const templates = found.templates.map((template) => ({ ...template, label: labelOf(template, found.templates) }));
-  const answer = { templates, roles: found.slots, limits: found.limits, levels: LEVELS, models, modelsProblem };
-  process.stdout.write(`${JSON.stringify({ schema: "dogr-pi-commander.settings/2", ...answer })}\n`);
-}
-
-/**
- * Says why `pi --list-models` gave no list.
- *
- * @param asked - how pi ran
- * @returns that pi did not start or ran out of time, else the last line it wrote, else how it ended
- */
-// TEST:settings.test.ts[print: says why there is no list of models]
-function whyNoModels(asked: SpawnSyncReturns<string>): string {
-  const lastLine = (text: string | null) => text?.trim().split("\n").at(-1)?.trim();
-  return asked.error?.message || lastLine(asked.stderr) || lastLine(asked.stdout) || `pi ended with status ${asked.status ?? asked.signal}`;
-}
-
-/**
  * Does the whole job.
  *
  * @param extra - the options from the command line
@@ -108,10 +69,6 @@ function whyNoModels(asked: SpawnSyncReturns<string>): string {
 async function main(extra: string[]): Promise<number> {
   if (extra.includes("--help") || extra.includes("-h")) {
     process.stdout.write(HELP);
-    return 0;
-  }
-  if (extra[0] === "settings") {
-    settings(extra.slice(1));
     return 0;
   }
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));

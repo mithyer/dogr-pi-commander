@@ -5,8 +5,8 @@ the commander of a space in [Dogr Desktop](https://github.com/mithyer/dogr-deskt
 agent for each role with a model you chose, watches them, and reports back.
 
 > **State: third step (M3).** The commander claims its space, tells you what runs there, and takes a goal through planner, coder and
-> debugger with the models you set for each role, in worktrees when tasks run at the same time. Dogr Desktop can start it, mark it and
-> change its settings; that part is built but not in a released version yet.
+> debugger with the models you set for each role, in worktrees when tasks run at the same time. Dogr Desktop can start it and mark
+> it; that part is built but not in a released version yet.
 > The plan is in [docs/design.md](docs/design.md).
 
 ## The idea
@@ -77,7 +77,7 @@ check out, you are shown why.
 
 ### Models and limits
 
-Choose the models in the settings of Dogr Desktop. First make a **template**: a model and, if you like, a thinking level. It gets a
+Press **Models** (or Ctrl+O) in the commander's window. First make a **template**: a model and, if you like, a thinking level. It gets a
 name from those two, which you can change, and it stays until you delete it. Then give templates to the places of each role:
 
 | Role | Main | Backup |
@@ -94,8 +94,10 @@ When none of the commander's own models answers, it tries all of them again afte
 you. After the commander went on with another of its models, your next message goes to the model from before again. `dgrm` starts with
 its first model, unless you name one or continue a session.
 
-Without Dogr Desktop, edit `~/.config/dogr-pi-commander/settings.json`, where the choice is kept and where you can also set the limits.
-A change counts for the next agent:
+The limits are on the same page. Only your clicks and keys change these settings: the commander has no tool for it. All commanders of a
+computer share them. An agent takes them when it starts; the commander itself moves to its new first model at once.
+
+They are kept in `~/.config/dogr-pi-commander/settings.json`, which you can also edit, for example when `dgrm` runs without a terminal:
 
 ```json
 {
@@ -119,9 +121,6 @@ A change counts for the next agent:
 | `agents` | Agents that are open at once | No further one starts |
 | `rounds` | Reports that say `failed`, in the whole space. A check that passes clears those of its own folder | You are asked before the work goes on |
 | `minutes` | Time an agent works on one instruction | The commander is told and tells you; the agent goes on |
-
-`dgrm settings` prints these settings and the models to choose from as JSON, and `dgrm settings set` changes them; both are made for
-other programs, such as Dogr Desktop.
 
 ## Develop
 

@@ -1,0 +1,463 @@
+// The models page of the window: the templates of the user, the places of each role and the limits. Only keys and clicks of the user
+// reach it; the model of the commander has no way to change any of this.
+
+import {
+  type Component,
+  type Focusable,
+  Input,
+  Key,
+  matchesKey,
+  truncateToWidth,
+  type TuiMouseEvent,
+  type TuiMouseEventResult,
+  visibleWidth,
+  wrapTextWithAnsi,
+} from "@earendil-works/pi-tui";
+import { type Choice, LEVELS, type Limits, SEATS, type Seat, type Settings, type Slot, type Template, debuggerIncomplete, labelOf } from "../roles.ts";
+
+/** How the page reads and changes the settings. */
+export interface Store {
+  /** Reads the settings as they are now. */
+  read(): Settings;
+  /** Applies one change (see `writeSettings`) and returns what counts then. */
+  write(change: object): Settings;
+}
+
+/** What the page needs from the window around it. */
+export interface PageActions {
+  /** The first model of the commander changed. */
+  use(choice: Choice): void;
+  /** The page is left. */
+  close(): void;
+  /** The height of the window in lines. */
+  height(): number;
+}
+
+/** How a notice of the page is drawn. */
+export type NoticeTone = "info" | "error";
+
+/** Something of the page that can be pressed. */
+interface Button {
+  label: string;
+  /** `armed` names what waited for a second press before this one. */
+  press: (armed?: string) => void;
+  /** Drawn without brackets: a row of a list. */
+  plain?: boolean;
+}
+
+/** One line of the page: a plain text, or a text with buttons behind it. */
+type Row = string | { lead?: string; buttons: Button[] };
+
+/** One step of the page: the overview, the form of a template or a list to choose from. */
+interface View {
+  /** Makes the lines from the present state. */
+  rows: (width: number) => Row[];
+  /** Takes what is typed. */
+  field?: Input;
+  /** Whether the field is a search: then a change puts the keys on the first find, which is row 1. */
+  searches?: boolean;
+  /** Which row with buttons, and which button of it, the keys are on. */
+  row: number;
+  button: number;
+}
+
+/** A button of a list to choose from. */
+interface Option {
+  label: string;
+  value: string;
+}
+
+const paint = (code: string) => (text: string) => `\x1b[${code}m${text}\x1b[0m`;
+const bold = paint("1");
+const dim = paint("2");
+const inverse = paint("7");
+const red = paint("31");
+const yellow = paint("33");
+
+/** What the places of a role are called; the debugger has two seats, A and B. */
+const PLACE_NAMES: Record<Slot, string> = { main: "Main", backup: "Backup", main2: "B", backup2: "B backup" };
+const DEBUGGER_NAMES: Partial<Record<Slot, string>> = { main: "A", backup: "A backup" };
+
+/** What the limits are called. */
+const LIMIT_NAMES: [keyof Limits, string][] = [
+  ["agents", "Agents at once"],
+  ["rounds", "Failed reports before you are asked"],
+  ["minutes", "Minutes per instruction"],
+];
+
+/** The page. It keeps no copy of the settings: every drawing reads them, so a change from elsewhere shows. */
+// TEST:models.test.ts
+export class ModelsPage implements Component, Focusable {
+  focused = false;
+  readonly #store: Store;
+  readonly #actions: PageActions;
+  /** The steps that were entered; the last one is shown. */
+  #views: View[] = [];
+  /** The models pi offers; unknown until it answered. */
+  #models?: string[];
+  #notice?: { text: string; tone: NoticeTone };
+  /** The template whose removal waits for the second press. */
+  #removing?: string;
+  /** The first line that is shown. */
+  #top = 0;
+  /** Whether the view moves with the keys. The wheel turns this off until the next key. */
+  #follow = true;
+  /** The width of the last drawing. */
+  #width = 80;
+  /** Where each button was drawn. */
+  #places: { line: number; from: number; to: number; row: number; button: number }[] = [];
+
+  /**
+   * @param store - reads and writes the settings
+   * @param actions - what the window does for the page
+   */
+  constructor(store: Store, actions: PageActions) {
+    this.#store = store;
+    this.#actions = actions;
+  }
+
+  /** Starts at the overview. */
+  open(): void {
+    this.#views = [{ row: 0, button: 0, rows: () => this.#overview() }];
+    this.#notice = undefined;
+    this.#removing = undefined;
+    this.#top = 0;
+    this.#follow = true;
+  }
+
+  /**
+   * Takes the list of models of pi.
+   *
+   * @param models - as `provider/id`
+   */
+  setModels(models: string[]): void {
+    this.#models = models;
+  }
+
+  /**
+   * Shows a line about what just happened.
+   *
+   * @param text - the line
+   * @param tone - whether it tells of a mistake
+   */
+  tell(text: string, tone: NoticeTone): void {
+    this.#notice = { text, tone };
+  }
+
+  invalidate(): void {}
+
+  render(width: number): string[] {
+    this.#width = width;
+    const view = this.#view;
+    const rows = this.#rows(view, width);
+    const count = rows.filter((row) => typeof row !== "string").length;
+    view.row = Math.max(0, Math.min(view.row, count - 1));
+    const lines: string[] = [];
+    this.#places = [];
+    let pressable = -1;
+    /** The line of the button the keys are on. */
+    let focus = 0;
+    for (const row of rows) {
+      if (typeof row === "string") {
+        lines.push(...(visibleWidth(row) > width ? wrapTextWithAnsi(row, width) : [row]));
+        continue;
+      }
+      pressable++;
+      const selected = pressable === view.row;
+      if (selected) view.button = Math.max(0, Math.min(view.button, row.buttons.length - 1));
+      let line = row.lead ?? "";
+      let column = visibleWidth(line);
+      row.buttons.forEach((button, at) => {
+        const whole = button.plain ? button.label : `[ ${button.label} ]`;
+        // What does not fit goes on in the next line.
+        if (column + (at ? 1 : 0) + visibleWidth(whole) > width && column > 4) {
+          lines.push(truncateToWidth(line, width));
+          line = "    ";
+          column = 4;
+        } else if (at) {
+          line += " ";
+          column++;
+        }
+        const text = truncateToWidth(whole, Math.max(1, width - column));
+        const size = visibleWidth(text);
+        this.#places.push({ line: lines.length, from: column, to: column + size, row: pressable, button: at });
+        const on = selected && at === view.button;
+        if (on) focus = lines.length;
+        line += on ? inverse(text) : text;
+        column += size;
+      });
+      lines.push(truncateToWidth(line, width));
+    }
+
+    const height = Math.max(1, this.#actions.height());
+    if (this.#follow) {
+      // The first buttons come with the head of the page.
+      if (focus < height && view.row === 0) this.#top = 0;
+      else if (focus < this.#top) this.#top = focus;
+      else if (focus >= this.#top + height) this.#top = focus - height + 1;
+    }
+    this.#top = Math.max(0, Math.min(this.#top, lines.length - height));
+    return lines.slice(this.#top, this.#top + height);
+  }
+
+  handleInput(data: string): void {
+    const view = this.#view;
+    const buttons = this.#rows(view, this.#width).filter((row) => typeof row !== "string");
+    this.#follow = true;
+    /** Goes some rows up or down, around the ends. */
+    const move = (by: number) => {
+      view.row = (view.row + by + buttons.length) % Math.max(1, buttons.length);
+    };
+    const across = buttons[view.row]?.buttons.length ?? 0;
+    if (matchesKey(data, Key.escape)) this.#back();
+    else if (matchesKey(data, Key.up) || matchesKey(data, Key.shift("tab"))) move(-1);
+    else if (matchesKey(data, Key.down) || matchesKey(data, Key.tab)) move(1);
+    else if (matchesKey(data, Key.enter)) this.#press();
+    // In a row with several buttons the arrows choose one; else they move the cursor of the field.
+    else if (across > 1 && matchesKey(data, Key.left)) view.button = (view.button + across - 1) % across;
+    else if (across > 1 && matchesKey(data, Key.right)) view.button = (view.button + 1) % across;
+    else if (view.field) {
+      const before = view.field.getValue();
+      view.field.handleInput(data);
+      if (view.field.getValue() !== before) {
+        this.#notice = undefined;
+        if (view.searches) view.row = 1;
+      }
+    }
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (event.type === "wheel") {
+      this.#follow = false;
+      this.#top += event.wheelDelta ?? 0;
+      return { handled: true, render: true };
+    }
+    if (event.type !== "click" || event.button !== "left") return undefined;
+    const line = event.y + this.#top;
+    const place = this.#places.find((each) => each.line === line && event.x >= each.from && event.x < each.to);
+    if (!place) return undefined;
+    this.#view.row = place.row;
+    this.#view.button = place.button;
+    this.#follow = true;
+    this.#press();
+    return { handled: true, render: true };
+  }
+
+  /** The step that is shown. */
+  get #view(): View {
+    if (!this.#views.length) this.open();
+    return this.#views.at(-1)!;
+  }
+
+  /** The lines of a step. A settings file with a mistake is named instead of ending the window. */
+  #rows(view: View, width: number): Row[] {
+    if (view.field) view.field.focused = this.focused;
+    try {
+      return view.rows(width);
+    } catch (error) {
+      return [{ buttons: [{ label: "Done (Esc)", press: () => this.#actions.close() }] }, "", red((error as Error).message)];
+    }
+  }
+
+  /** Presses the button the keys are on. */
+  #press(): void {
+    const view = this.#view;
+    const button = this.#rows(view, this.#width).filter((row) => typeof row !== "string")[view.row]?.buttons[view.button];
+    if (!button) return;
+    // Every press ends the wait for a second one.
+    const armed = this.#removing;
+    this.#removing = undefined;
+    this.#notice = undefined;
+    button.press(armed);
+  }
+
+  /** Goes one step back, and from the overview out of the page. */
+  #back(): void {
+    this.#notice = undefined;
+    this.#removing = undefined;
+    if (this.#views.length > 1) this.#views.pop();
+    else this.#actions.close();
+  }
+
+  /**
+   * Applies a change. When it moves the commander to another model the window is told.
+   *
+   * @param change - see `writeSettings`
+   * @returns whether it was saved
+   */
+  #write(change: object): boolean {
+    try {
+      const before = this.#store.read().roles.commander[0];
+      const after = this.#store.write(change).roles.commander[0];
+      if (after && (after.model !== before?.model || after.thinking !== before?.thinking)) this.#actions.use(after);
+      return true;
+    } catch (error) {
+      this.tell((error as Error).message.replace(/^the change: /, ""), "error");
+      return false;
+    }
+  }
+
+  /** The templates, the places of each role and the limits. */
+  #overview(): Row[] {
+    const settings = this.#store.read();
+    const { templates, slots, limits } = settings;
+    const named = (id: string | undefined) => {
+      const template = templates.find((each) => each.id === id);
+      return template ? labelOf(template, templates) : "none";
+    };
+    const rows: Row[] = [
+      { lead: `${bold("Models")}  `, buttons: [{ label: "Done (Esc)", press: () => this.#actions.close() }] },
+      dim("Set for this computer: every commander here uses them. Agents take them when they start."),
+      ...(this.#notice ? [(this.#notice.tone === "error" ? red : yellow)(this.#notice.text)] : []),
+      "",
+      bold("Templates") + dim("  a model and a thinking level under a name"),
+    ];
+    for (const template of templates) {
+      const users = SEATS.filter((seat) => Object.values(slots[seat]).includes(template.id));
+      const notes = [
+        users.length ? `used by ${users.join(", ")}` : "",
+        this.#models && !this.#models.includes(template.model) ? "pi does not offer this model now" : "",
+      ].filter(Boolean);
+      rows.push({
+        lead: `  ${labelOf(template, templates)}${notes.length ? dim(`  ${notes.join("; ")}`) : ""}  `,
+        buttons: [
+          { label: "Edit", press: () => this.#form(template) },
+          {
+            label: this.#removing === template.id ? "Press again to remove" : "Remove",
+            press: (armed) => {
+              if (armed === template.id) this.#write({ removeTemplate: template.id });
+              else this.#removing = template.id;
+            },
+          },
+        ],
+      });
+    }
+    rows.push({ lead: "  ", buttons: [{ label: "+ New template", press: () => this.#form() }] });
+    rows.push("", bold("Roles") + dim("  the backup takes over when the main model fails"));
+    for (const seat of SEATS) {
+      const button = (slot: Slot): Button => ({
+        label: `${(seat === "debugger" && DEBUGGER_NAMES[slot]) || PLACE_NAMES[slot]}: ${named(slots[seat][slot])}`,
+        press: () => this.#place(seat, slot),
+      });
+      const pairs: Slot[][] = seat === "debugger" ? [["main", "main2"], ["backup", "backup2"]] : [["main", "backup"]];
+      pairs.forEach((pair, at) => rows.push({ lead: `  ${(at ? "" : seat).padEnd(10)} `, buttons: pair.map(button) }));
+    }
+    if (debuggerIncomplete(settings)) rows.push(yellow("  Set both debugger A and B, or neither: until then no debugger can be started."));
+    rows.push("", bold("Limits"));
+    for (const [name, text] of LIMIT_NAMES) {
+      const value = limits[name];
+      rows.push({
+        lead: `  ${text.padEnd(36)}${String(value).padStart(4)}  `,
+        buttons: [
+          { label: "-", press: () => this.#write({ limits: { [name]: Math.max(1, value - 1) } }) },
+          { label: "+", press: () => this.#write({ limits: { [name]: value + 1 } }) },
+        ],
+      });
+    }
+    return rows;
+  }
+
+  /** Opens the form for a new template, or for one that is there. */
+  #form(template?: Template): void {
+    const draft = { id: template?.id, model: template?.model, thinking: template?.thinking };
+    const name = new Input({ prompt: "  > ", placeholder: "empty: named after the model and level", placeholderStyle: dim });
+    name.setValue(template?.name ?? "");
+    const save = () => {
+      if (!draft.model) return this.tell("Choose a model first.", "error");
+      const made = { id: draft.id, model: draft.model, thinking: draft.thinking, name: name.getValue() };
+      if (this.#write({ template: made })) this.#views.pop();
+    };
+    this.#views.push({
+      row: 0,
+      button: 0,
+      field: name,
+      rows: (width) => [
+        bold(draft.id ? "Change a template" : "New template"),
+        ...(this.#notice ? [(this.#notice.tone === "error" ? red : yellow)(this.#notice.text)] : []),
+        "",
+        {
+          lead: "  Model     ",
+          buttons: [{ label: draft.model ?? "choose", press: () => this.#pickModel((model) => (draft.model = model)) }],
+        },
+        {
+          lead: "  Thinking  ",
+          buttons: [
+            {
+              label: draft.thinking ?? "default",
+              press: () =>
+                this.#pick(
+                  "Thinking level",
+                  () => ["default", ...LEVELS].map((level) => ({ label: level, value: level })),
+                  (level) => (draft.thinking = level === "default" ? undefined : level),
+                ),
+            },
+          ],
+        },
+        "",
+        "  Name (just type it)",
+        ...name.render(width),
+        "",
+        { lead: "  ", buttons: [{ label: "Save", press: save }, { label: "Cancel", press: () => this.#back() }] },
+      ],
+    });
+  }
+
+  /** Lets the user choose one of the models of pi. */
+  #pickModel(take: (model: string) => void): void {
+    this.#pick(
+      "Model",
+      () => {
+        if (!this.#models) return "Asking pi for its models...";
+        if (!this.#models.length) return "pi offers no model. Log in to one with pi first.";
+        return this.#models.map((model) => ({ label: model, value: model }));
+      },
+      take,
+    );
+  }
+
+  /** Lets the user choose the template of one place. */
+  #place(seat: Seat, slot: Slot): void {
+    if (!this.#store.read().templates.length) return this.tell("Make a template first.", "error");
+    const place = (seat === "debugger" && DEBUGGER_NAMES[slot]) || PLACE_NAMES[slot];
+    this.#pick(
+      `${seat}: ${place}`,
+      () => {
+        const { templates } = this.#store.read();
+        return [{ label: "none", value: "" }, ...templates.map((each) => ({ label: labelOf(each, templates), value: each.id }))];
+      },
+      (id) => this.#write({ roles: { [seat]: { [slot]: id || null } } }),
+    );
+  }
+
+  /**
+   * Shows a list to choose from, with a search.
+   *
+   * @param title - what is chosen
+   * @param options - the list, or a line that says why there is none
+   * @param take - gets the value of the chosen one
+   */
+  #pick(title: string, options: () => Option[] | string, take: (value: string) => void): void {
+    const filter = new Input({ prompt: "  > ", placeholder: "type to search", placeholderStyle: dim });
+    this.#views.push({
+      // Row 0 is "Back"; Enter has to take the first find.
+      row: 1,
+      button: 0,
+      field: filter,
+      searches: true,
+      rows: (width) => {
+        const all = options();
+        const words = filter.getValue().toLowerCase().split(/\s+/).filter(Boolean);
+        const found = typeof all === "string" ? [] : all.filter(({ label }) => words.every((word) => label.toLowerCase().includes(word)));
+        return [
+          { lead: `${bold(title)}  `, buttons: [{ label: "Back (Esc)", press: () => this.#back() }] },
+          ...filter.render(width),
+          ...(typeof all === "string" ? [`  ${all}`] : []),
+          ...found.map(({ label, value }) => ({
+            lead: "  ",
+            buttons: [{ label, plain: true, press: () => { this.#views.pop(); take(value); } }],
+          })),
+        ];
+      },
+    });
+  }
+}

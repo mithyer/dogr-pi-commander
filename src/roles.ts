@@ -242,7 +242,7 @@ export function labelOf(template: Template, all: Template[]): string {
  * @returns the settings that count from now on
  * @throws Error when the change or the file has a mistake; nothing is written then
  */
-// TEST:settings.test.ts[set, template, refused]
+// TEST:roles.test.ts[write]
 export function writeSettings(file: string, change: any): Settings {
   // Reading checks the file first: a file with a mistake is not overwritten.
   const before = readSettings(file);
@@ -277,7 +277,7 @@ export function writeSettings(file: string, change: any): Settings {
   // The result is checked as a whole: a change can be fine by itself and break what was there, like two equal debugger models.
   const after = checked(next, "the change");
   mkdirSync(dirname(file), { recursive: true });
-  // A name of its own: the commander and Dogr Desktop may write at the same time.
+  // A name of its own: two commanders may write at the same time.
   const draft = `${file}.${process.pid}.new`;
   writeFileSync(draft, `${JSON.stringify(next, null, 2)}\n`);
   renameSync(draft, file);
@@ -301,21 +301,6 @@ function withTemplate(list: any[], wanted: unknown, known: Template[], wrong: (w
   const { thinking: _level, name: _name, ...rest } = old;
   const made = { ...rest, model, ...(level !== undefined ? { thinking: level } : {}), ...(given !== undefined ? { name: given } : {}) };
   return id === undefined ? [...list, made] : list.map((each) => (each === old ? made : each));
-}
-
-/**
- * Reads the models out of the table that `pi --list-models` prints.
- *
- * @param table - the output
- * @returns the models as `provider/id`, sorted
- */
-// TEST:settings.test.ts[models]
-export function listedModels(table: string): string[] {
-  const rows = table.split("\n").map((line) => line.trim().split(/\s+/));
-  const head = rows.findIndex(([first, second]) => first === "provider" && second === "model");
-  // Without the head this is a message and not the table.
-  if (head < 0) return [];
-  return rows.slice(head + 1).map(([provider, id]) => `${provider}/${id}`).filter(isModelName).sort();
 }
 
 /**
