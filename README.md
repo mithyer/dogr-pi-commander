@@ -43,6 +43,12 @@ dgrm
 runs pi without your own
 extensions, skills and MCP servers, because any of them could bring a tool that writes.
 
+`dgrm` goes on with the last conversation it had in the space; `dgrm --new`, or Ctrl+N twice in the window, begins another one. On
+dogr-backend the terminal also starts it again after the backend or the computer restarted, unless you closed it yourself. It then
+shows what happened meanwhile and waits for you: nothing is started by itself, and the agents do not come back. This needs a terminal
+that the backend keeps, as those of Dogr Desktop are, and `dgrm`, `node` and `pi` on the `PATH` of your login shell. Variables that
+you set only in the shell where you ran `dgrm`, such as `DOGR_PI`, are not there then.
+
 The commander has its own window: the conversation, a card that says what it sees and who it gives what, cards with buttons for
 questions, and a box for plain text. There are no commands. Click the buttons or choose with the arrows and Enter. Escape stops the
 commander, Ctrl+N (twice) starts a new conversation.
@@ -92,7 +98,7 @@ is used only after you agreed.
 
 When none of the commander's own models answers, it tries all of them again after 1, 3 and 10 minutes, and then waits for a message from
 you. After the commander went on with another of its models, your next message goes to the model from before again. `dgrm` starts with
-its first model, unless you name one or continue a session.
+its first model, also when it goes on with a conversation, unless you name a model or pick a session with `--session` or `--continue`.
 
 The limits are on the same page. Only your clicks and keys change these settings: the commander has no tool for it. All commanders of a
 computer share them. An agent takes them when it starts; the commander itself moves to its new first model at once.

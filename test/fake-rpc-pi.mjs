@@ -12,6 +12,8 @@ const say = (text) => {
 
 note({ args: process.argv.slice(2) });
 let rest = "";
+/** How many conversations there were. */
+let sessions = 1;
 process.stdin.on("data", (piece) => {
   const lines = (rest + piece).split("\n");
   rest = lines.pop();
@@ -19,7 +21,12 @@ process.stdin.on("data", (piece) => {
     const record = JSON.parse(line);
     note(record);
     if (record.type === "get_messages") send({ type: "response", command: "get_messages", success: true, data: { messages: [] } });
-    else if (record.type === "get_available_models") {
+    else if (record.type === "get_state") {
+      send({ type: "response", command: "get_state", success: true, data: { sessionFile: `/made-up/session-${sessions}.jsonl` } });
+    } else if (record.type === "new_session") {
+      sessions++;
+      send({ type: "response", command: "new_session", success: true, data: { cancelled: false } });
+    } else if (record.type === "get_available_models") {
       const models = [{ provider: "local", id: "strong" }, { provider: "local", id: "fast" }];
       send({ type: "response", command: "get_available_models", success: true, data: { models } });
     } else if (record.type === "set_model") send({ type: "response", command: "set_model", success: true, data: {} });

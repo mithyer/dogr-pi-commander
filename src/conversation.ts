@@ -82,8 +82,14 @@ export function sessionsFolder(agentDir: string, cwd: string): string {
   return join(agentDir, "sessions", `--${cwd.replace(/^[/\\]/, "").replace(/[/\\:]/g, "-")}--`);
 }
 
-/** The folder a session file was made in, or nothing when the file is no session of pi. */
-function folderOf(path: string): string | undefined {
+/**
+ * Reads the folder a session file was made in.
+ *
+ * @param path - the session file
+ * @returns the folder, or undefined when the file cannot be read or is no session of pi
+ */
+// TEST:resume.test.ts[lastConversation], conversation.test.ts
+export function folderOf(path: string): string | undefined {
   if (!path.endsWith(".jsonl")) return undefined;
   try {
     if (!statSync(path).isFile()) return undefined;

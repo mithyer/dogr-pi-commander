@@ -7,14 +7,24 @@ import { fileURLToPath } from "node:url";
 import { type Claim, claimSpace, releaseSpace } from "../src/claim.ts";
 import { processRuns } from "../src/crew.ts";
 import { OLDEST_PI, handOver, isSupportedPi, piArguments, withPreferred } from "../src/launch.ts";
+import {
+  conversationFile,
+  lastConversation,
+  rememberConversation,
+  restartCommand,
+  takeNew,
+  withConversation,
+} from "../src/resume.ts";
 import { readSettings, settingsFile } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
+import type { runUi } from "../src/ui/run.ts";
 
 /** Printed for `--help`. */
-const HELP = `Usage: dgrm [--provider NAME] [--model PATTERN] [--thinking LEVEL] [--session ID | --continue]
+const HELP = `Usage: dgrm [--provider NAME] [--model PATTERN] [--thinking LEVEL] [--new | --session ID | --continue]
 
-Starts the commander of the space this terminal is in. A space has at most one. Without a model or a session among the options it takes
-the first model that was set for the commander.
+Starts the commander of the space this terminal is in. A space has at most one. It goes on with the last conversation it had in this
+space; --new begins another one. Without a model, --session or --continue among the options it takes the first model that was set for
+the commander.
 
 In a terminal it shows a window of its own: the conversation, buttons and a box for plain text. There are no commands in it. The
 models and the limits are set behind its "Models" button.
@@ -50,7 +60,7 @@ function runPi(program: string, args: string[], env: NodeJS.ProcessEnv): Promise
  * @returns the function that runs pi behind the window
  * @throws Error when the packages are not installed
  */
-async function ownWindow(): Promise<typeof runPi> {
+async function ownWindow(): Promise<typeof runUi> {
   try {
     return (await import("../src/ui/run.ts")).runUi;
   } catch (error) {
@@ -73,14 +83,20 @@ async function main(extra: string[]): Promise<number> {
   }
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
   const [preferred] = readSettings(settingsFile(process.env)).roles.commander;
-  const args = piArguments(at("../extensions/commander.ts"), at("../prompts/commander.md"), withPreferred(extra, preferred));
+  const { fresh, options } = takeNew(extra);
+  // The preferred model is added before the last conversation: going on with that one does not mean to keep its model.
+  const chosen = withPreferred(options, preferred);
+  const build = (more: string[]) => piArguments(at("../extensions/commander.ts"), at("../prompts/commander.md"), more);
+  // Options that are not allowed are refused here, before anything is claimed.
+  build(chosen);
 
   // Everything that can be refused is checked before the claim, so that a refusal leaves nothing behind.
   const program = process.env.DOGR_PI || "pi";
   const asked = spawnSync(program, ["--version"], { encoding: "utf8", timeout: 20_000 });
   if (asked.error) throw new Error(`pi cannot be started: ${asked.error.message}`);
   if (!isSupportedPi(`${asked.stdout}${asked.stderr}`)) throw new Error(`pi ${OLDEST_PI} or newer is needed.`);
-  const run = process.stdin.isTTY && process.stdout.isTTY ? await ownWindow() : runPi;
+  // Without a terminal pi runs with its own streams: there is nothing to tell the terminal and no way to ask pi for its session.
+  const run: typeof runUi = process.stdin.isTTY && process.stdout.isTTY ? await ownWindow() : runPi;
 
   const scope = await openScope(process.env);
   const mine: Claim = { terminal: scope.terminal, pid: process.pid, token: randomUUID(), since: Date.now() };
@@ -88,10 +104,17 @@ async function main(extra: string[]): Promise<number> {
   await claimSpace(
     scope.claimDoc(),
     mine,
-    async (holder) => processRuns(holder.pid) && (await scope.terminalExists(holder.terminal)),
+    // The time tells a commander from a later program with the same process id, as after a restart of the computer.
+    async (holder) => processRuns(holder.pid, holder.since) && (await scope.terminalExists(holder.terminal)),
   );
   try {
-    return await run(program, args, handOver(scope.home, mine.token));
+    const file = conversationFile(process.env, scope.key);
+    const args = build(withConversation(chosen, fresh ? undefined : lastConversation(file)));
+    const resume = {
+      argv: restartCommand(at("./dgrm.js"), options),
+      remember: (session: string) => rememberConversation(file, session),
+    };
+    return await run(program, args, handOver(scope.home, mine.token), undefined, resume);
   } finally {
     await releaseSpace(scope.claimDoc(), mine.token).catch((error: Error) => {
       // Not fatal: the next commander sees that this process is gone and takes the space over.

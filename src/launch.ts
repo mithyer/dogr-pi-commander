@@ -102,6 +102,9 @@ export function agentCommand(start: AgentStart, env: Env): string[] {
   const handed = ["PATH", "PI_CODING_AGENT_DIR"].flatMap((name) => (env[name] ? [`${name}=${env[name]}`] : []));
   return [
     "/usr/bin/env",
+    // Without the token pi does not ask the terminal to bring it back after a restart. It would come back without the extension of the
+    // commander, and so without its refusals; an agent is not to come back by itself.
+    ...["-u", "OSC7577_TOKEN"],
     ...handed,
     `${TASK_VAR}=${start.task}`,
     start.pi,

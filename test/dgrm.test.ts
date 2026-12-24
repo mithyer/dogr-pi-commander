@@ -9,6 +9,8 @@ import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { Env } from "../src/backend.ts";
+import { conversationFile, rememberConversation } from "../src/resume.ts";
+import { openScope } from "../src/scope.ts";
 import { type Rig, rig } from "./fixture.ts";
 
 /** Starts dgrm and collects what it says until it ends. */
@@ -113,5 +115,35 @@ test("old Node.js: the last part of the version counts too", (t) => {
     const pretend = `data:text/javascript,Object.defineProperty(process, "version", { value: "${version}" })`;
     const { status } = spawnSync(process.execPath, ["--import", pretend, join(dir, "bin", "dgrm.js")], { encoding: "utf8" });
     assert.equal(status, works ? 0 : 1, version);
+  }
+});
+
+test("dgrm: goes on with the last conversation of the space, unless a new one is wanted", async () => {
+  const r = rig();
+  const env = { ...r.env, XDG_STATE_HOME: join(r.dir, "state") };
+  try {
+    writeFileSync(join(r.dir, "stop"), "0");
+    const run = async (args: string[] = []) => {
+      rmSync(join(r.dir, "pi.json"), { force: true });
+      assert.equal((await start(env, args).ended).code, 0);
+      return (await piOf(r)).args as string[];
+    };
+    assert.ok(!(await run()).includes("--session"), "nothing to go on with yet");
+
+    // The window remembers the session; without a terminal the test does it in its place.
+    const { key } = await openScope(env);
+    const session = join(r.dir, "one.jsonl");
+    writeFileSync(session, `${JSON.stringify({ type: "session", version: 3, id: "made-up", cwd: r.dir })}\n`);
+    rememberConversation(conversationFile(env, key), session);
+
+    assert.deepEqual((await run()).slice(-2), ["--session", session]);
+    const fresh = await run(["--new"]);
+    assert.ok(!fresh.includes("--session") && !fresh.includes("--new"));
+
+    const refused = await start(env, ["--new", "--continue"]).ended;
+    assert.equal(refused.code, 1);
+    assert.match(refused.said, /--new and --continue cannot be used together/);
+  } finally {
+    r.remove();
   }
 });

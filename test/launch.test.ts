@@ -35,7 +35,7 @@ test("takeOver: reads what handOver wrote, and refuses a pi that was started by 
 test("agentCommand: hands on what pi needs, and nothing that could be a secret", () => {
   const start = { pi: "pi", extension: "/w.ts", prompts: ["/a.md", "/c.md"], role: "coder", task: "/tasks/c1", choice: { model: "a/b", thinking: "high" } } as const;
   const command = agentCommand({ ...start, prompts: [...start.prompts] }, { PATH: "/bin", HOME: "/home/x", SOME_API_KEY: "made-up" });
-  assert.deepEqual(command.slice(0, 4), ["/usr/bin/env", "PATH=/bin", "DOGR_COMMANDER_TASK=/tasks/c1", "pi"]);
+  assert.deepEqual(command.slice(0, 6), ["/usr/bin/env", "-u", "OSC7577_TOKEN", "PATH=/bin", "DOGR_COMMANDER_TASK=/tasks/c1", "pi"]);
   assert.ok(!command.join(" ").includes("made-up"));
   for (const flag of ["-ne", "-ns", "--no-mcp", "--no-approve"]) assert.ok(command.includes(flag), flag);
   assert.deepEqual(command.slice(-8), ["--append-system-prompt", "/a.md", "--append-system-prompt", "/c.md", "--model", "a/b", "--thinking", "high"]);

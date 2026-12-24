@@ -3,7 +3,7 @@
 import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import { StringDecoder } from "node:string_decoder";
-import type { Terminal } from "@earendil-works/pi-tui";
+import { type Terminal, formatProgramResume, formatProgramResumeClear, takeProgramResumeToken } from "@earendil-works/pi-tui";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
 import { Screen } from "./screen.ts";
 import { type PiRecord, Talk, clean } from "./talk.ts";
@@ -13,6 +13,14 @@ const END_WITHIN = 5000;
 
 /** How much of what pi writes beside its records is kept, to say why it ended. */
 const KEPT = 2000;
+
+/** What lets the commander come back as it was after its terminal restarted. */
+export interface Resume {
+  /** The command that starts this commander again. */
+  argv: string[];
+  /** Keeps the session file of the conversation that runs now. */
+  remember(session: string): void;
+}
 
 /**
  * Splits a stream of JSON lines. Only the line feed ends a line: the separators of Unicode are valid inside JSON texts.
@@ -58,11 +66,14 @@ export function asText(text: string): string {
  * @param args - its arguments
  * @param env - variables to add to the environment
  * @param terminal - where to draw, when it is not the terminal of this process
+ * @param resume - given when the commander is to come back after a restart of the terminal
  * @returns the exit status
  */
 // TEST:ui.test.ts[window]
-export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, terminal?: Terminal): Promise<number> {
+export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, terminal?: Terminal, resume?: Resume): Promise<number> {
   return new Promise((resolve, reject) => {
+    // Taken before pi starts: a program that inherits it could register a command of its own in place of this one.
+    const token = resume ? takeProgramResumeToken() : undefined;
     const child = spawn(program, [...args, "--mode", "rpc"], { env: { ...process.env, ...env } });
     const talk = new Talk();
     const file = settingsFile({ ...process.env, ...env });
@@ -82,6 +93,27 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
     };
     const send = (record: PiRecord) => {
       if (child.stdin.writable) child.stdin.write(`${JSON.stringify(record)}\n`);
+    };
+    /** Tells the terminal which command to run after it restarts; without one, to run none. */
+    const tellTerminal = (argv?: string[]) => {
+      if (!token) return;
+      const sender = { token, pid: process.pid, time: Math.floor(Date.now() / 1000) };
+      const report = (argv && formatProgramResume({ argv, cwd: process.cwd() }, sender)) || formatProgramResumeClear(sender);
+      if (terminal) terminal.write(report);
+      else process.stdout.write(report);
+    };
+    /** Asks pi which conversation runs, so that it can be remembered. */
+    const askSession = () => {
+      if (resume) send({ id: "state", type: "get_state" });
+    };
+    /** Keeps what pi answered to {@link askSession}. */
+    const remember = (session: unknown) => {
+      if (typeof session !== "string") return;
+      try {
+        resume?.remember(session);
+      } catch (error) {
+        talk.note(`This conversation will not come back by itself: ${clean((error as Error).message)}`, "error");
+      }
     };
     const quit = () => {
       if (ending) return;
@@ -118,7 +150,12 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
           screen.update();
         },
         answer: (question, at) => answer(at, question),
-        quit,
+        // The user ends the commander, so the terminal must not bring it back. After a signal it may: the terminal or the computer
+        // ends then, not the wish for a commander.
+        quit: () => {
+          tellTerminal();
+          quit();
+        },
         models: () => send({ id: "models", type: "get_available_models" }),
         use: (choice) => {
           wanted = choice;
@@ -163,6 +200,8 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
             // Shown on the page already.
           } else if (!record.success) talk.note(`Not done: ${clean(record.error)}`, "error");
           else if (record.command === "get_messages") talk.load(record.data.messages);
+          else if (record.command === "get_state") remember(record.data.sessionFile);
+          else if (record.command === "new_session") askSession();
         } else {
           const reply = talk.apply(record);
           if (reply) send(reply);
@@ -190,8 +229,10 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
       resolve(status);
     });
 
+    tellTerminal(resume?.argv);
     screen.start();
     // What an earlier conversation held, when pi goes on with one.
     send({ id: "history", type: "get_messages" });
+    askSession();
   });
 }

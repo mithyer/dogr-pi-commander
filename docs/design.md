@@ -89,6 +89,24 @@ without the desktop. The price: it is in English only, and a commander has to ru
 **Checked** on herdr-core with a made-up model, backend and agent: the window draws, a click on a button answers the question, a
 text that begins with a slash reaches the model, and Ctrl+D ends the commander.
 
+### Coming back (owner's decision of 2026-12-24)
+
+A space and its commander belong together: what is bound is the **conversation**, not a process that must always run.
+
+- `dgrm` goes on with the last conversation of the space. It keeps the path of pi's session file in `conversation.json`, next to the
+  tasks; the window asks pi for it at the start and after a new conversation. A file pi never wrote, or whose folder is gone, is
+  not gone on with. `--new` begins another one.
+- The window tells the terminal to run `dgrm` again after a restart (the Program Resume Protocol, OSC 7577, with the token
+  `OSC7577_TOKEN`). pi in `--mode rpc` reports nothing, so this is `dgrm`'s job. When the user closes the commander the report is taken
+  back; after a signal it stays.
+- Restarting only shows what happened. The agents get their terminals without the token, so their pi does not come back: it would
+  return without the worker extension, and so without its refusals.
+- A claim counts as left behind also when its process id now belongs to a later program, as after a reboot.
+
+**Checked** on 2026-12-24 with a scratch dogr-backend and stand-ins for pi: after `dgrn server stop` and `start` the terminal ran
+`dgrm` again, which took the space over and passed `--session`; after Ctrl+D a restart left a plain shell. The real pi 1.11.0 accepts
+the session file in `--mode rpc` and works in the folder of the session. Not checked: a real reboot of the computer, herdr-core.
+
 ## 4. Scope (proposed)
 
 In Dogr a worktree is a space of its own. "Only its space" and "works with worktrees" therefore need one definition:

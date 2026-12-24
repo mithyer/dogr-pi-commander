@@ -10,7 +10,7 @@ import { fileURLToPath } from "node:url";
 import { type Terminal, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { readSettings } from "../src/roles.ts";
 import { ModelsPage } from "../src/ui/models.ts";
-import { asText, records, runUi } from "../src/ui/run.ts";
+import { type Resume, asText, records, runUi } from "../src/ui/run.ts";
 import { Buttons, Card } from "../src/ui/screen.ts";
 
 /** A terminal that keeps what is written to it and lets a test press keys. */
@@ -50,14 +50,14 @@ async function until(true_: () => boolean, what: string): Promise<void> {
 }
 
 /** Starts the window over the stand-in and returns what a test needs. */
-function open(t: TestContext) {
+function open(t: TestContext, resume?: Resume) {
   const dir = mkdtempSync(join(tmpdir(), "dgrm-ui-"));
   const terminal = new Memory();
   const pi = fileURLToPath(new URL("fake-rpc-pi.mjs", import.meta.url));
   // Never the settings of the person who runs the test.
   const settings = join(dir, "settings.json");
   writeFileSync(settings, JSON.stringify({ templates: [{ id: "m1", model: "local/strong", thinking: "high" }] }));
-  const ended = runUi(process.execPath, [pi], { FAKE_DIR: dir, DOGR_COMMANDER_CONFIG: settings }, terminal);
+  const ended = runUi(process.execPath, [pi], { FAKE_DIR: dir, DOGR_COMMANDER_CONFIG: settings }, terminal, resume);
   t.after(async () => {
     // Ctrl+D is not taken on the models page. Escape goes one step back, so leave a list, a form and the page.
     for (let step = 0; step < 3; step++) terminal.press("\x1b");
@@ -160,6 +160,27 @@ test("window: a click on a button of the models page reaches the button under th
   // A press and a release of the left button, as a terminal reports them (counted from 1).
   for (const end of ["M", "m"]) terminal.press(`\x1b[<0;${column + 1};${row + 1}${end}`);
   await until(() => terminal.text.includes("Thinking"), "the form of a new template is open");
+});
+
+test("window: the conversation is remembered and the terminal told how to come back, until the user quits", async (t) => {
+  process.env.OSC7577_TOKEN = "made-up";
+  const remembered: string[] = [];
+  const { terminal, ended } = open(t, { argv: ["/opt/dgrm.js"], remember: (session) => remembered.push(session) });
+  /** The reports to the terminal so far, each without its signature. */
+  const reports = () => [...terminal.written.matchAll(/\x1b\]7577;pid=\d+:time=\d+:(.*?):mac=/g)].map((report) => report[1]!);
+  await until(() => remembered.length === 1, "the session is remembered");
+  assert.equal(process.env.OSC7577_TOKEN, undefined, "pi does not get the token");
+  assert.equal(reports().length, 1);
+  assert.ok(reports()[0]!.startsWith(`argv=${Buffer.from("/opt/dgrm.js").toString("base64")}:cwd=`));
+
+  terminal.press("\x0e");
+  terminal.press("\x0e");
+  await until(() => remembered.length === 2, "the new conversation is remembered");
+  assert.deepEqual(remembered, ["/made-up/session-1.jsonl", "/made-up/session-2.jsonl"]);
+
+  terminal.press("\x04");
+  await ended;
+  assert.equal(reports().at(-1), "clear=1");
 });
 
 test("records: pieces are put together, and only a line feed ends a record", () => {
