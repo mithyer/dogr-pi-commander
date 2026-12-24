@@ -30,14 +30,13 @@ Every agent runs in a pane of its own, so you can watch it and take over at any 
 You need Node.js 22.19 or newer, pi 1.11.0 or newer with a model you are logged in to, and a pane of a space in Dogr Desktop.
 
 ```sh
-git clone https://github.com/mithyer/dogr-pi-commander.git
-cd dogr-pi-commander
-npm install --omit=dev --ignore-scripts
-mkdir -p ~/.local/bin && ln -s "$PWD/bin/dgrm.js" ~/.local/bin/dgrm
+curl -fsSL https://raw.githubusercontent.com/mithyer/dogr-pi-commander/main/install.sh | sh
 dgrm
 ```
 
-`~/.local/bin` has to be on the `PATH` of your login shell. Dogr Desktop looks for `dgrm`, `node` and `pi` there, too.
+[install.sh](install.sh) puts the program into `~/.local/share/dogr-pi-commander` and links `~/.local/bin/dgrm` to it; run it again
+to update. It edits no shell profile. `~/.local/bin` has to be on the `PATH` of your login shell; Dogr Desktop looks for `dgrm`,
+`node` and `pi` there, too. From a clone instead: `npm install --omit=dev --ignore-scripts` and link `bin/dgrm.js` yourself.
 
 `dgrm --help` lists the options. Close the commander with Ctrl+D (or Ctrl+C twice) and the space is free again. The start command
 runs pi without your own
