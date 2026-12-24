@@ -49,6 +49,19 @@ which model it uses or what it installs. The `AGENTS.md` files are still read.
 the user's `models.json` stay available with `-ne` (checked). The user's extensions are left out because any of them could bring a
 tool that writes; for the agents, single ones can be allowed per role.
 
+**Apart from the user's own pi** (owner's requirement of 2026-12-24): the commander is there only when `dgrm` runs.
+
+- Nothing is written to `~/.pi/agent`. The extension is loaded with `-e` for this one run, and the settings are in
+  `~/.config/dogr-pi-commander`.
+- `package.json` says `"pi": { "extensions": [] }`, so `pi install` of this repository adds nothing. Without it pi loaded the
+  `extensions` and `prompts` folders of an installed copy, and did not start at all, because the worker extension refuses to run
+  outside of an agent (seen with pi 1.11.0, `test/package.test.ts`).
+- The commander's conversations go to `~/.local/state/dogr-pi-commander/<space>/conversations` (`--session-dir`). In pi's usual
+  folder `pi --continue` and `/resume` in the same project would take them up, without the commander's extension.
+  **Checked** with pi 1.11.0, a made-up model and the same arguments.
+- The conversations of the agents stay in pi's usual folder: Dogr Desktop's conversation panel and Collie's chat view read them
+  there. So the user's own `pi --continue` in that project can still take up an agent's conversation.
+
 Both extensions come in one package and need a pi version they were tested with; the start command checks it. The worker extension
 does three things:
 

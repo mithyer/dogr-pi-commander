@@ -28,16 +28,18 @@ const ALLOWED = new Map([
 /**
  * Builds the arguments of pi. The fixed ones take every tool away that could write and keep the project's own files and the user's
  * added prompts out of the commander; other options are refused, because one like `--extension` or `--tools` would bring a tool back.
+ * The conversations go into a folder of their own, so that the person's pi never goes on with one of them.
  * `--resume` is refused too: its list is a screen of pi, which the window of the commander cannot show.
  *
  * @param extension - the path of the commander extension
  * @param prompt - the path of the system prompt
+ * @param sessions - the folder of the commander's conversations
  * @param extra - the options the person added
  * @returns the arguments
  * @throws Error for an option that is not allowed
  */
 // TEST:launch.test.ts[piArguments]
-export function piArguments(extension: string, prompt: string, extra: string[]): string[] {
+export function piArguments(extension: string, prompt: string, sessions: string, extra: string[]): string[] {
   for (let i = 0; i < extra.length; i++) {
     const option = extra[i]!;
     const takesValue = ALLOWED.get(option);
@@ -51,7 +53,7 @@ export function piArguments(extension: string, prompt: string, extra: string[]):
   }
   // An empty text to add stops pi from looking for APPEND_SYSTEM.md, which a repository could bring.
   const alone = ["--system-prompt", prompt, "--append-system-prompt", ""];
-  return ["-ne", "-ns", "-nbt", "--no-mcp", "--no-approve", "--no-prompt-templates", "-e", extension, ...alone, ...extra];
+  return ["-ne", "-ns", "-nbt", "--no-mcp", "--no-approve", "--no-prompt-templates", "-e", extension, ...alone, "--session-dir", sessions, ...extra];
 }
 
 /**

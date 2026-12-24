@@ -46,6 +46,19 @@ export function conversationFile(env: Env, key: string): string {
 }
 
 /**
+ * Names the folder of the commander's own conversations. Without it pi keeps them with the person's conversations of the same
+ * project, where a plain `pi --continue` would go on with the commander's.
+ *
+ * @param env - the environment
+ * @param key - the key of the space
+ * @returns the path
+ */
+// TEST:dgrm.test.ts[claims the space]
+export function conversationsPlace(env: Env, key: string): string {
+  return join(tasksPlace(env, key), "conversations");
+}
+
+/**
  * Reads which conversation the commander of a space had last.
  *
  * @param file - the file of {@link conversationFile}

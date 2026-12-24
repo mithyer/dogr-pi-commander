@@ -9,7 +9,7 @@ import { test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { Env } from "../src/backend.ts";
-import { conversationFile, rememberConversation } from "../src/resume.ts";
+import { conversationFile, conversationsPlace, rememberConversation } from "../src/resume.ts";
 import { openScope } from "../src/scope.ts";
 import { type Rig, rig } from "./fixture.ts";
 
@@ -44,6 +44,9 @@ test("dgrm: claims the space, starts pi locked down, refuses a second one, and g
     const pi = await piOf(r);
     assert.deepEqual(pi.args.slice(0, 7), ["-ne", "-ns", "-nbt", "--no-mcp", "--no-approve", "--no-prompt-templates", "-e"]);
     assert.deepEqual(pi.args.slice(-2), ["--model", "made/up"]);
+    // The commander's conversations stay out of pi's usual folder, where a plain `pi --continue` would pick them up.
+    const { key } = await openScope(r.env);
+    assert.equal(pi.args[pi.args.indexOf("--session-dir") + 1], conversationsPlace(r.env, key));
     assert.deepEqual([pi.machine, pi.space], ["local", "sp-home"]);
     assert.equal(holder(r).token, pi.token);
 

@@ -48,6 +48,10 @@ shows what happened meanwhile and waits for you: nothing is started by itself, a
 that the backend keeps, as those of Dogr Desktop are, and `dgrm`, `node` and `pi` on the `PATH` of your login shell. Variables that
 you set only in the shell where you ran `dgrm`, such as `DOGR_PI`, are not there then.
 
+The commander is not part of your own pi. Nothing is put into `~/.pi/agent`: `dgrm` loads the extension with `-e` for its own run only,
+and `pi install` of this repository adds nothing. Its conversations are kept in `~/.local/state/dogr-pi-commander`, so `pi --continue`
+and `/resume` in your project do not show them.
+
 The commander has its own window: the conversation, a card that says what it sees and who it gives what, cards with buttons for
 questions, and a box for plain text. There are no commands. Click the buttons or choose with the arrows and Enter. Escape stops the
 commander, Ctrl+N (twice) starts a new conversation.

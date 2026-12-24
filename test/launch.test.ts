@@ -7,18 +7,19 @@ test("piArguments: the fixed options are always there", () => {
   const fixed = [
     ...["-ne", "-ns", "-nbt", "--no-mcp", "--no-approve", "--no-prompt-templates", "-e", "/x.ts"],
     ...["--system-prompt", "/p.md", "--append-system-prompt", ""],
+    ...["--session-dir", "/s"],
   ];
-  assert.deepEqual(piArguments("/x.ts", "/p.md", []), fixed);
-  assert.deepEqual(piArguments("/x.ts", "/p.md", ["--model", "a/b", "--continue"]), [...fixed, "--model", "a/b", "--continue"]);
+  assert.deepEqual(piArguments("/x.ts", "/p.md", "/s", []), fixed);
+  assert.deepEqual(piArguments("/x.ts", "/p.md", "/s", ["--model", "a/b", "--continue"]), [...fixed, "--model", "a/b", "--continue"]);
 });
 
 test("piArguments: an option that could bring a tool back is refused", () => {
   for (const option of ["-e", "--extension", "--tools", "-t", "--skill", "--system-prompt", "a prompt", "--resume", "--mode"]) {
-    assert.throws(() => piArguments("/x.ts", "/p.md", [option, "y"]), /not allowed/, option);
+    assert.throws(() => piArguments("/x.ts", "/p.md", "/s", [option, "y"]), /not allowed/, option);
   }
   // The value of an allowed option must not hide another option.
-  assert.throws(() => piArguments("/x.ts", "/p.md", ["--model", "--tools"]), /needs a value/);
-  assert.throws(() => piArguments("/x.ts", "/p.md", ["--model"]), /needs a value/);
+  assert.throws(() => piArguments("/x.ts", "/p.md", "/s", ["--model", "--tools"]), /needs a value/);
+  assert.throws(() => piArguments("/x.ts", "/p.md", "/s", ["--model"]), /needs a value/);
 });
 
 test("isSupportedPi: compares numbers, not texts", () => {

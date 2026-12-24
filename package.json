@@ -8,6 +8,9 @@
   "bin": {
     "dgrm": "bin/dgrm.js"
   },
+  "pi": {
+    "extensions": []
+  },
   "engines": {
     "node": ">=22.19.0"
   },

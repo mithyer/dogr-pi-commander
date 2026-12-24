@@ -1,20 +1,14 @@
 // The start command, loaded by dgrm.js: claims the space of this terminal, runs pi as its commander, and gives the space back afterwards.
 
 import { spawn, spawnSync } from "node:child_process";
+import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
 import { fileURLToPath } from "node:url";
 import { type Claim, claimSpace, releaseSpace } from "../src/claim.ts";
 import { processRuns } from "../src/crew.ts";
 import { OLDEST_PI, handOver, isSupportedPi, piArguments, withPreferred } from "../src/launch.ts";
-import {
-  conversationFile,
-  lastConversation,
-  rememberConversation,
-  restartCommand,
-  takeNew,
-  withConversation,
-} from "../src/resume.ts";
+import { conversationFile, conversationsPlace, lastConversation, rememberConversation, restartCommand, takeNew, withConversation } from "../src/resume.ts";
 import { readSettings, settingsFile } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
 import type { runUi } from "../src/ui/run.ts";
@@ -86,9 +80,10 @@ async function main(extra: string[]): Promise<number> {
   const { fresh, options } = takeNew(extra);
   // The preferred model is added before the last conversation: going on with that one does not mean to keep its model.
   const chosen = withPreferred(options, preferred);
-  const build = (more: string[]) => piArguments(at("../extensions/commander.ts"), at("../prompts/commander.md"), more);
-  // Options that are not allowed are refused here, before anything is claimed.
-  build(chosen);
+  const build = (sessions: string, more: string[]) =>
+    piArguments(at("../extensions/commander.ts"), at("../prompts/commander.md"), sessions, more);
+  // Options that are not allowed are refused here, before anything is claimed. Where the conversations go depends on the space.
+  build("", chosen);
 
   // Everything that can be refused is checked before the claim, so that a refusal leaves nothing behind.
   const program = process.env.DOGR_PI || "pi";
@@ -109,7 +104,10 @@ async function main(extra: string[]): Promise<number> {
   );
   try {
     const file = conversationFile(process.env, scope.key);
-    const args = build(withConversation(chosen, fresh ? undefined : lastConversation(file)));
+    const sessions = conversationsPlace(process.env, scope.key);
+    // Made here, because what was said is for this user alone and pi would make the folder readable for everybody.
+    mkdirSync(sessions, { recursive: true, mode: 0o700 });
+    const args = build(sessions, withConversation(chosen, fresh ? undefined : lastConversation(file)));
     const resume = {
       argv: restartCommand(at("./dgrm.js"), options),
       remember: (session: string) => rememberConversation(file, session),
