@@ -54,10 +54,10 @@ function open(t: TestContext, resume?: Resume) {
   const dir = mkdtempSync(join(tmpdir(), "dgrm-ui-"));
   const terminal = new Memory();
   const pi = fileURLToPath(new URL("fake-rpc-pi.mjs", import.meta.url));
-  // Never the settings of the person who runs the test.
+  // Never the settings of the person who runs the test, nor the extensions in the own pi: they change the models page.
   const settings = join(dir, "settings.json");
   writeFileSync(settings, JSON.stringify({ templates: [{ id: "m1", model: "local/strong", thinking: "high" }] }));
-  const ended = runUi(process.execPath, [pi], { FAKE_DIR: dir, DOGR_COMMANDER_CONFIG: settings }, terminal, resume);
+  const ended = runUi(process.execPath, [pi], { FAKE_DIR: dir, DOGR_COMMANDER_CONFIG: settings, PI_CODING_AGENT_DIR: dir }, terminal, resume);
   t.after(async () => {
     // Ctrl+D is not taken on the models page. Escape goes one step back, so leave a list, a form and the page.
     for (let step = 0; step < 3; step++) terminal.press("\x1b");
@@ -151,7 +151,7 @@ test("window: a click on a button of the models page reaches the button under th
   terminal.press("\x0f");
   await until(() => terminal.text.includes("New template"), "the page is drawn");
   // Where the button stands, taken from a second page over the same file, as wide as the window.
-  const probe = new ModelsPage({ read: () => readSettings(settings), write: () => readSettings(settings) }, { use: () => {}, close: () => {}, height: () => terminal.rows });
+  const probe = new ModelsPage({ read: () => readSettings(settings), write: () => readSettings(settings), antigravity: () => false }, { use: () => {}, close: () => {}, height: () => terminal.rows });
   probe.open();
   const lines = probe.render(terminal.columns).map(stripTerminalSequences);
   const row = lines.findIndex((line) => line.includes("+ New template"));

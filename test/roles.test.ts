@@ -25,6 +25,7 @@ test("read: what is missing is filled in, and a mistake is named", (t) => {
   assert.deepEqual(readSettings(file), {
     ...{ templates: [], slots: { commander: {}, planner: {}, coder: {}, debugger: {} }, roles: NONE, second: [] },
     limits: { agents: 3, rounds: 3, minutes: 30 },
+    antigravity: false,
   });
   writeSettings(file, { template: { model: "a/b" } });
   const templates = [{ id: "m1", model: "a/b" }];
@@ -95,7 +96,7 @@ test("write: a misspelled part, a change that is not an object and a mistake wri
   const wrong = [
     ...[{ role: {} }, { limit: { agents: 1 } }, "hello", [], null, 3],
     ...[{ roles: { boss: {} } }, { template: { model: "--force" } }, { template: { model: "a/b", thinking: "much" } }],
-    ...[{ roles: { coder: { main: "m1" } } }, { limits: { agents: 0 } }],
+    ...[{ roles: { coder: { main: "m1" } } }, { limits: { agents: 0 } }, { antigravity: "yes" }],
   ];
   for (const change of wrong) assert.throws(() => writeSettings(file, change), /^Error: the change: /, JSON.stringify(change));
   assert.ok(!existsSync(file));

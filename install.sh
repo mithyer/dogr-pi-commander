@@ -44,7 +44,7 @@ main() {
   curl -fsSL "$archive" -o "$new.tar.gz" || fail "the download of $archive failed."
   tar -xzf "$new.tar.gz" -C "$new" --strip-components 1
   (cd "$new" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund) || fail "npm could not install the packages."
-  chmod 755 "$new" "$new/bin/dgrm.js"
+  chmod 755 "$new" "$new/bin/dgrm.js" "$new/bin/dgrm-agy.ts"
   node "$new/bin/dgrm.js" --help >/dev/null || fail "the downloaded program does not start."
 
   if [ -e "$home" ]; then mv "$home" "$old"; fi

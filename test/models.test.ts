@@ -19,9 +19,9 @@ function open(t: TestContext, content?: string, height = 200) {
   const file = join(dir, "settings.json");
   if (content !== undefined) writeFileSync(file, content);
   const used: Choice[] = [];
-  const state = { closed: 0 };
+  const state = { closed: 0, installed: false };
   const page = new ModelsPage(
-    { read: () => readSettings(file), write: (change) => writeSettings(file, change) },
+    { read: () => readSettings(file), write: (change) => writeSettings(file, change), antigravity: () => state.installed },
     { use: (choice) => used.push(choice), close: () => state.closed++, height: () => height },
   );
   page.setModels(["local/fast", "local/strong"]);
@@ -112,6 +112,22 @@ test("limits: they go up and down, and not below one", (t) => {
   // Right moves from "-" to "+".
   press(RIGHT, ENTER);
   assert.equal(saved().limits.agents, 2);
+});
+
+test("antigravity: the switch is there for who has the extension, and says what it takes", (t) => {
+  const { text, click, saved, state } = open(t);
+  assert.ok(!text().includes("Antigravity"));
+  state.installed = true;
+  // What the user risks stands there before the switch is pressed.
+  assert.match(text(), /terms of Antigravity may not allow/);
+  click("Off", "Antigravity");
+  assert.equal(saved().antigravity, true);
+  assert.match(text(), /start\s+it\s+again/);
+  // Removed from pi while it is switched on: that has to be seen, and it can still be switched off.
+  state.installed = false;
+  assert.match(text(), /not installed/);
+  click("On", "Antigravity");
+  assert.equal(saved().antigravity, false);
 });
 
 test("window: a settings file with a mistake is named, and a low window follows the keys", (t) => {

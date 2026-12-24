@@ -81,6 +81,8 @@ export interface Settings {
   second: Choice[];
   /** The limits. */
   limits: Limits;
+  /** Whether the user switched the models of Antigravity on, which a pi extension brings (see antigravity.ts). */
+  antigravity: boolean;
 }
 
 /** What counts when the user set nothing. */
@@ -138,7 +140,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 function checked(found: unknown, place: string): Settings {
   const slots: Settings["slots"] = { commander: {}, planner: {}, coder: {}, debugger: {} };
   const roles: Settings["roles"] = { commander: [], planner: [], coder: [], debugger: [] };
-  const settings: Settings = { templates: [], slots, roles, second: [], limits: { ...LIMITS } };
+  const settings: Settings = { templates: [], slots, roles, second: [], limits: { ...LIMITS }, antigravity: false };
   const wrong = (what: string) => new Error(`${place}: ${what}`);
   // A text or a list would otherwise be spread key by key into the file.
   if (!isRecord(found)) throw wrong("the settings have to be an object.");
@@ -148,6 +150,8 @@ function checked(found: unknown, place: string): Settings {
   if (!Array.isArray(templates)) throw wrong('"templates" has to be a list.');
   if (!isRecord(seats)) throw wrong('"roles" has to be an object.');
   if (!isRecord(limits)) throw wrong('"limits" has to be an object.');
+  if (![undefined, true, false].includes(found.antigravity as any)) throw wrong('"antigravity" has to be true or false.');
+  settings.antigravity = found.antigravity === true;
 
   for (const template of templates) {
     const { id, name, model, thinking } = isRecord(template) ? template : ({} as Record<string, unknown>);
@@ -238,7 +242,8 @@ export function labelOf(template: Template, all: Template[]): string {
  *
  * @param file - the path
  * @param change - any of: `template` (`{id?, model, thinking?, name?}`: without an id a new one, with an id that one is replaced),
- *   `removeTemplate` (an id), `roles` (per role the places to change; `null` empties a place) and `limits` (the ones to change)
+ *   `removeTemplate` (an id), `roles` (per role the places to change; `null` empties a place), `limits` (the ones to change) and
+ *   `antigravity` (true or false)
  * @returns the settings that count from now on
  * @throws Error when the change or the file has a mistake; nothing is written then
  */
@@ -249,10 +254,10 @@ export function writeSettings(file: string, change: any): Settings {
   const wrong = (what: string) => new Error(`the change: ${what}`);
   if (!isRecord(change)) throw wrong("it has to be an object.");
   // A file may hold parts a newer version wrote; a change may not, a misspelled "role" would look saved and do nothing.
-  const parts = ["template", "removeTemplate", "roles", "limits"];
+  const parts = ["template", "removeTemplate", "roles", "limits", "antigravity"];
   const unknown = Object.keys(change).find((key) => !parts.includes(key));
   if (unknown !== undefined) throw wrong(`there is no "${unknown}", only ${parts.join(", ")}.`);
-  const { template, removeTemplate, roles = {}, limits = {} } = change as Record<string, any>;
+  const { template, removeTemplate, roles = {}, limits = {}, antigravity } = change as Record<string, any>;
   if (!isRecord(roles)) throw wrong('"roles" has to be an object.');
   if (!isRecord(limits)) throw wrong('"limits" has to be an object.');
 
@@ -274,6 +279,7 @@ export function writeSettings(file: string, change: any): Settings {
     templates = templates.filter((each) => each !== gone);
   }
   const next = { ...found, templates, roles: seats, limits: { ...found.limits, ...limits } };
+  if (antigravity !== undefined) next.antigravity = antigravity;
   // The result is checked as a whole: a change can be fine by itself and break what was there, like two equal debugger models.
   const after = checked(next, "the change");
   mkdirSync(dirname(file), { recursive: true });

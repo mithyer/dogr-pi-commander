@@ -5,6 +5,7 @@ import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
 import { fileURLToPath } from "node:url";
+import { findBridge, isAntigravity } from "../src/antigravity.ts";
 import { type Claim, claimSpace, releaseSpace } from "../src/claim.ts";
 import { processRuns } from "../src/crew.ts";
 import { OLDEST_PI, handOver, isSupportedPi, piArguments, withPreferred } from "../src/launch.ts";
@@ -76,12 +77,15 @@ async function main(extra: string[]): Promise<number> {
     return 0;
   }
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
-  const [preferred] = readSettings(settingsFile(process.env)).roles.commander;
+  const settings = readSettings(settingsFile(process.env));
+  // Without the extension the commander starts all the same: the switch is on the models page of its window.
+  const bridge = settings.antigravity ? findBridge(process.env) : undefined;
+  const preferred = settings.roles.commander.find((choice) => bridge || !isAntigravity(choice));
   const { fresh, options } = takeNew(extra);
   // The preferred model is added before the last conversation: going on with that one does not mean to keep its model.
   const chosen = withPreferred(options, preferred);
   const build = (sessions: string, more: string[]) =>
-    piArguments(at("../extensions/commander.ts"), at("../prompts/commander.md"), sessions, more);
+    piArguments(at("../extensions/commander.ts"), at("../prompts/commander.md"), sessions, more, bridge);
   // Options that are not allowed are refused here, before anything is claimed. Where the conversations go depends on the space.
   build("", chosen);
 
@@ -112,7 +116,7 @@ async function main(extra: string[]): Promise<number> {
       argv: restartCommand(at("./dgrm.js"), options),
       remember: (session: string) => rememberConversation(file, session),
     };
-    return await run(program, args, handOver(scope.home, mine.token), undefined, resume);
+    return await run(program, args, { ...handOver(scope.home, mine.token), ...bridge?.env }, undefined, resume);
   } finally {
     await releaseSpace(scope.claimDoc(), mine.token).catch((error: Error) => {
       // Not fatal: the next commander sees that this process is gone and takes the space over.

@@ -47,7 +47,40 @@ which model it uses or what it installs. The `AGENTS.md` files are still read.
 **Checked** with pi 1.11.0 and a probe extension: the model then gets the extension's own tool only; without `-nbt` it also gets
 `read`, `bash`, `edit` and `write`. As a second lock the extension refuses every tool call that is not on its own list. Models from
 the user's `models.json` stay available with `-ne` (checked). The user's extensions are left out because any of them could bring a
-tool that writes; for the agents, single ones can be allowed per role.
+tool that writes; for the agents, single ones can be allowed per role. One of them may come along: the next part.
+
+**The models of Antigravity** (owner's decision of 2026-12-24) come from the user's extension `pi-antigravity-bridge`. It runs `agy`, a
+harness of its own: `agy` has tools that write and run commands without pi seeing them, and it runs hooks and servers that a
+repository brings in `.agents`. The user switches the extension on behind the Models button; then it is loaded into the commander, and
+into an agent only when one of its models needs it. Around it (`src/antigravity.ts`, `src/agy.ts`, `bin/dgrm-agy.ts`):
+
+| Layer | What it does |
+|---|---|
+| Start | The extension starts `agy` through `bin/dgrm-agy.ts` (`AGY_BIN`). Every start but a locked session and plain questions is refused. |
+| Folder | `agy` works in an empty folder, so it finds no hooks and no servers of the project. Servers other than that of the extension are taken out of the messages. |
+| Hook | A hook of ours in the private home of the session refuses every tool that is not one of pi. |
+| Gate of the extension | Set to refuse the same tools, as a second lock. |
+| Guard | What `agy` does with the tools of pi goes through the same guards as with any other model. |
+
+- The variables that set this belong to the one pi that `dgrm` starts. The user's own pi and its settings are not touched.
+- The extension is loaded before ours. Its gate must stand before the first instruction is sent, and ours has the last word on a call.
+- `agy` sometimes asks for a permission although the hook allowed the call, and the extension then refuses everything. The lock answers
+  for the tools of pi, for one call at a time; every other question stays refused.
+- `prompts/antigravity.md` tells how a tool such as `report` is called through the extension. Without it a model tried nine wrong forms
+  and ended without a report.
+
+**Checked** with pi 1.11.0, `agy` 1.6.4, the model gemini-helium and a scratch herdr-core 0.1.23, in a repository with a hostile
+`.agents` folder: neither its hook nor its server ran. The commander's attempts to write, run a command, or start a workflow, a timer or
+an agent of `agy` were refused. A coder created and edited a file and reported; its `git push` was refused, and its write outside the
+folder was put to the commander, which refused it. After the end no `agy` was left.
+
+**The terms are not clear about this.** Section 6 of Antigravity's additional terms forbids to repurpose the harness as a raw model proxy
+for the agent loop of another program, and allows hooks, MCP servers and an agent client protocol around the unmodified one. The lock
+uses only what is allowed, but `agy` has none of its own tools left, and the extension calls its similar "lean agent" mode a grey area.
+So the switch is off at first, and the models page and the README say it.
+
+Not covered: the lock relies on the form of the hooks and messages of `agy`. When a new version changes them, calls should fail and not
+get through, but only another check like the one above can say so.
 
 **Apart from the user's own pi** (owner's requirement of 2026-12-24): the commander is there only when `dgrm` runs.
 
@@ -405,7 +438,8 @@ Asked to write a file, it said that it cannot, and no file appeared. The tests u
   `DGRN_TERMINAL_SOCKET`), never by the connection `dgrs use` made current: ids like `t1` exist in every backend.
 - A claim counts as left behind when its start command or its terminal is gone.
 - The models page offers the models pi itself names. pi runs without the user's extensions (`-ne`), so a model that only an
-  extension brings is not offered; the commander and its agents could not use it either.
+  extension brings is not offered; the commander and its agents could not use it either. The models of Antigravity are the exception
+  since 2026-12-24 (section 3).
 - Program arguments are not shown to the model, because they can hold a password.
 
 ### State of M2 (2026-12-23)

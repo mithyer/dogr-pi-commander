@@ -1,5 +1,6 @@
 // What the start command hands to pi, and what the extension reads back.
 
+import type { Bridge } from "./antigravity.ts";
 import type { Env } from "./backend.ts";
 import { agentTools } from "./guard.ts";
 import type { Choice, Role } from "./roles.ts";
@@ -26,6 +27,19 @@ const ALLOWED = new Map([
 ]);
 
 /**
+ * Names the extensions of a pi. The one for the models of Antigravity comes first, because pi starts them one after the other: its gate
+ * stands before ours sends the first message, which it would refuse otherwise, and ours has the last word on every call of a tool.
+ *
+ * @param own - the path of our extension
+ * @param bridge - the extension for the models of Antigravity, if it comes along
+ * @returns the arguments
+ */
+// TEST:antigravity.test.ts[start]
+function extensionArguments(own: string, bridge?: Bridge): string[] {
+  return [...(bridge ? [bridge.extension] : []), own].flatMap((path) => ["-e", path]);
+}
+
+/**
  * Builds the arguments of pi. The fixed ones take every tool away that could write and keep the project's own files and the user's
  * added prompts out of the commander; other options are refused, because one like `--extension` or `--tools` would bring a tool back.
  * The conversations go into a folder of their own, so that the person's pi never goes on with one of them.
@@ -35,11 +49,12 @@ const ALLOWED = new Map([
  * @param prompt - the path of the system prompt
  * @param sessions - the folder of the commander's conversations
  * @param extra - the options the person added
+ * @param bridge - the extension for the models of Antigravity, when the user switched them on
  * @returns the arguments
  * @throws Error for an option that is not allowed
  */
 // TEST:launch.test.ts[piArguments]
-export function piArguments(extension: string, prompt: string, sessions: string, extra: string[]): string[] {
+export function piArguments(extension: string, prompt: string, sessions: string, extra: string[], bridge?: Bridge): string[] {
   for (let i = 0; i < extra.length; i++) {
     const option = extra[i]!;
     const takesValue = ALLOWED.get(option);
@@ -51,9 +66,10 @@ export function piArguments(extension: string, prompt: string, sessions: string,
       if (!value || value.startsWith("-")) throw new Error(`${option} needs a value.`);
     }
   }
-  // An empty text to add stops pi from looking for APPEND_SYSTEM.md, which a repository could bring.
-  const alone = ["--system-prompt", prompt, "--append-system-prompt", ""];
-  return ["-ne", "-ns", "-nbt", "--no-mcp", "--no-approve", "--no-prompt-templates", "-e", extension, ...alone, "--session-dir", sessions, ...extra];
+  // A text to add, even an empty one, stops pi from looking for APPEND_SYSTEM.md, which a repository could bring.
+  const alone = ["--system-prompt", prompt, "--append-system-prompt", bridge?.prompt ?? ""];
+  const without = ["-ne", "-ns", "-nbt", "--no-mcp", "--no-approve", "--no-prompt-templates"];
+  return [...without, ...extensionArguments(extension, bridge), ...alone, "--session-dir", sessions, ...extra];
 }
 
 /**
@@ -87,6 +103,8 @@ export interface AgentStart {
   task: string;
   /** The model to begin with. */
   choice: Choice;
+  /** The extension for the models of Antigravity, when one of the task's models needs it. */
+  bridge?: Bridge;
 }
 
 /**
@@ -108,11 +126,13 @@ export function agentCommand(start: AgentStart, env: Env): string[] {
     // commander, and so without its refusals; an agent is not to come back by itself.
     ...["-u", "OSC7577_TOKEN"],
     ...handed,
+    ...Object.entries(start.bridge?.env ?? {}).map(([name, value]) => `${name}=${value}`),
     `${TASK_VAR}=${start.task}`,
     start.pi,
     // The project's own extensions and settings stay out, so that no question about trust stops the start.
-    ...["-ne", "-ns", "--no-mcp", "--no-approve", "-e", start.extension, "--tools", agentTools(start.role, start.readOnly).join(",")],
-    ...start.prompts.flatMap((prompt) => ["--append-system-prompt", prompt]),
+    ...["-ne", "-ns", "--no-mcp", "--no-approve", ...extensionArguments(start.extension, start.bridge)],
+    ...["--tools", [...agentTools(start.role, start.readOnly), ...(start.bridge?.tools ?? [])].join(",")],
+    ...[...start.prompts, ...(start.bridge ? [start.bridge.prompt] : [])].flatMap((prompt) => ["--append-system-prompt", prompt]),
     ...["--model", start.choice.model, ...(start.choice.thinking ? ["--thinking", start.choice.thinking] : [])],
   ];
 }

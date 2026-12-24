@@ -39,8 +39,8 @@ to update. It edits no shell profile. `~/.local/bin` has to be on the `PATH` of 
 `node` and `pi` there, too. From a clone instead: `npm install --omit=dev --ignore-scripts` and link `bin/dgrm.js` yourself.
 
 `dgrm --help` lists the options. Close the commander with Ctrl+D (or Ctrl+C twice) and the space is free again. The start command
-runs pi without your own
-extensions, skills and MCP servers, because any of them could bring a tool that writes.
+runs pi without your own extensions, skills and MCP servers, because any of them could bring a tool that writes. The one exception are
+the [models of Antigravity](#models-of-antigravity), when you switch them on.
 
 `dgrm` goes on with the last conversation it had in the space; `dgrm --new`, or Ctrl+N twice in the window, begins another one. On
 dogr-backend the terminal also starts it again after the backend or the computer restarted, unless you closed it yourself. It then
@@ -136,6 +136,23 @@ They are kept in `~/.config/dogr-pi-commander/settings.json`, which you can also
 | `agents` | Agents that are open at once | No further one starts |
 | `rounds` | Reports that say `failed`, in the whole space. A check that passes clears those of its own folder | You are asked before the work goes on |
 | `minutes` | Time an agent works on one instruction | The commander is told and tells you; the agent goes on |
+
+### Models of Antigravity
+
+When your pi has the extension [pi-antigravity-bridge](https://www.npmjs.com/package/@estebanforge/pi-antigravity-bridge), the models page
+has a switch for it, off at first. Switched on, its models can be used in templates, for the commander and for every role. The switch
+counts for agents that start from then on, and for the commander after you closed it with Ctrl+D and started it again. In the settings
+file it is `"antigravity": true`.
+
+These models run inside `agy`, a program with tools of its own that pi does not see. `dgrm` therefore starts `agy` behind a lock: its own
+tools, and the hooks and servers a repository brings, are switched off, and it works with the tools of pi, under the same rules as every
+other model. The lock was tried with `agy` 1.6.4. Your own pi and its settings of the extension stay as they are.
+
+**Read this before you switch it on.** Section 6 of Antigravity's additional terms forbids to use its harness as a mere way to the model
+for the agent loop of another program, and allows to run the unmodified `agy` through its supported interfaces with hooks and MCP
+servers. The lock uses only the second, but it leaves `agy` none of its own tools. The authors of the extension call a similar mode of
+theirs a grey area; the worst case they name is that Google suspends your access to Antigravity. Their README has the details. Whether
+you accept that is your decision; this is not legal advice.
 
 ## Develop
 

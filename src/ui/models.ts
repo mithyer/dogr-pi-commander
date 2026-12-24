@@ -21,6 +21,8 @@ export interface Store {
   read(): Settings;
   /** Applies one change (see `writeSettings`) and returns what counts then. */
   write(change: object): Settings;
+  /** Tells whether the pi extension with the models of Antigravity is installed. */
+  antigravity(): boolean;
 }
 
 /** What the page needs from the window around it. */
@@ -333,6 +335,7 @@ export class ModelsPage implements Component, Focusable {
       });
     }
     rows.push({ lead: "  ", buttons: [{ label: "+ New template", press: () => this.#form() }] });
+    rows.push(...this.#antigravity(settings));
     rows.push("", bold("Roles") + dim("  the backup takes over when the main model fails"));
     for (const seat of SEATS) {
       const button = (slot: Slot): Button => ({
@@ -355,6 +358,26 @@ export class ModelsPage implements Component, Focusable {
       });
     }
     return rows;
+  }
+
+  /** The switch for the models of Antigravity. Who neither has them nor uses them sees nothing of it. */
+  #antigravity({ antigravity: on }: Settings): Row[] {
+    const installed = this.#store.antigravity();
+    if (!installed && !on) return [];
+    const press = () => {
+      // The extension is loaded when a pi starts, so the present one cannot take it.
+      const next = on ? "Agents that start from now on do without them." : "Agents that start from now on can use them.";
+      const text = `Saved. ${next} For the commander, close it with Ctrl+D and start it again; the conversation goes on.`;
+      if (this.#write({ antigravity: !on })) this.tell(text, "info");
+    };
+    return [
+      "",
+      bold("More models") + dim("  from an extension of your pi"),
+      { lead: `  ${"Antigravity (pi-antigravity-bridge)".padEnd(37)}`, buttons: [{ label: on ? "On" : "Off", press }] },
+      installed ? dim("  Its own tools stay switched off; it works with those of pi.") : yellow("  The extension is not installed in pi."),
+      // The user has to know it before the switch is pressed: their account is at stake.
+      ...(on ? [] : [yellow("  The terms of Antigravity may not allow this use: see the README of dogr-pi-commander.")]),
+    ];
   }
 
   /** Opens the form for a new template, or for one that is there. */

@@ -4,6 +4,7 @@ import { spawn } from "node:child_process";
 import { constants } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import { type Terminal, formatProgramResume, formatProgramResumeClear, takeProgramResumeToken } from "@earendil-works/pi-tui";
+import { findBridge } from "../antigravity.ts";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
 import { Screen } from "./screen.ts";
 import { type PiRecord, Talk, clean } from "./talk.ts";
@@ -164,7 +165,11 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
           send({ id: "use", type: "set_model", provider: choice.model.slice(0, slash), modelId: choice.model.slice(slash + 1) });
         },
       },
-      { read: () => readSettings(file), write: (change) => writeSettings(file, change) },
+      {
+        read: () => readSettings(file),
+        write: (change) => writeSettings(file, change),
+        antigravity: () => findBridge({ ...process.env, ...env }) !== undefined,
+      },
       terminal,
     );
 
