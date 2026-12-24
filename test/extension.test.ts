@@ -106,7 +106,19 @@ test("tell: a coder's change comes with the call for a decision, and only plain 
  * Opens the extension in a space it holds, with stand-ins for the backend, the agents and the user. With `hidden` the backend cannot
  * answer when the session begins, until `show` is called. With `backend` the terminal of the commander belongs to that backend.
  */
-async function inSpace(t: TestContext, settings: object, { hidden = false, backend = "herdr" } = {}) {
+/** Writes the models of each role as templates in its places, in the order main, backup, and for the debugger's B main2, backup2. */
+function inFile({ roles = {}, limits = {} }: Parameters<typeof inSpace>[1]) {
+  const templates: object[] = [];
+  const seats = Object.entries(roles).map(([role, choices]) => {
+    // The debugger's list is read as A, B, A's backup, B's backup, so that two models are its two main ones.
+    const places = role === "debugger" ? ["main", "main2", "backup", "backup2"] : ["main", "backup"];
+    const ids = choices.map((choice) => `m${templates.push({ id: `m${templates.length + 1}`, ...choice })}`);
+    return [role, Object.fromEntries(ids.map((id, at) => [places[at], id]))];
+  });
+  return { templates, roles: Object.fromEntries(seats), limits };
+}
+
+async function inSpace(t: TestContext, settings: { roles?: Record<string, { model: string; thinking?: string }[]>; limits?: object }, { hidden = false, backend = "herdr" } = {}) {
   const r = crewRig(t);
   if (backend === "dogr-backend") {
     delete r.env.HC_TERMINAL_ID;
@@ -114,7 +126,7 @@ async function inSpace(t: TestContext, settings: object, { hidden = false, backe
     Object.assign(r.env, { DGRN_TERMINAL_ID: "t1", DGRN_TERMINAL_SOCKET: "/made-up/dogr.sock" });
   }
   const file = join(r.dir, "settings.json");
-  writeFileSync(file, JSON.stringify(settings));
+  writeFileSync(file, JSON.stringify(inFile(settings)));
   const scope = await openScope(r.env);
   await claimSpace(scope.claimDoc(), { terminal: "t1", pid: process.pid, token: "made-up", since: 1 }, async () => false);
   const before = { ...process.env };
@@ -176,8 +188,8 @@ test("dogr-backend: an agent is started, read and ended, and every command names
 });
 
 test("models: the order of the user, another one for the check, and unknown ones are left out", async (t) => {
-  const two = [{ model: "a/gone" }, { model: "a/one" }, { model: "a/two" }];
-  const { start, call, sent, details } = await inSpace(t, { roles: { coder: two, debugger: two } });
+  const roles = { coder: [{ model: "a/gone" }, { model: "a/one" }], debugger: [{ model: "a/one" }, { model: "a/two" }] };
+  const { start, call, sent, details } = await inSpace(t, { roles });
   const first = await start("coder", "report");
   assert.match(first, /Started coder c1 in terminal t20 with a\/one[^]*Left out[^]*a\/gone/);
   await until(() => sent.some((line) => line.includes("coder c1 handed in")));
@@ -187,7 +199,7 @@ test("models: the order of the user, another one for the check, and unknown ones
   assert.match(await start("debugger", "report", { checks: "c1" }), /Started debugger d1 .* with a\/two/);
   assert.match(await start("planner", "report"), /with own\/model[^]*plan\.md/);
   await assert.rejects(start("coder", "x", { model: "a/gone" }), /knows none of these models/);
-  assert.match(await call("space_status"), /coder: a\/gone, then a\/one, then a\/two[^]*Limits: 3 agents/);
+  assert.match(await call("space_status"), /coder: a\/gone, then a\/one\ndebugger: A: a\/one; B, which judges what a debugger changed: a\/two\n[^]*Limits: 3 agents/);
 });
 
 test("failures: after the limit the user is asked, whatever the model wants", async (t) => {
@@ -447,6 +459,28 @@ test("unchecked changes: a coder waits for the check of what a debugger changed,
   // The yes of the user is kept: the same change is not asked about again.
   assert.match(await call("agent_send", { task: "c1", instruction: "report" }), /^Sent to c1/);
   assert.equal(asked.filter((title) => title === "Unchecked changes").length, 3);
+});
+
+test("seats: debugger A checks a coder, debugger B judges what a debugger changed, and one model alone is refused", async (t) => {
+  const roles = { coder: [{ model: "a/one" }], debugger: [{ model: "a/one" }, { model: "a/two" }] };
+  const { start, sent, ctx, r, scope } = await inSpace(t, { roles });
+  const { folder } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  const task = new TaskFolder(join(tasksPlace(r.env, scope.key), "d1"));
+  assert.match(await start("debugger", "work"), /^Started debugger d1 .* with a\/one/);
+  await until(() => task.notes().some((note) => note.kind === "busy"));
+  const before = snapshot(folder)!.tree!;
+  writeFileSync(join(folder, "a.test.txt"), "a check\n");
+  const after = snapshot(folder)!.tree!;
+  task.note({ kind: "before", tree: before, at: Date.now() });
+  task.note({ kind: "report", report: { outcome: "failed", summary: "made up" }, at: Date.now() });
+  task.note({ kind: "after", tree: after, files: changedFiles(folder, before, after)!, at: Date.now() });
+  task.note({ kind: "rest", why: "report", at: Date.now() });
+  await until(() => sent.some((line) => line.includes("start one with checks d1")));
+  assert.match(await start("debugger", "report", { checks: "d1" }), /^Started debugger d2 .* with a\/two/);
+
+  const alone = await inSpace(t, { roles: { debugger: [{ model: "a/one" }] } });
+  assert.match(await alone.start("debugger", "report"), /^Not started: the debugger needs two models/);
 });
 
 test("reminder: a turn that ends without a decision gets one, and review_skip tells the user why", async (t) => {

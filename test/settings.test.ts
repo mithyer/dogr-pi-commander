@@ -37,8 +37,9 @@ test("print: works without a file and outside of a space", (t) => {
   assert.equal(status, 0);
   // Dogr Desktop reads this form (`commander_settings` in dogr-app).
   assert.deepEqual(answer, {
-    schema: "dogr-pi-commander.settings/1",
-    roles: { commander: [], planner: [], coder: [], debugger: [] },
+    schema: "dogr-pi-commander.settings/2",
+    templates: [],
+    roles: { commander: {}, planner: {}, coder: {}, debugger: {} },
     limits: { agents: 3, rounds: 3, minutes: 30 },
     levels: ["off", "minimal", "low", "medium", "high", "xhigh", "max"],
     models: ["a/one:x", "b/two"],
@@ -61,12 +62,19 @@ test("print: says why there is no list of models", (t) => {
 
 test("set: only what is named changes, and unknown parts of the file stay", (t) => {
   const { file, run } = rig(t);
-  assert.equal(run(["set"], JSON.stringify({ roles: { coder: [{ model: "a/one:x", thinking: "high" }, { model: "b/two" }] } })).status, 0);
+  assert.equal(run(["set"], JSON.stringify({ template: { model: "a/one:x", thinking: "high" } })).status, 0);
+  assert.equal(run(["set"], JSON.stringify({ roles: { coder: { main: "m1" } } })).status, 0);
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), later: 1 }));
-  const { answer } = run(["set"], JSON.stringify({ roles: { planner: [{ model: "b/two" }] }, limits: { agents: 2 } }));
-  assert.deepEqual(answer.roles, { commander: [], planner: [{ model: "b/two" }], coder: [{ model: "a/one:x", thinking: "high" }, { model: "b/two" }], debugger: [] });
+  const { answer } = run(["set"], JSON.stringify({ template: { model: "b/two", name: "Two" }, limits: { agents: 2 } }));
+  assert.deepEqual(answer.templates, [
+    { id: "m1", model: "a/one:x", thinking: "high", label: "one:x · high" },
+    { id: "m2", model: "b/two", name: "Two", label: "Two" },
+  ]);
+  assert.deepEqual(answer.roles, { commander: {}, planner: {}, coder: { main: "m1" }, debugger: {} });
   assert.deepEqual(answer.limits, { agents: 2, rounds: 3, minutes: 30 });
-  assert.equal(JSON.parse(readFileSync(file, "utf8")).later, 1);
+  const kept = JSON.parse(readFileSync(file, "utf8"));
+  // The shown names are not written down: they follow the model.
+  assert.deepEqual([kept.later, "label" in kept.templates[0]], [1, false]);
 });
 
 test("refused: a misspelled part of a change, and a change that is not an object", (t) => {
@@ -89,7 +97,7 @@ test("set: another writer's temporary file does not get in the way", (t) => {
 
 test("refused: a mistake in the change or in the file writes nothing", (t) => {
   const { file, run } = rig(t);
-  const wrong = [{ roles: { boss: [] } }, { roles: { coder: [{ model: "--force" }] } }, { roles: { coder: [{ model: "a/b", thinking: "much" }] } }, { limits: { agents: 0 } }];
+  const wrong = [{ roles: { boss: {} } }, { template: { model: "--force" } }, { template: { model: "a/b", thinking: "much" } }, { roles: { coder: { main: "m1" } } }, { limits: { agents: 0 } }];
   for (const change of wrong) {
     const { status, stderr } = run(["set"], JSON.stringify(change));
     assert.equal(status, 1);

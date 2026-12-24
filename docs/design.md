@@ -177,7 +177,7 @@ coder -> debugger A -> passed                          -> done
 | What was changed | Plain code, not the agent. The worker extension writes the files of the checkout as a git tree before and after every run of a coder or debugger (a copy of the index, so the user's stays) and notes the files that differ. |
 | What needs a check | Every change of a debugger that no other debugger passed. A reviewer passes it by reporting `done` in a run that left the files as they were. A change that was taken back again is nothing. |
 | What is not known | A run that was cut off, or one git could not read, counts as unchecked. |
-| The second debugger | Started with `checks` naming the first. It has no tool that edits files, gets the exact `git diff` commands, and the model of the first one and of the coder come last in its list. |
+| The second debugger | Started with `checks` naming the first. It has no tool that edits files and gets the exact `git diff` commands. Its models are `B` first, then `A` (see "Model templates and places"), and the model of the first one and of the coder come last. |
 | The gate | No coder is started or sent on in a folder with an unchecked change. Plain code asks the user; a yes is kept for exactly that change. |
 | The coder's side | It is told which uncommitted files a debugger touched and keeps them. When it changes one anyway, the news and the report say so, and the commander has it confirmed. |
 | Failed rounds | A `done` of a reviewer is about the check, not the work, and clears no failure. Its `failed` counts. |
@@ -201,14 +201,24 @@ question is not forgotten.
 | What comes after | A further change, a fix after a check included, waits again. |
 | Names of files | They are the only words of an agent in a line to the model. Only names of plain path characters are written, at most eight; the others are counted and are in `task_report`. |
 
-### Several models per role (asked; the rules are proposed)
+### Model templates and places (asked)
 
-A role holds an ordered list of entries: provider and model, and thinking level. A tag `fast` or `strong` may come later.
+The user first keeps **templates**, then gives them to the places of each role (owner's requirement of 2026-12-24). The settings are
+`~/.config/dogr-pi-commander/settings.json`, one file per computer, because the models differ between computers.
+
+| Point | Rule |
+|---|---|
+| Template | A provider and model, and optionally a thinking level and a name. It stays until the user removes it; one that a role uses cannot be removed. |
+| Name | Without one of its own it is made from the model and the level, and follows them. The provider is added when two would read the same. Roles refer to a template by an id, so a new name breaks nothing. |
+| Places | The commander, the planner and the coder have `main` and, optionally, `backup`. |
+| Debugger | `main` and `main2` (`A` and `B`), both required and with different models, and optionally a backup each. A debugger starts with `A` then `B`; one that judges a debugger starts with `B` then `A`. |
+| Nothing set | The role uses the model of the commander, and the commander pi's own. A debugger with only some places set is not started. |
+| Old form | The lists that `/roles` wrote are refused, not converted: no release ever had them. |
 
 | Rule | Version |
 |---|---|
-| Fallback: the first entry is used; when its quota is gone or it keeps failing, the next one takes the task | built |
-| Cross-check: the debugger uses another model than the coder of the same task, when the lists allow it; if not, the commander says so | built |
+| Fallback: the first model is used; when its quota is gone or it keeps failing, the next one takes the task | built |
+| Cross-check: the debugger uses another model than the coder of the same task, when the places allow it; if not, the commander says so | built |
 | By difficulty: the commander picks a tag, never a model name | later |
 | Several models on the same task, then the best result | Not planned: the cost multiplies and choosing costs too |
 
@@ -348,8 +358,9 @@ Asked to write a file, it said that it cannot, and no file appeared. The tests u
 - The start command finds its backend by the socket in its own terminal's environment (`HC_TERMINAL_SOCKET`,
   `DGRN_TERMINAL_SOCKET`), never by the connection `dgrs use` made current: ids like `t1` exist in every backend.
 - A claim counts as left behind when its start command or its terminal is gone.
-- `dgrm settings` and `dgrm settings set` let another program read and change the settings of the computer they run on. The rules of
-  the file stay in this repository that way. The models are those pi lists without the user's extensions (`-ne`), because the
+- `dgrm settings` and `dgrm settings set` let another program read and change the settings of the computer they run on (schema
+  `dogr-pi-commander.settings/2`: templates, places, limits, and the models to choose from). The rules of the file stay in this
+  repository that way. The models are those pi lists without the user's extensions (`-ne`), because the
   commander and its agents run without them, too.
 - Program arguments are not shown to the model, because they can hold a password.
 

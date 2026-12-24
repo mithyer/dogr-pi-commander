@@ -28,6 +28,34 @@ export interface Choice {
   thinking?: string;
 }
 
+/** A model the user keeps under a name, to give it to roles. */
+export interface Template extends Choice {
+  /** Names it in the roles. It never changes, so a new name breaks nothing. */
+  id: string;
+  /** The name the user gave it; without one it is called after its model and level. */
+  name?: string;
+}
+
+/**
+ * The places for a model of a role, each in the order in which it is tried. Only the debugger has the second pair: its B, which judges
+ * what its A changed.
+ */
+export const SLOTS = ["main", "backup", "main2", "backup2"] as const;
+/** One of {@link SLOTS}. */
+export type Slot = (typeof SLOTS)[number];
+/** The longest name of a template. */
+const NAME_LENGTH = 60;
+
+/**
+ * Tells which places a role has.
+ *
+ * @param seat - the role, or the commander
+ * @returns its slots, in order
+ */
+export function slotsOf(seat: Seat): readonly Slot[] {
+  return seat === "debugger" ? SLOTS : SLOTS.slice(0, 2);
+}
+
 /** Limits that plain code holds, whatever the model decides. */
 export interface Limits {
   /** How many agents may be open at once. */
@@ -40,11 +68,17 @@ export interface Limits {
 
 /** The settings. */
 export interface Settings {
+  /** The templates of the user. */
+  templates: Template[];
+  /** The ids of the templates in the places of each role, as the file has them. */
+  slots: Record<Seat, Partial<Record<Slot, string>>>;
   /**
-   * The models of each role, the preferred one first. An empty list means the model of the commander, and for the commander itself the
-   * one pi uses anyway.
+   * The models of each role, the preferred one first: its main and its backup, of the debugger those of A. An empty list means the
+   * model of the commander, and for the commander itself the one pi uses anyway.
    */
   roles: Record<Seat, Choice[]>;
+  /** The models of the debugger's B: its main and its backup. */
+  second: Choice[];
   /** The limits. */
   limits: Limits;
 }
@@ -102,26 +136,58 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 
 /** Checks a content and fills in what is missing. A mistake is reported with `place` in front. */
 function checked(found: unknown, place: string): Settings {
-  const settings: Settings = { roles: { commander: [], planner: [], coder: [], debugger: [] }, limits: { ...LIMITS } };
+  const slots: Settings["slots"] = { commander: {}, planner: {}, coder: {}, debugger: {} };
+  const roles: Settings["roles"] = { commander: [], planner: [], coder: [], debugger: [] };
+  const settings: Settings = { templates: [], slots, roles, second: [], limits: { ...LIMITS } };
   const wrong = (what: string) => new Error(`${place}: ${what}`);
   // A text or a list would otherwise be spread key by key into the file.
   if (!isRecord(found)) throw wrong("the settings have to be an object.");
-  const roles = found.roles ?? {};
+  const templates = found.templates ?? [];
+  const seats = found.roles ?? {};
   const limits = found.limits ?? {};
-  if (!isRecord(roles)) throw wrong('"roles" has to be an object.');
+  if (!Array.isArray(templates)) throw wrong('"templates" has to be a list.');
+  if (!isRecord(seats)) throw wrong('"roles" has to be an object.');
   if (!isRecord(limits)) throw wrong('"limits" has to be an object.');
-  for (const [role, choices] of Object.entries(roles)) {
-    if (!SEATS.includes(role as Seat)) throw wrong(`there is no role "${role}", only ${SEATS.join(", ")}.`);
-    if (!Array.isArray(choices)) throw wrong(`the models of "${role}" have to be a list.`);
-    settings.roles[role as Seat] = choices.map((choice) => {
-      const { model, thinking } = isRecord(choice) ? choice : ({} as Record<string, unknown>);
-      if (!isModelName(model)) throw wrong(`a model of "${role}" does not look like provider/id.`);
-      if (thinking !== undefined && !(LEVELS as readonly unknown[]).includes(thinking)) {
-        throw wrong(`"thinking" of ${model} has to be one of ${LEVELS.join(", ")}.`);
-      }
-      return { model, ...(thinking ? { thinking: thinking as string } : {}) };
-    });
+
+  for (const template of templates) {
+    const { id, name, model, thinking } = isRecord(template) ? template : ({} as Record<string, unknown>);
+    if (typeof id !== "string" || !/^[\w-]+$/.test(id)) throw wrong("a template has no usable id.");
+    if (settings.templates.some((other) => other.id === id)) throw wrong(`two templates have the id "${id}".`);
+    if (!isModelName(model)) throw wrong(`the model of template "${id}" does not look like provider/id.`);
+    if (thinking !== undefined && !(LEVELS as readonly unknown[]).includes(thinking)) {
+      throw wrong(`"thinking" of ${model} has to be one of ${LEVELS.join(", ")}.`);
+    }
+    // A name is shown to the user and written into a line for the model: one short line of text.
+    if (name !== undefined && (typeof name !== "string" || !name.trim() || name.length > NAME_LENGTH || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(name))) {
+      throw wrong(`the name of template "${id}" has to be one line of 1 to ${NAME_LENGTH} characters.`);
+    }
+    settings.templates.push({ id, model, ...(thinking ? { thinking: thinking as string } : {}), ...(name ? { name } : {}) });
   }
+
+  for (const [seat, places] of Object.entries(seats)) {
+    if (!SEATS.includes(seat as Seat)) throw wrong(`there is no role "${seat}", only ${SEATS.join(", ")}.`);
+    const known = slotsOf(seat as Seat);
+    if (!isRecord(places)) throw wrong(`the role "${seat}" has to name templates as {${known.join(", ")}}.`);
+    for (const [slot, id] of Object.entries(places)) {
+      if (!known.includes(slot as Slot)) throw wrong(`"${seat}" has no place "${slot}", only ${known.join(", ")}.`);
+      if (id === null || id === undefined) continue;
+      if (!settings.templates.some((template) => template.id === id)) throw wrong(`"${slot}" of "${seat}" names a template that is not there.`);
+      slots[seat as Seat][slot as Slot] = id as string;
+    }
+  }
+  /** The models in some places of a role. The same model twice would only be tried twice. */
+  const models = (seat: Seat, ...places: Slot[]): Choice[] =>
+    distinct(
+      places.flatMap((slot) => {
+        const template = settings.templates.find(({ id }) => id === slots[seat][slot]);
+        return template ? [{ model: template.model, ...(template.thinking ? { thinking: template.thinking } : {}) }] : [];
+      }),
+    );
+  for (const seat of SEATS) roles[seat] = models(seat, "main", "backup");
+  settings.second = models("debugger", "main2", "backup2");
+  const [a, b] = (["main", "main2"] as const).map((slot) => settings.templates.find(({ id }) => id === slots.debugger[slot]));
+  if (a && b && a.model === b.model) throw wrong("debugger A and B need two different models.");
+
   for (const [name, value] of Object.entries<any>(limits)) {
     if (!(name in LIMITS)) throw wrong(`there is no limit "${name}", only ${Object.keys(LIMITS).join(", ")}.`);
     if (!Number.isInteger(value) || value < 1) throw wrong(`the limit "${name}" has to be a whole number from 1.`);
@@ -131,41 +197,110 @@ function checked(found: unknown, place: string): Settings {
 }
 
 /**
- * Writes the models of one role, or of the commander, and leaves the rest of the file as it is.
+ * Keeps of some models the first one of each name.
  *
- * @param file - the path
- * @param role - the role
- * @param choices - its models, the preferred one first
+ * @param choices - the models, the preferred one first
+ * @returns them without repeats
  */
-// TEST:roles.test.ts[write]
-export function writeRole(file: string, role: Seat, choices: Choice[]): void {
-  writeSettings(file, { roles: { [role]: choices } });
+export function distinct(choices: Choice[]): Choice[] {
+  return choices.filter(({ model }, at) => choices.findIndex((other) => other.model === model) === at);
 }
 
 /**
- * Writes some of the settings and leaves the rest of the file as it is.
+ * Tells whether the debugger is set only in part. Its two models are what makes the second look independent, so it needs both or none.
+ *
+ * @param settings - the settings
+ * @returns true when a place of it is filled but not both main places
+ */
+// TEST:roles.test.ts[incomplete]
+export function debuggerIncomplete({ slots }: Settings): boolean {
+  const { main, main2 } = slots.debugger;
+  return Object.keys(slots.debugger).length > 0 && !(main && main2);
+}
+
+/**
+ * Names a template: the name the user gave it, else its model and level. The provider is added only when two would read the same.
+ *
+ * @param template - the template
+ * @param all - all templates
+ * @returns the name
+ */
+// TEST:roles.test.ts[label]
+export function labelOf(template: Template, all: Template[]): string {
+  if (template.name) return template.name;
+  const short = ({ model, thinking }: Template) => `${model.slice(model.indexOf("/") + 1)}${thinking ? ` · ${thinking}` : ""}`;
+  const twin = all.some((other) => other.id !== template.id && !other.name && short(other) === short(template));
+  return twin ? `${short(template)} (${template.model.slice(0, template.model.indexOf("/"))})` : short(template);
+}
+
+/**
+ * Changes the settings and leaves the rest of the file as it is.
  *
  * @param file - the path
- * @param change - the roles and limits to replace, in the form of the file
+ * @param change - any of: `template` (`{id?, model, thinking?, name?}`: without an id a new one, with an id that one is replaced),
+ *   `removeTemplate` (an id), `roles` (per role the places to change; `null` empties a place) and `limits` (the ones to change)
  * @returns the settings that count from now on
  * @throws Error when the change or the file has a mistake; nothing is written then
  */
-// TEST:settings.test.ts[set, refused]
+// TEST:settings.test.ts[set, template, refused]
 export function writeSettings(file: string, change: any): Settings {
   // Reading checks the file first: a file with a mistake is not overwritten.
-  readSettings(file);
-  checked(change, "the change");
+  const before = readSettings(file);
+  const wrong = (what: string) => new Error(`the change: ${what}`);
+  if (!isRecord(change)) throw wrong("it has to be an object.");
   // A file may hold parts a newer version wrote; a change may not, a misspelled "role" would look saved and do nothing.
-  const unknown = Object.keys(change).find((key) => key !== "roles" && key !== "limits");
-  if (unknown !== undefined) throw new Error(`the change: there is no "${unknown}", only "roles" and "limits".`);
+  const parts = ["template", "removeTemplate", "roles", "limits"];
+  const unknown = Object.keys(change).find((key) => !parts.includes(key));
+  if (unknown !== undefined) throw wrong(`there is no "${unknown}", only ${parts.join(", ")}.`);
+  const { template, removeTemplate, roles = {}, limits = {} } = change as Record<string, any>;
+  if (!isRecord(roles)) throw wrong('"roles" has to be an object.');
+  if (!isRecord(limits)) throw wrong('"limits" has to be an object.');
+
   const found = contentOf(file);
-  const next = { ...found, roles: { ...found.roles, ...change.roles }, limits: { ...found.limits, ...change.limits } };
+  let templates: any[] = found.templates ?? [];
+  if (template !== undefined) templates = withTemplate(templates, template, before.templates, wrong);
+  const seats: Record<string, any> = { ...found.roles };
+  for (const [seat, places] of Object.entries(roles)) {
+    if (!isRecord(places)) throw wrong(`the places of "${seat}" have to be an object.`);
+    seats[seat] = Object.fromEntries(Object.entries({ ...seats[seat], ...places }).filter(([, id]) => id !== null));
+  }
+  if (removeTemplate !== undefined) {
+    const gone = templates.find((each) => each.id === removeTemplate);
+    if (!gone) throw wrong("there is no such template.");
+    const users = Object.entries(seats).flatMap(([seat, places]) =>
+      Object.entries(places).flatMap(([slot, id]) => (id === removeTemplate ? [`${seat} (${slot})`] : [])),
+    );
+    if (users.length) throw wrong(`the template "${labelOf(gone, templates)}" is used by ${users.join(", ")}. Give them another one first.`);
+    templates = templates.filter((each) => each !== gone);
+  }
+  const next = { ...found, templates, roles: seats, limits: { ...found.limits, ...limits } };
+  // The result is checked as a whole: a change can be fine by itself and break what was there, like two equal debugger models.
+  const after = checked(next, "the change");
   mkdirSync(dirname(file), { recursive: true });
   // A name of its own: the commander and Dogr Desktop may write at the same time.
   const draft = `${file}.${process.pid}.new`;
   writeFileSync(draft, `${JSON.stringify(next, null, 2)}\n`);
   renameSync(draft, file);
-  return readSettings(file);
+  return after;
+}
+
+/** Puts a template of a change into the list: a new one gets an id, one with an id replaces that one. */
+function withTemplate(list: any[], wanted: unknown, known: Template[], wrong: (what: string) => Error): any[] {
+  if (!isRecord(wanted)) throw wrong('"template" has to be an object.');
+  const unknown = Object.keys(wanted).find((key) => !["id", "model", "thinking", "name"].includes(key));
+  if (unknown !== undefined) throw wrong(`a template has no "${unknown}".`);
+  const { id, model, thinking, name } = wanted;
+  if (id !== undefined && !known.some((each) => each.id === id)) throw wrong("there is no such template.");
+  // An empty name gives the template its own name back.
+  const given = typeof name === "string" ? name.trim() || undefined : (name ?? undefined);
+  const level = thinking ?? undefined;
+  const same = (each: Template) => each.id !== id && !each.name && each.model === model && each.thinking === level;
+  if (given === undefined && known.some(same)) throw wrong("there is a template for this model and level already.");
+  const highest = Math.max(0, ...known.map((each) => Number(/^m(\d+)$/.exec(each.id)?.[1] ?? 0)));
+  const old = list.find((each) => each.id === id) ?? { id: `m${highest + 1}` };
+  const { thinking: _level, name: _name, ...rest } = old;
+  const made = { ...rest, model, ...(level !== undefined ? { thinking: level } : {}), ...(given !== undefined ? { name: given } : {}) };
+  return id === undefined ? [...list, made] : list.map((each) => (each === old ? made : each));
 }
 
 /**
@@ -205,12 +340,18 @@ export function orderFor(choices: Choice[], ...authors: (string | undefined)[]):
  * @param own - the model of the commander
  * @returns the text
  */
-export function settingsText({ roles, limits }: Settings, own: string): string {
-  const list = (role: Role) =>
-    roles[role].map(({ model, thinking }) => (thinking ? `${model} (${thinking})` : model)).join(", then ") || `${own} (yours; none is set)`;
+export function settingsText(settings: Settings, own: string): string {
+  const { roles, second, limits } = settings;
+  const list = (choices: Choice[]) => choices.map(({ model, thinking }) => (thinking ? `${model} (${thinking})` : model)).join(", then ");
+  const none = `${own} (yours; none is set)`;
+  const both = () => {
+    if (debuggerIncomplete(settings)) return "not complete: the user sets debugger A and B before one can be started";
+    if (!roles.debugger.length) return none;
+    return `A: ${list(roles.debugger)}; B, which judges what a debugger changed: ${list(second)}`;
+  };
   return [
     "Models the user set, the first one is used, the next ones when it fails:",
-    ...ROLES.map((role) => `${role}: ${list(role)}`),
+    ...ROLES.map((role) => `${role}: ${role === "debugger" ? both() : list(roles[role]) || none}`),
     `Limits: ${limits.agents} agents at once, ${limits.rounds} failed reports in a row, ${limits.minutes} minutes per instruction.`,
   ].join("\n");
 }

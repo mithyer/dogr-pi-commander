@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { type Claim, claimSpace, releaseSpace } from "../src/claim.ts";
 import { processRuns } from "../src/crew.ts";
 import { OLDEST_PI, handOver, isSupportedPi, piArguments, withPreferred } from "../src/launch.ts";
-import { LEVELS, listedModels, readSettings, settingsFile, writeSettings } from "../src/roles.ts";
+import { LEVELS, labelOf, listedModels, readSettings, settingsFile, writeSettings } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
 
 /** Printed for `--help`. */
@@ -21,8 +21,9 @@ the first model that was set for the commander in the settings of Dogr Desktop.
 
 In a terminal it shows a window of its own: the conversation, buttons and a box for plain text. There are no commands in it.
 
-"settings" prints the models of each role, the limits and the models to choose from, as JSON for other programs; "settings set" reads
-the roles and limits to change from its input, in the same form. Dogr Desktop uses both. They work outside of a space, too.
+"settings" prints the templates, the places of each role, the limits and the models to choose from, as JSON for other programs;
+"settings set" reads a change from its input: "template" (a new or changed one), "removeTemplate", "roles" or "limits". Dogr Desktop
+uses both. They work outside of a space, too.
 
 Environment:
   DOGR_DGRS               path of dgrs, when it is not found by itself
@@ -80,7 +81,10 @@ function settings(words: string[]): void {
   const models = listedModels(asked.stdout ?? "");
   // Without a list the page of Dogr Desktop could not say why nothing can be chosen.
   const modelsProblem = models.length ? undefined : whyNoModels(asked);
-  process.stdout.write(`${JSON.stringify({ schema: "dogr-pi-commander.settings/1", ...found, levels: LEVELS, models, modelsProblem })}\n`);
+  // The shape of the file, plus the names that are shown: Dogr Desktop does not make them up itself.
+  const templates = found.templates.map((template) => ({ ...template, label: labelOf(template, found.templates) }));
+  const answer = { templates, roles: found.slots, limits: found.limits, levels: LEVELS, models, modelsProblem };
+  process.stdout.write(`${JSON.stringify({ schema: "dogr-pi-commander.settings/2", ...answer })}\n`);
 }
 
 /**

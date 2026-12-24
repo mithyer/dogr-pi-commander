@@ -19,7 +19,7 @@ agent for each role with a model you chose, watches them, and reports back.
 | Your panes | The commander lists them and never writes into them. Of a pi in one it reads the last 3 questions and answers, only after you agreed; they then go to the provider of its model. It reads neither the screen nor tool output. |
 | Observe | It sees every pane in its space and knows exactly what its own agents are doing. |
 | Command | It starts, instructs, interrupts and stops the agents it started. |
-| Roles | `planner`, `coder` and `debugger`. Each role has one or more models, in the order you prefer. |
+| Roles | `planner`, `coder` and `debugger`. Each role, and the commander itself, has a main model and, if you like, a backup. The debugger has two main models, A and B. |
 | No output of its own | It has no tool that edits a file or runs a free command, so this does not depend on the prompt. |
 
 Every agent runs in a pane of its own, so you can watch it and take over at any time. The commander works on the panes through
@@ -67,7 +67,7 @@ commander asks before such a branch is merged and removes the folder afterwards;
 ### Checks
 
 A debugger never changes how your program behaves: it reports, and a coder fixes. When it adds a failing test to show the problem, a
-second debugger with another model judges that test before a coder gets the work. The program holds this, by comparing the files
+second debugger with the other model (B) judges that test before a coder gets the work. The program holds this, by comparing the files
 before and after each run; you are asked before a coder goes on without it. It needs a git repository; elsewhere a debugger cannot
 edit files.
 
@@ -77,23 +77,38 @@ check out, you are shown why.
 
 ### Models and limits
 
-Choose the models of a role, or of the commander itself, in the settings of Dogr Desktop; they are tried in their order. When one fails,
-the next one goes on in the same session. A debugger gets another model than the author of the work it checks, if there is one. A role
-without models uses the model of the commander. A model that you did not set for the role is used only after you agreed.
+Choose the models in the settings of Dogr Desktop. First make a **template**: a model and, if you like, a thinking level. It gets a
+name from those two, which you can change, and it stays until you delete it. Then give templates to the places of each role:
+
+| Role | Main | Backup |
+|---|---|---|
+| Commander, planner, coder | one | one, optional |
+| Debugger | two, `A` and `B`, with different models | one each, optional |
+
+When a model fails, the next one goes on in the same session. `A` checks first and `B` judges what a debugger changed; each falls
+back to the other. A debugger also gets another model than the author of the work it checks, if there is one. A role with nothing set
+uses the model of the commander. A debugger with only some of its places set is not started. A model that you did not set for the role
+is used only after you agreed.
 
 When none of the commander's own models answers, it tries all of them again after 1, 3 and 10 minutes, and then waits for a message from
 you. After the commander went on with another of its models, your next message goes to the model from before again. `dgrm` starts with
 its first model, unless you name one or continue a session.
 
-Without Dogr Desktop, edit `~/.config/dogr-pi-commander/settings.json`, where the choice is kept and where you can also set the limits. A change counts for the next agent:
+Without Dogr Desktop, edit `~/.config/dogr-pi-commander/settings.json`, where the choice is kept and where you can also set the limits.
+A change counts for the next agent:
 
 ```json
 {
+  "templates": [
+    { "id": "m1", "model": "provider/strong-model", "thinking": "high" },
+    { "id": "m2", "model": "provider/fast-model" },
+    { "id": "m3", "model": "other/fallback-model", "name": "Fallback" }
+  ],
   "roles": {
-    "commander": [{ "model": "provider/strong-model" }, { "model": "other/fallback-model" }],
-    "planner": [{ "model": "provider/strong-model", "thinking": "high" }],
-    "coder": [{ "model": "provider/fast-model" }, { "model": "other/fallback-model" }],
-    "debugger": [{ "model": "other/fallback-model" }]
+    "commander": { "main": "m1", "backup": "m3" },
+    "planner": { "main": "m1" },
+    "coder": { "main": "m2", "backup": "m3" },
+    "debugger": { "main": "m3", "main2": "m1" }
   },
   "limits": { "agents": 3, "rounds": 3, "minutes": 30 }
 }

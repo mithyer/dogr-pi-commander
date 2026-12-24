@@ -13,7 +13,7 @@ import { within } from "../src/guard.ts";
 import { takeOver } from "../src/launch.ts";
 import { type Near, around, nameSpace } from "../src/neighbors.ts";
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
-import { type Choice, ROLES, type Role, isModelName, orderFor, readSettings, settingsFile, settingsText } from "../src/roles.ts";
+import { type Choice, ROLES, type Role, debuggerIncomplete, distinct, isModelName, orderFor, readSettings, settingsFile, settingsText } from "../src/roles.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
 import { type Worktree, Worktrees } from "../src/worktrees.ts";
 import { type PaneFacts, oneLine } from "../src/world.ts";
@@ -570,12 +570,19 @@ export default function commander(pi: ExtensionAPI): void {
       const { scope, crew } = parts;
       const { title, instruction, checks } = params;
       const role: Role = params.role;
-      const { roles, limits } = readSettings(file);
+      const settings = readSettings(file);
+      const { roles, second, limits } = settings;
       // What cannot happen is refused first; only then is the user asked anything.
       if (params.model !== undefined && !isModelName(params.model)) throw new Error("This model name is not usable. It looks like provider/id.");
-      const set = roles[role].length ? roles[role] : own(ctx);
-      const wanted: Choice[] = params.model ? [{ model: params.model }] : set;
+      if (role === "debugger" && params.model === undefined && debuggerIncomplete(settings)) {
+        return "Not started: the debugger needs two models. The user sets debugger A and B in the settings of Dogr Desktop; tell the user.";
+      }
       const checked = checks ? crew.report(checks).agent : undefined;
+      // B judges what a debugger changed, A does everything else; each has the other one behind it.
+      const pair = checked?.role === "debugger" ? [...second, ...roles.debugger] : [...roles.debugger, ...second];
+      const configured = role === "debugger" ? distinct(pair) : roles[role];
+      const set = configured.length ? configured : own(ctx);
+      const wanted: Choice[] = params.model ? [{ model: params.model }] : set;
       // The model that wrote what is judged comes last, and before it the one whose work that was about.
       const behind = checked?.checks ? crew.report(checked.checks).agent.model : undefined;
       const author = checked?.model;

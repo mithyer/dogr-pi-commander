@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { isModelName, orderFor, readSettings, settingsFile, writeRole } from "../src/roles.ts";
+import { debuggerIncomplete, isModelName, labelOf, orderFor, readSettings, settingsFile, settingsText, writeSettings } from "../src/roles.ts";
 
 /** Makes the path of a settings file that is removed after the test. */
 function place(t: { after(fn: () => void): void }): string {
@@ -18,27 +18,39 @@ test("place: in the configuration folder of the user", () => {
   assert.equal(settingsFile({ DOGR_COMMANDER_CONFIG: "/x.json" }), "/x.json");
 });
 
+const NONE = { commander: [], planner: [], coder: [], debugger: [] };
+
 test("read: what is missing is filled in, and a mistake is named", (t) => {
   const file = place(t);
-  assert.deepEqual(readSettings(file), { roles: { commander: [], planner: [], coder: [], debugger: [] }, limits: { agents: 3, rounds: 3, minutes: 30 } });
-  writeRole(file, "coder", [{ model: "a/b" }]);
+  assert.deepEqual(readSettings(file), {
+    ...{ templates: [], slots: { commander: {}, planner: {}, coder: {}, debugger: {} }, roles: NONE, second: [] },
+    limits: { agents: 3, rounds: 3, minutes: 30 },
+  });
+  writeSettings(file, { template: { model: "a/b" } });
+  const templates = [{ id: "m1", model: "a/b" }];
   const read = (value: unknown) => {
     writeFileSync(file, typeof value === "string" ? value : JSON.stringify(value));
     return readSettings(file);
   };
   assert.deepEqual(read({ limits: { minutes: 5 } }).limits, { agents: 3, rounds: 3, minutes: 5 });
   assert.throws(() => read("{"), /settings\.json/);
-  assert.throws(() => read({ roles: { tester: [] } }), /no role "tester"/);
-  assert.throws(() => read({ roles: { coder: "a/b" } }), /have to be a list/);
-  assert.throws(() => read({ roles: { coder: [{ model: "--evil" }] } }), /provider\/id/);
-  assert.throws(() => read({ roles: { coder: [{ model: "a/b", thinking: "much" }] } }), /"thinking" of a\/b/);
+  assert.throws(() => read({ roles: { tester: {} } }), /no role "tester"/);
+  assert.throws(() => read({ roles: { coder: [{ model: "a/b" }] } }), /has to name templates as \{main, backup\}/);
+  assert.throws(() => read({ templates, roles: { coder: { main2: "m1" } } }), /"coder" has no place "main2"/);
+  assert.throws(() => read({ templates, roles: { coder: { main: "m2" } } }), /a template that is not there/);
+  assert.throws(() => read({ templates: {} }), /"templates" has to be a list/);
+  assert.throws(() => read({ templates: [{ model: "a/b" }] }), /no usable id/);
+  assert.throws(() => read({ templates: [...templates, ...templates] }), /two templates have the id "m1"/);
+  assert.throws(() => read({ templates: [{ id: "m1", model: "--evil" }] }), /provider\/id/);
+  assert.throws(() => read({ templates: [{ id: "m1", model: "a/b", thinking: "much" }] }), /"thinking" of a\/b/);
+  for (const name of ["", "  ", "a\nb", "x".repeat(61), 3]) assert.throws(() => read({ templates: [{ id: "m1", model: "a/b", name }] }), /one line/, String(name));
   assert.throws(() => read({ limits: { agents: 0 } }), /whole number/);
   assert.throws(() => read({ limits: { money: 1 } }), /no limit "money"/);
 });
 
 test("read: content that is not an object is named, not spread into the file", (t) => {
   const file = place(t);
-  writeRole(file, "coder", [{ model: "a/b" }]);
+  writeSettings(file, { limits: { agents: 2 } });
   const read = (text: string) => {
     writeFileSync(file, text);
     return readSettings(file);
@@ -46,20 +58,81 @@ test("read: content that is not an object is named, not spread into the file", (
   for (const text of ['"hello"', "[]", "null", "3"]) assert.throws(() => read(text), /settings\.json: the settings have to be an object/, text);
   assert.throws(() => read('{"roles":[]}'), /"roles" has to be an object/);
   assert.throws(() => read('{"limits":3}'), /"limits" has to be an object/);
-  assert.throws(() => read('{"roles":{"coder":[null]}}'), /a model of "coder"/);
+  assert.throws(() => read('{"templates":[null]}'), /no usable id/);
+});
+
+test("read: the places of a role become its models, a repeated model counts once", (t) => {
+  const file = place(t);
+  const templates = [{ id: "m1", model: "a/b", thinking: "high" }, { id: "m2", model: "c/d" }, { id: "m3", model: "a/b" }];
+  writeSettings(file, {});
+  writeFileSync(file, JSON.stringify({ templates, roles: { coder: { backup: "m2", main: "m1" }, planner: { main: "m1", backup: "m3" } } }));
+  const { roles } = readSettings(file);
+  assert.deepEqual(roles.coder, [{ model: "a/b", thinking: "high" }, { model: "c/d" }]);
+  assert.deepEqual(roles.planner, [{ model: "a/b", thinking: "high" }]);
 });
 
 test("write: the rest of the file stays, and a broken file is not overwritten", (t) => {
   const file = place(t);
-  writeRole(file, "planner", [{ model: "a/b", thinking: "high" }]);
-  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), limits: { rounds: 2 } }));
-  writeRole(file, "debugger", [{ model: "c/d" }, { model: "e/f" }]);
+  writeSettings(file, { template: { model: "a/b", thinking: "high" } });
+  writeSettings(file, { template: { model: "c/d" } });
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), limits: { rounds: 2 }, later: 1 }));
+  writeSettings(file, { roles: { debugger: { main: "m1", main2: "m2" } } });
+  writeSettings(file, { roles: { debugger: { backup: "m2" }, planner: { main: "m1" } } });
   const settings = readSettings(file);
-  assert.deepEqual(settings.roles, { commander: [], planner: [{ model: "a/b", thinking: "high" }], coder: [], debugger: [{ model: "c/d" }, { model: "e/f" }] });
+  assert.deepEqual(settings.slots.debugger, { main: "m1", main2: "m2", backup: "m2" });
+  assert.deepEqual(settings.second, [{ model: "c/d" }]);
   assert.equal(settings.limits.rounds, 2);
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).later, 1);
+  writeSettings(file, { roles: { debugger: { backup: null } } });
+  assert.deepEqual(readSettings(file).slots.debugger, { main: "m1", main2: "m2" });
   writeFileSync(file, "{");
-  assert.throws(() => writeRole(file, "coder", []));
+  assert.throws(() => writeSettings(file, { limits: { agents: 1 } }));
   assert.equal(readFileSync(file, "utf8"), "{");
+});
+
+test("template: changed, renamed, refused twice and removed only when unused", (t) => {
+  const file = place(t);
+  writeSettings(file, { template: { model: "a/b", thinking: "high" } });
+  writeSettings(file, { roles: { coder: { main: "m1" } } });
+  assert.throws(() => writeSettings(file, { template: { model: "a/b", thinking: "high" } }), /already/);
+  // With a name of its own the same model and level can be kept twice.
+  writeSettings(file, { template: { model: "a/b", thinking: "high", name: " Careful " } });
+  assert.equal(readSettings(file).templates[1]!.name, "Careful");
+  // A change counts for the roles at once; leaving a part out removes it.
+  writeSettings(file, { template: { id: "m1", model: "c/d" } });
+  assert.deepEqual(readSettings(file).roles.coder, [{ model: "c/d" }]);
+  assert.throws(() => writeSettings(file, { removeTemplate: "m1" }), /"d" is used by coder \(main\)/);
+  assert.throws(() => writeSettings(file, { removeTemplate: "m9" }), /no such template/);
+  assert.throws(() => writeSettings(file, { template: { id: "m9", model: "a/b" } }), /no such template/);
+  assert.throws(() => writeSettings(file, { template: { model: "a/b", thinkng: "high" } }), /no "thinkng"/);
+  writeSettings(file, { roles: { coder: { main: null } } });
+  assert.deepEqual(writeSettings(file, { removeTemplate: "m1" }).templates.map(({ id }) => id), ["m2"]);
+});
+
+test("incomplete: the debugger needs two different models or none", (t) => {
+  const file = place(t);
+  for (const model of ["a/b", "c/d"]) writeSettings(file, { template: { model } });
+  writeSettings(file, { template: { model: "a/b", thinking: "low" } });
+  assert.equal(debuggerIncomplete(readSettings(file)), false);
+  writeSettings(file, { roles: { debugger: { main: "m1" } } });
+  assert.equal(debuggerIncomplete(readSettings(file)), true);
+  assert.match(settingsText(readSettings(file), "own/model"), /debugger: not complete/);
+  assert.throws(() => writeSettings(file, { roles: { debugger: { main2: "m1" } } }), /two different models/);
+  // Another level of the same model is no second opinion.
+  assert.throws(() => writeSettings(file, { roles: { debugger: { main2: "m3" } } }), /two different models/);
+  writeSettings(file, { roles: { debugger: { main2: "m2" } } });
+  assert.equal(debuggerIncomplete(readSettings(file)), false);
+  assert.match(settingsText(readSettings(file), "own/model"), /debugger: A: a\/b; B, which judges what a debugger changed: c\/d/);
+  // Nor may a change of a template make them equal.
+  assert.throws(() => writeSettings(file, { template: { id: "m2", model: "a/b", name: "x" } }), /two different models/);
+});
+
+test("label: the given name, else model and level, with the provider only to tell two apart", () => {
+  const all = [
+    ...[{ id: "m1", model: "a/x", thinking: "high" }, { id: "m2", model: "b/x", thinking: "high" }],
+    ...[{ id: "m3", model: "c/y/z" }, { id: "m4", model: "a/x", name: "Mine" }],
+  ];
+  assert.deepEqual(all.map((template) => labelOf(template, all)), ["x · high (a)", "x · high (b)", "y/z", "Mine"]);
 });
 
 test("order: the author's own model checks its work last", () => {

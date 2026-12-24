@@ -62,7 +62,7 @@ test("dgrm: takes over after a commander that was killed", async () => {
   const r = rig();
   try {
     const settings = join(r.dir, "settings.json");
-    writeFileSync(settings, JSON.stringify({ roles: { commander: [{ model: "a/first" }, { model: "a/second" }] } }));
+    writeFileSync(settings, JSON.stringify({ templates: [{ id: "m1", model: "a/first" }, { id: "m2", model: "a/second" }], roles: { commander: { main: "m1", backup: "m2" } } }));
     const first = start({ ...r.env, DOGR_COMMANDER_CONFIG: settings });
     const pi = await piOf(r);
     assert.deepEqual(pi.args.slice(-2), ["--model", "a/first"]);
