@@ -1,10 +1,29 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { repository } from "./fixture.ts";
+
+test("snapshot: a change of the same size in the second of the last git command is seen", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-tree-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { folder, git } = repository(dir);
+  const file = join(folder, "a.txt");
+  // Only size and time tell git that a file changed, so that the test does not depend on the clock.
+  git("config", "core.checkStat", "minimal");
+  git("config", "core.trustctime", "false");
+  const then = new Date("2026-01-01T00:00:00Z");
+  writeFileSync(file, "one\n");
+  utimesSync(file, then, then);
+  git("add", "a.txt");
+  const before = git("write-tree");
+  utimesSync(join(folder, ".git/index"), then, then);
+  writeFileSync(file, "two\n");
+  utimesSync(file, then, then);
+  assert.deepEqual(changedFiles(folder, before, snapshot(folder)!.tree!), ["a.txt"]);
+});
 
 test("snapshot: what is not committed counts, what git ignores does not, and the user's index stays", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "dgrm-tree-test-"));

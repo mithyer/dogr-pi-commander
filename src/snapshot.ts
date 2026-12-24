@@ -3,7 +3,7 @@
 // Changes inside a submodule that are not committed there are not part of a tree and are not seen.
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, rmSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join, resolve } from "node:path";
 
@@ -52,7 +52,12 @@ export function snapshot(folder: string): { tree?: string } | undefined {
     scratch = mkdtempSync(join(tmpdir(), "dgrm-tree-"));
     // A copy of the index keeps what git knows about unchanged files, and the user's own one is not touched.
     const copy = join(scratch, "index");
-    if (existsSync(index)) copyFileSync(index, copy);
+    if (existsSync(index)) {
+      copyFileSync(index, copy);
+      // git reads a file again when it is as new as the index. A copy with a later time would hide a change made in the same second.
+      const { atime, mtime } = statSync(index);
+      utimesSync(copy, atime, mtime);
+    }
     const env = { ...process.env, GIT_INDEX_FILE: copy };
     git(folder, ["add", "--all"], env);
     return { tree: git(folder, ["write-tree"], env).trim() };
