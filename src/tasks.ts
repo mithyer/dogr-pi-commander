@@ -7,9 +7,9 @@
 //   answers.jsonl written by the commander: whether a tool call that waits may run
 //   seen.json     written by the commander: how many notes it already dealt with
 
-import { appendFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { join } from "node:path";
+import { basename, dirname, join } from "node:path";
 import type { Env } from "./backend.ts";
 import type { Choice, Role } from "./roles.ts";
 
@@ -103,8 +103,11 @@ export type Rest = "report" | "silent" | "stopped" | "error" | "user";
 
 /** One line in the log of an agent. */
 export type Note =
-  /** pi came up; `at` tells its process from a later one with the same id. */
-  | { kind: "started"; pid: number; at?: number }
+  /**
+   * pi came up, or went to another conversation; `at` tells its process from a later one with the same id. `session` is the file of
+   * the conversation when it is the agent's own, and not one of the user's that was opened in its pane.
+   */
+  | { kind: "started"; pid: number; at?: number; session?: string }
   /** The order with this number was taken. */
   | { kind: "took"; order: number; at: number }
   /** This model is used in place of the one before: that one failed, or with `back` the agent returned to a model it prefers. */
@@ -280,6 +283,40 @@ export class TaskFolder {
       })
       .sort((a, b) => a.since - b.since)
       .map(({ folder }) => folder);
+  }
+
+  /** @returns the files of the agent's own conversations, wherever they are by now */
+  sessions(): string[] {
+    return this.notes().flatMap((note) => (note.kind === "started" && note.session ? [note.session] : []));
+  }
+
+  /**
+   * Moves the agent's conversations out of pi's usual folder, where `pi --continue` of the user would take them up. They are kept for
+   * good, next to the tasks and not in this folder, which is removed one day. Only for an agent whose pi writes no more: it would
+   * begin the file anew. What cannot be moved stays where it is; the next commander tries again.
+   */
+  // TEST:tasks.test.ts[sessions], worker.test.ts[kept], crew.test.ts[crashed]
+  keepSessions(): void {
+    const place = join(dirname(this.path), "agent-conversations");
+    for (const session of this.sessions()) {
+      const kept = join(place, basename(session));
+      // One that was kept already is never replaced by what somebody wrote to the old path later.
+      if (!existsSync(session) || existsSync(kept)) continue;
+      try {
+        mkdirSync(place, { recursive: true, mode: 0o700 });
+        try {
+          renameSync(session, kept);
+        } catch (error) {
+          if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+          // The two folders are on different disks. The copy gets its name last, so that half of one never counts as kept.
+          copyFileSync(session, `${kept}.new`);
+          renameSync(`${kept}.new`, kept);
+          rmSync(session);
+        }
+      } catch {
+        // Not worth stopping an agent's end or the commander for.
+      }
+    }
   }
 
   /** Removes the folder with everything in it. */

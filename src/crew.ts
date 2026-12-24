@@ -312,6 +312,7 @@ export class Crew {
       // Nothing is known to run, so the task must not count as open. Should a pi have come up all the same, the order closes it.
       kept.order({ kind: "end" });
       kept.markSeen({ notes: 0, gone: true });
+      keepSessionsOf(kept);
       throw error;
     }
     kept.save({ ...kept.task(), terminal });
@@ -324,6 +325,7 @@ export class Crew {
     const screen = await this.#scope.readAgent(terminal).catch(() => "");
     await this.#scope.killAgent(terminal).catch(() => undefined);
     kept.markSeen({ notes: 0, gone: true });
+    keepSessionsOf(kept);
     throw new Error(`The agent did not start. Its screen, as data:\n${screen.split("\n").slice(-20).join("\n")}`);
   }
 
@@ -422,6 +424,7 @@ export class Crew {
       const { terminal } = folder.task();
       if (factsOfTask(folder).state !== "gone" && terminal) await this.#scope.killAgent(terminal);
       folder.markSeen({ notes: folder.notes().length, gone: true });
+      keepSessionsOf(folder);
     } finally {
       this.#ending.delete(id);
     }
@@ -500,6 +503,7 @@ export class Crew {
     }
     if (fresh.length === 0 && !gone) return [];
     folder.markSeen({ ...seen, notes: notes.length, gone });
+    if (gone) keepSessionsOf(folder);
     const { asks } = agent;
     if (asks && fresh.some((note) => note.kind === "ask" && note.question.id === asks.id)) return [{ agent, question: asks.id }];
     const restAt = notes.findLastIndex((note) => note.kind === "rest" && note.why !== "user");
@@ -556,11 +560,16 @@ export class Crew {
     return [...open.values()].reduce((sum, count) => sum + count, 0);
   }
 
-  /** Removes the files of agents that are gone for long. They are looked through every second, so they must not pile up. */
+  /**
+   * Removes the files of agents that are gone for long. They are looked through every second, so they must not pile up. Their
+   * conversations are kept: one that could not be moved when its agent ended is moved now.
+   */
   // TEST:crew.test.ts[prune]
   prune(): void {
     for (const folder of TaskFolder.all(this.#place)) {
-      if (folder.seen().gone && Date.now() - folder.task().since > KEEP) folder.remove();
+      if (!folder.seen().gone) continue;
+      keepSessionsOf(folder);
+      if (Date.now() - folder.task().since > KEEP) folder.remove();
     }
   }
 
@@ -736,6 +745,18 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
     userTyped: lastAt("user") > lastInstruction(notes, orders),
     ...(state === "working" && asks ? { asks } : {}),
   };
+}
+
+/**
+ * Moves the conversations of an agent that is gone to where they are kept. The worker extension does it itself when pi closes; this is
+ * for a pi that crashed or was killed. One that is still on its way out is left alone, because it may write once more.
+ *
+ * @param folder - the files of its task
+ */
+// TEST:crew.test.ts[crashed]
+function keepSessionsOf(folder: TaskFolder): void {
+  const started = folder.notes().findLast((note) => note.kind === "started");
+  if (started && !processRuns(started.pid, started.at)) folder.keepSessions();
 }
 
 /** Tells whether an instruction was given that the agent did not take yet. */

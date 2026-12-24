@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
 import { Crew } from "../src/crew.ts";
@@ -142,6 +142,23 @@ test("news: a task that cannot be read does not take the news of the others with
   mkdirSync(notes);
   assert.deepEqual(crew.news(30).map(({ agent, outcome }) => [agent.task, outcome]), [["c1", "done"]]);
   assert.throws(() => crew.list(), /EISDIR/);
+});
+
+test("crashed: the conversation of an agent whose pi was killed is moved, and not before it is gone", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  await crew.start(wanted(r, "report"));
+  const place = tasksPlace(r.env, scope.key);
+  const folder = new TaskFolder(join(place, "c1"));
+  const session = join(r.dir, "one.jsonl");
+  writeFileSync(session, "made-up");
+  const started = folder.notes().find((note) => note.kind === "started")!;
+  folder.note({ ...started, session });
+  await next(crew);
+  assert.ok(existsSync(session), "it rests, and its pane still shows the conversation");
+  process.kill(started.pid, "SIGKILL");
+  assert.equal((await next(crew)).agent.state, "gone");
+  assert.deepEqual([existsSync(session), readdirSync(join(place, "agent-conversations"))], [false, ["one.jsonl"]]);
 });
 
 test("prune: files of agents that are gone for long are removed", async (t) => {

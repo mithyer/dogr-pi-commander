@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { appendFileSync, mkdtempSync, rmSync, statSync } from "node:fs";
+import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -30,6 +30,28 @@ test("create: ids count up, and only the user can read the folder", (t) => {
   assert.equal(statSync(join(first.path, "task.json")).mode & 0o777, 0o600);
   first.save({ ...first.task(), terminal: "t7" });
   assert.equal(first.task().terminal, "t7");
+});
+
+test("sessions: the agent's conversations are kept next to the tasks, and a kept one is never replaced", (t) => {
+  const at = place(t);
+  const folder = TaskFolder.create(at, task);
+  const session = join(at, "..", "one.jsonl");
+  const kept = join(at, "agent-conversations", "one.jsonl");
+  folder.note({ kind: "started", pid: 1, session });
+  folder.keepSessions();
+  assert.ok(!existsSync(kept), "pi writes no file before something was said");
+  writeFileSync(session, "whole");
+  folder.keepSessions();
+  assert.deepEqual([existsSync(session), readFileSync(kept, "utf8")], [false, "whole"]);
+  assert.equal(statSync(join(at, "agent-conversations")).mode & 0o777, 0o700);
+  // Somebody still had it open and wrote on.
+  writeFileSync(session, "rest");
+  folder.keepSessions();
+  assert.deepEqual([readFileSync(session, "utf8"), readFileSync(kept, "utf8")], ["rest", "whole"]);
+  folder.remove();
+  assert.ok(existsSync(kept), "it outlives the files of its task");
+  assert.deepEqual(TaskFolder.all(at), []);
+  assert.equal(TaskFolder.create(at, task).task().id, "c1");
 });
 
 test("log: an unfinished line waits, a broken one is skipped", (t) => {

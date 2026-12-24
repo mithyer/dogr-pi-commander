@@ -1,13 +1,14 @@
 // Runs the worker extension in the real pi of node_modules, with a stand-in for the model.
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Crew } from "../src/crew.ts";
 import { agentCommand } from "../src/launch.ts";
+import { sessionsFolder } from "../src/conversation.ts";
 import type { Choice, Role } from "../src/roles.ts";
 import type { SpaceScope } from "../src/scope.ts";
 import { type Note, TaskFolder, tasksPlace } from "../src/tasks.ts";
@@ -131,6 +132,29 @@ test("stop and end: both are orders, and pi closes itself", async (t) => {
   folder.order({ kind: "end" });
   await until(() => child.exitCode !== null);
   assert.deepEqual(folder.notes().at(-1), { kind: "ended" });
+});
+
+test("kept: the agent's conversation leaves pi's usual folder when pi closes, one of the user's stays", async (t) => {
+  const { folder, work, dir, child, rest } = await agent(t, [DONE]);
+  const usual = sessionsFolder(join(dir, "pi"), work);
+  const place = join(folder.path, "..", "agent-conversations");
+  folder.order({ kind: "instruction", text: "Make the file." });
+  await rest();
+  assert.equal(readdirSync(usual).length, 1, "while the agent is there its conversation can be read in the usual folder");
+  // What `/resume` in the agent's pane does with a conversation that the user had before.
+  const own = join(usual, "own.jsonl");
+  const said = { type: "message", id: "a1", parentId: null, timestamp: new Date(1).toISOString(), message: { role: "user", content: "mine", timestamp: 1 } };
+  const head = { type: "session", version: 3, id: "made-up-own", timestamp: new Date(1).toISOString(), cwd: work };
+  writeFileSync(own, `${JSON.stringify(head)}\n${JSON.stringify(said)}\n`);
+  child.stdin!.write(`${JSON.stringify({ type: "switch_session", sessionPath: own })}\n`);
+  await until(() => folder.notes().filter((note) => note.kind === "started").length === 2);
+  folder.order({ kind: "end" });
+  await until(() => child.exitCode !== null);
+  assert.deepEqual(readdirSync(usual), ["own.jsonl"]);
+  assert.doesNotMatch(readFileSync(own, "utf8"), /made-up task/, "it keeps its name, too");
+  const [kept, ...others] = readdirSync(place);
+  assert.deepEqual(others, []);
+  assert.match(readFileSync(join(place, kept!), "utf8"), /^\{"type":"session"[^]*Make the file\./);
 });
 
 test("error: a failing model is reported with its reason", async (t) => {

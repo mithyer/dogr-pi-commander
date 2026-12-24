@@ -59,8 +59,14 @@ tool that writes; for the agents, single ones can be allowed per role.
 - The commander's conversations go to `~/.local/state/dogr-pi-commander/<space>/conversations` (`--session-dir`). In pi's usual
   folder `pi --continue` and `/resume` in the same project would take them up, without the commander's extension.
   **Checked** with pi 1.11.0, a made-up model and the same arguments.
-- The conversations of the agents stay in pi's usual folder: Dogr Desktop's conversation panel and Collie's chat view read them
-  there. So the user's own `pi --continue` in that project can still take up an agent's conversation.
+- The conversations of the agents are in pi's usual folder only while the agent is there (owner's decision of 2026-12-24): Dogr
+  Desktop's conversation panel and Collie's chat view read them there, so until then the user's own `pi --continue` in that project
+  can take one up. When its pi closes, the worker extension moves them to
+  `~/.local/state/dogr-pi-commander/<space>/agent-conversations`. After a crash the commander does it: within a second when it
+  runs, else when it starts next. They are kept for good, also when the files of the task are removed.
+- A conversation of the user that was opened in an agent's pane with `/resume`, and a fork of it, is not touched.
+- Not covered: when an agent crashed while no commander ran and the user has its conversation open in their own pi at the moment the
+  next commander starts, the file moves away under that pi. What is said after that lands in a file without its beginning.
 
 Both extensions come in one package and need a pi version they were tested with; the start command checks it. The worker extension
 does three things:
@@ -458,7 +464,7 @@ The limits were checked with stand-ins only, not with real models. How it works:
   clears those of its own folder. They are counted over the whole space: a count per task or per folder would start again with every
   new task or worktree, which the commander can make itself. The question comes from plain code before the next start or instruction.
 - **Time** counts from the moment an instruction was taken. The agent is not stopped; the commander hears of it once.
-- Files of agents that are gone are removed 30 days after the task began.
+- Files of agents that are gone are removed 30 days after the task began. Their conversations are kept (section 3).
 
 Not built, although section 8 names the risk: a limit on money or tokens.
 

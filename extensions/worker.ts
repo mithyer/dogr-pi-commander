@@ -275,9 +275,15 @@ export default function worker(pi: ExtensionAPI): void {
     }
   };
 
-  pi.on("session_start", async (_event, ctx) => {
-    folder.note({ kind: "started", pid: process.pid, at: Date.now() });
-    pi.setSessionName(`${task.id}: ${task.title}`);
+  pi.on("session_start", async (event, ctx) => {
+    const session = ctx.sessionManager.getSessionFile();
+    const known = folder.sessions();
+    // The user can open a conversation of their own in this pane (`/resume`), and fork it. That one stays theirs: it keeps its name
+    // and its place.
+    const began = event.reason === "startup" || event.reason === "new";
+    const own = began || known.includes((event.reason === "fork" ? event.previousSessionFile : session) ?? "");
+    folder.note({ kind: "started", pid: process.pid, at: Date.now(), ...(own && session ? { session } : {}) });
+    if (own) pi.setSessionName(`${task.id}: ${task.title}`);
     ctx.ui.setStatus("commander", `${task.role} ${task.id} of the commander`);
     takeOrders(ctx);
     timer = setInterval(() => takeOrders(ctx), LOOK_EVERY);
@@ -288,6 +294,8 @@ export default function worker(pi: ExtensionAPI): void {
     if (event.reason !== "quit") return;
     // A run that is cut off here has changed what it has changed.
     lookAfter();
+    // pi has stopped the run before it says this, so nothing is written to the conversation any more.
+    folder.keepSessions();
     folder.note({ kind: "ended" });
   });
 
