@@ -82,6 +82,25 @@ In Dogr a worktree is a space of its own. "Only its space" and "works with workt
     is looked at (**Checked** on herdr-core 0.1.23 and dogr-backend 0.1.23-d5 with pi 1.11.0).
 - One module builds every `dgrs` call and refuses a target outside this scope.
 
+### Commanders of other spaces (asked)
+
+Two spaces can be folders of one repository, or even the same folder. Each commander alone cannot see that the other one changes the
+same files, so it reads what the other ones keep about their tasks (the owner's decision of 2026-12-24).
+
+- **Where from:** the task folders of the other spaces under `~/.local/state/dogr-pi-commander/`, only read; no new right, no
+  message between commanders, and it works across the two backends. Each commander writes the name of its space there
+  (`space.json`).
+- **What it learns:** of the open tasks in the same repository the name of the space, whether it is the same checkout, the branch,
+  and the task, role, title, state and changed file names. No screen, conversation, report or question; it cannot command them.
+- **Block:** while a coder or debugger of another commander is in a checkout, `agent_start` (coder, debugger) and `agent_send` to
+  such an agent there ask the user first; the model is told to use a worktree instead. A yes holds for those tasks and is not kept
+  across a restart. `branch_add` asks every time, because the branch changes for the other ones too. A worktree and a planner are
+  not asked about.
+- **Questions of agents:** `agent_answer` is not held; `task_report` says `shared` beside a question, so that the commander knows that
+  a command on the branch or the commit reaches further.
+- Agents the user started by hand count as before: warned about, never blocked; now also those in other spaces.
+- **Limit:** two commanders that start a writer within the same seconds can both pass the check.
+
 ## 5. No output of its own (proposed)
 
 "Produces nothing" is a property of the tool set. The commander writes instructions to agents and its own task ledger, which is
@@ -89,7 +108,7 @@ kept outside the repository.
 
 | Tool | Does | Through | Built |
 |---|---|---|---|
-| `space_status` | Lists the panes, agents, roles, states and tasks in scope | `shell world`, the workers' logs | yes |
+| `space_status` | Lists the panes, agents, roles, states and tasks in scope, and the tasks of other commanders in the repository (section 4) | `shell world`, the workers' logs | yes |
 | `agent_read` | Reads an agent's screen | `shell read` | yes |
 | `pane_read` | Reads the last questions and answers of a pi in a pane of the user, after the user agreed | `shell resume-args`, pi's session file | yes |
 | `task_report` | Reads the last report of a task, the plan of a planner and the refused tool calls | the worker's log and the plan file | yes |

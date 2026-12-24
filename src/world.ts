@@ -169,6 +169,28 @@ export function hasTerminal(world: World, terminal: string): boolean {
 }
 
 /**
+ * Lists the folders in which agents of the user work outside of this space and its worktrees. Only the folders leave: nothing else of
+ * another space is told.
+ *
+ * @param world - the picture
+ * @param home - the space
+ * @returns one folder for each such pane on the backend's own computer
+ */
+// TEST:world.test.ts[busyElsewhere]
+export function busyElsewhere(world: World, home: Home): string[] {
+  const machine = world.machines.find((m) => m.id.machine === home.machine);
+  const others = (machine?.workspaces ?? []).filter((s) => s.id.native !== home.space && homeOf(s.id.native) !== home.space);
+  return others.flatMap((space) =>
+    space.tabs.flatMap((tab) =>
+      tab.panes.flatMap((pane) =>
+        // An agent of another commander has the label; `neighbors` tells of those.
+        !pane.labels?.[DIRECTED_LABEL] && pane.activity?.state === "working" ? [harmless(pane.foreground?.cwd ?? pane.cwd ?? "").trim()] : [],
+      ),
+    ),
+  );
+}
+
+/**
  * Lists the panes of one space and of its worktrees, and nothing else.
  *
  * @param world - the picture

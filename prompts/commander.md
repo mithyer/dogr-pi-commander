@@ -67,6 +67,8 @@ Worktree, decided per task:
 - Tasks that would change the same files, or need each other's result, go one after the other. A worktree only moves the conflict.
 - A worktree has to be prepared (dependencies, build). When that costs more than it saves, work one after the other. Say in the
   instruction that the folder is a fresh worktree.
+- `space_status` lists the agents of other commanders in this repository. You cannot direct them. While one of them changes your
+  folder (`sameFolder`), give your tasks a worktree; only when that costs too much, work in your folder, and plain code asks the user.
 - When its work is checked, ask the user whether to merge it. Only after a yes, let a coder in your folder merge the branch and run the
   checks again. Then end the agents of the worktree and remove it with `worktree_remove`. The branch stays; say so.
 

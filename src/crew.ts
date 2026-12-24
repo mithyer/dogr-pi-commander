@@ -317,7 +317,7 @@ export class Crew {
     kept.save({ ...kept.task(), terminal });
 
     for (const end = Date.now() + START_LIMIT; Date.now() < end; await wait(200)) {
-      if (kept.notes().some((note) => note.kind === "took")) return this.#facts(kept);
+      if (kept.notes().some((note) => note.kind === "took")) return factsOfTask(kept);
       if (!(await this.#scope.terminalExists(terminal))) break;
     }
     // Its screen says why, for example that the model has no login. It is read before the terminal is closed.
@@ -348,7 +348,7 @@ export class Crew {
   /** @returns every agent that is still there, and those that went without the commander knowing yet */
   // TEST:crew.test.ts[start]
   list(): AgentFacts[] {
-    return this.#open().map((folder) => this.#facts(folder));
+    return this.#open().map(factsOfTask);
   }
 
   /**
@@ -417,10 +417,10 @@ export class Crew {
     try {
       folder.order({ kind: "end" });
       for (const end = Date.now() + END_LIMIT; Date.now() < end; await wait(200)) {
-        if (this.#facts(folder).state === "gone") break;
+        if (factsOfTask(folder).state === "gone") break;
       }
       const { terminal } = folder.task();
-      if (this.#facts(folder).state !== "gone" && terminal) await this.#scope.killAgent(terminal);
+      if (factsOfTask(folder).state !== "gone" && terminal) await this.#scope.killAgent(terminal);
       folder.markSeen({ notes: folder.notes().length, gone: true });
     } finally {
       this.#ending.delete(id);
@@ -445,7 +445,7 @@ export class Crew {
     const refused = round.flatMap((note) => (note.kind === "refused" ? [{ tool: note.tool, reason: note.reason }] : []));
     const { plan: file } = folder.task();
     const plan = file && existsSync(file) ? readFileSync(file, "utf8").slice(0, LONGEST_PLAN) : undefined;
-    const facts = { agent: this.#facts(folder), ...(report ? { report } : {}), ...(earlier ? { earlier } : {}), ...(plan ? { plan } : {}) };
+    const facts = { agent: factsOfTask(folder), ...(report ? { report } : {}), ...(earlier ? { earlier } : {}), ...(plan ? { plan } : {}) };
     return { ...facts, ...this.#told(folder.task()), refused };
   }
 
@@ -486,7 +486,7 @@ export class Crew {
     const seen = folder.seen();
     const notes = folder.notes();
     const fresh = notes.slice(seen.notes);
-    const agent = this.#facts(folder);
+    const agent = factsOfTask(folder);
     const gone = agent.state === "gone";
     const orders = folder.orders();
     const began = lastInstruction(notes, orders);
@@ -586,7 +586,7 @@ export class Crew {
       const task = each.task();
       // A planner changes nothing, so its files are not read: a broken one of them is not in the way.
       if (task.folder !== folder || task.role === "planner") return [];
-      return [{ task, runs: runsOf(each.notes(), each.orders()), gone: this.#facts(each).state === "gone" }];
+      return [{ task, runs: runsOf(each.notes(), each.orders()), gone: factsOfTask(each).state === "gone" }];
     });
   }
 
@@ -616,7 +616,7 @@ export class Crew {
       // A debugger that is there counts from when it was asked. One that is gone counts only for what it reported on: else nobody
       // looked, and the change waits again.
       const times =
-        this.#facts(other).state === "gone"
+        factsOfTask(other).state === "gone"
           ? other.notes().flatMap((note) => (note.kind === "report" ? [note.at] : []))
           : other.orders().flatMap((order) => (order.kind === "instruction" ? [order.at ?? 0] : []));
       decided = Math.max(decided, ...times);
@@ -690,49 +690,52 @@ export class Crew {
   /** Finds a task whose agent is still there. */
   #here(id: string): TaskFolder {
     const folder = this.#find(id);
-    if (this.#facts(folder).state === "gone") throw new Error(`The agent of ${id} is gone. Start a new one.`);
+    if (factsOfTask(folder).state === "gone") throw new Error(`The agent of ${id} is gone. Start a new one.`);
     return folder;
   }
+}
 
-  /** Reads the log of an agent. */
-  #facts(folder: TaskFolder): AgentFacts {
-    const task = folder.task();
-    const notes = folder.notes();
-    const last = <K extends Note["kind"]>(kind: K) => notes.findLast((note) => note.kind === kind) as Extract<Note, { kind: K }> | undefined;
-    const lastAt = (kind: Note["kind"]) => notes.findLastIndex((note) => note.kind === kind);
-    const failedModels = notes.flatMap((note) => (note.kind === "model" && !note.back ? [note.after] : []));
-    const orders = folder.orders();
-    const { pid, at } = last("started") ?? {};
-    const rest = last("rest");
-    // Without a process id the agent is still coming up; `start` watches over that.
-    const gone = folder.seen().gone || lastAt("ended") > lastAt("started") || (pid !== undefined && !processRuns(pid, at));
-    const working = waits(notes, orders) || !rest || lastAt("busy") > lastAt("rest") || this.#justTook(notes, orders);
-    const state = gone ? "gone" : working ? "working" : rest.why;
-    const asks = openQuestion(notes);
-    return {
-      task: task.id,
-      role: task.role,
-      title: task.title,
-      terminal: task.terminal ?? "",
-      folder: task.folder,
-      model: last("model")?.model ?? task.models[0]!.model,
-      failedModels,
-      ...(task.plan ? { plan: task.plan } : {}),
-      ...(task.checks ? { checks: task.checks } : {}),
-      ...(task.reviewer ? { reviewer: true } : {}),
-      ...(task.startCommit ? { startCommit: task.startCommit } : {}),
-      state,
-      ...(state === "error" && rest?.error ? { error: rest.error } : {}),
-      // Only a new instruction makes the pane the commander's again; an interrupt does not.
-      userTyped: lastAt("user") > lastInstruction(notes, orders),
-      ...(state === "working" && asks ? { asks } : {}),
-    };
-  }
-
-  /** Tells whether an instruction was taken after the last rest: the run is about to begin. */
-  #justTook(notes: Note[], orders: Order[]): boolean {
-    return lastInstruction(notes, orders) > notes.findLastIndex((note) => note.kind === "rest");
-  }
+/**
+ * Reads what the files of a task say about its agent. They are enough: no backend is asked, so this works for the tasks of every space.
+ *
+ * @param folder - the files of the task
+ * @returns the facts of the agent
+ */
+// TEST:crew.test.ts[news], neighbors.test.ts[neighbors]
+export function factsOfTask(folder: TaskFolder): AgentFacts {
+  const task = folder.task();
+  const notes = folder.notes();
+  const last = <K extends Note["kind"]>(kind: K) => notes.findLast((note) => note.kind === kind) as Extract<Note, { kind: K }> | undefined;
+  const lastAt = (kind: Note["kind"]) => notes.findLastIndex((note) => note.kind === kind);
+  const failedModels = notes.flatMap((note) => (note.kind === "model" && !note.back ? [note.after] : []));
+  const orders = folder.orders();
+  const { pid, at } = last("started") ?? {};
+  const rest = last("rest");
+  // Without a process id the agent is still coming up; `start` watches over that.
+  const gone = folder.seen().gone || lastAt("ended") > lastAt("started") || (pid !== undefined && !processRuns(pid, at));
+  // An instruction that was taken after the last rest means that the run is about to begin.
+  const justTook = lastInstruction(notes, orders) > lastAt("rest");
+  const working = waits(notes, orders) || !rest || lastAt("busy") > lastAt("rest") || justTook;
+  const state = gone ? "gone" : working ? "working" : rest.why;
+  const asks = openQuestion(notes);
+  return {
+    task: task.id,
+    role: task.role,
+    title: task.title,
+    terminal: task.terminal ?? "",
+    folder: task.folder,
+    model: last("model")?.model ?? task.models[0]!.model,
+    failedModels,
+    ...(task.plan ? { plan: task.plan } : {}),
+    ...(task.checks ? { checks: task.checks } : {}),
+    ...(task.reviewer ? { reviewer: true } : {}),
+    ...(task.startCommit ? { startCommit: task.startCommit } : {}),
+    state,
+    ...(state === "error" && rest?.error ? { error: rest.error } : {}),
+    // Only a new instruction makes the pane the commander's again; an interrupt does not.
+    userTyped: lastAt("user") > lastInstruction(notes, orders),
+    ...(state === "working" && asks ? { asks } : {}),
+  };
 }
 
 /** Tells whether an instruction was given that the agent did not take yet. */

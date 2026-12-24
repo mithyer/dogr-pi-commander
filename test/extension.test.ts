@@ -4,9 +4,10 @@ import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import commander, { describe, tell } from "../extensions/commander.ts";
 import { claimSpace } from "../src/claim.ts";
-import type { AgentFacts } from "../src/crew.ts";
+import { type AgentFacts, Crew } from "../src/crew.ts";
 import { handOver } from "../src/launch.ts";
 import { readSettings } from "../src/roles.ts";
+import { nameSpace } from "../src/neighbors.ts";
 import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
@@ -547,4 +548,56 @@ test("user panes: a session the backend names is read after a yes for that sessi
   report("one", "other");
   assert.match(await look(), /^Not read/);
   assert.equal(menus.length, 1);
+});
+
+/** A second commander, in the space `sp-other` whose terminal is t4, with an agent that works in a folder. */
+async function otherCommander(env: Record<string, string | undefined>, folder: string) {
+  const own = { ...env, HC_TERMINAL_ID: "t4" };
+  const scope = await openScope(own);
+  const crew = new Crew(scope, { pi: env.DOGR_PI!, extension: "/made-up/worker.ts", prompts: "/made-up", env: own });
+  nameSpace(env, scope.key, "secret");
+  const work = () =>
+    crew.start({
+      ...{ role: "coder" as const, title: "theirs", instruction: "work", folder },
+      ...{ models: [{ model: "made-up/fake" }], limits: { agents: 3, rounds: 3, minutes: 30 } },
+    });
+  await work();
+  return { crew, work };
+}
+
+test("other spaces: their agents are listed, and the user decides whether an agent may work beside them", async (t) => {
+  const { start, call, ctx, r, user, asked } = await inSpace(t, {});
+  const { folder, git } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  const theirs = await otherCommander(r.env, folder);
+  const status = await call("space_status");
+  assert.match(status, /Agents of other commanders in this repository/);
+  assert.match(status, /\{"space":"secret","sameFolder":true,"branch":"main","task":"c1","role":"coder","title":"theirs","state":"working"\}/);
+
+  user.confirm = false;
+  assert.match(await start("coder", "work"), /^Not started: .*worktree_add/);
+  assert.deepEqual(asked, ["Another commander is there"]);
+  // A planner changes nothing, and a worktree is a folder of its own.
+  assert.match(await start("planner", "work"), /^Started planner/);
+  await call("worktree_add", { branch: "feat/two" });
+  assert.match(await start("coder", "report", { worktree: "feat/two" }), /^Started coder/);
+  assert.equal(asked.length, 1);
+  assert.match(await call("branch_add", { branch: "x" }), /^Not made/);
+  assert.equal(git("branch", "--show-current"), "main");
+  assert.equal(asked.at(-1), "New branch");
+
+  user.confirm = true;
+  assert.match(await start("coder", "report"), /^Started coder/);
+  await until(async () => /"state":"report"[^\n]*"task":"c2"/.test(await call("space_status")));
+  // A yes holds for the agents that were there.
+  asked.length = 0;
+  user.confirm = false;
+  assert.doesNotMatch(await call("agent_send", { task: "c2", instruction: "report again" }), /another commander/);
+  assert.deepEqual(asked, []);
+  await theirs.crew.end("c1");
+  assert.doesNotMatch(await call("space_status"), /other commanders/);
+  // A further agent of the other commander is asked about again.
+  await theirs.work();
+  assert.match(await call("agent_send", { task: "c2", instruction: "report" }), /^Not sent: the user does not want c2/);
+  assert.deepEqual(asked, ["Another commander is there"]);
 });

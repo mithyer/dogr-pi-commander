@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { factsOf, findHome, hasTerminal, homeOf, oneLine, worktreeSpace } from "../src/world.ts";
+import { busyElsewhere, factsOf, findHome, hasTerminal, homeOf, oneLine, worktreeSpace } from "../src/world.ts";
 import { pane, world } from "./fixture.ts";
 
 const home = { machine: "local", space: "sp-home" };
@@ -78,4 +78,16 @@ test("pi: named although the backend sees node, and no command line comes out", 
   const { panes } = factsOf(picture, home, "t3");
   assert.deepEqual(panes.slice(0, 2).map(({ program }) => program), ["pi", "node"]);
   assert.doesNotMatch(JSON.stringify(panes), /server\.js|made-up/);
+});
+
+test("busyElsewhere: the folders of the user's working agents in other spaces of this computer, and nothing else", () => {
+  const picture = world();
+  const busy = (native: string, cwd: string, more = {}) => pane(native, { activity: { state: "working" }, foreground: { name: "pi", cwd }, ...more });
+  const [remote, host] = picture.machines;
+  remote!.workspaces[0]!.tabs[0]!.panes.push(busy("t10", "/remote"));
+  host!.workspaces[1]!.tabs[0]!.panes.push(busy("t6", "/work/other\n"), busy("t7", "/directed", { labels: { "dogr.commander": "sp-other" } }));
+  host!.workspaces[2]!.tabs[0]!.panes.push(busy("t8", "/work/loose"));
+  host!.workspaces.push({ id: { native: "sp-home.w1" }, tabs: [{ label: "1", panes: [busy("t9", "/worktree")] }] });
+  // t2 of the own space works as well; `factsOf` tells of it.
+  assert.deepEqual(busyElsewhere(picture, home), ["/work/other", "/work/loose"]);
 });

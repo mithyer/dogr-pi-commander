@@ -15,6 +15,7 @@ agent for each role with a model you chose, watches them, and reports back.
 |---|---|
 | Pi only | The commander is a pi extension and every agent it directs is pi. Other coding agents are not supported. |
 | One per space | A space has at most one commander, and the commander acts only in that space and in the worktrees it made for it. |
+| Beside each other | It sees which tasks commanders of other spaces have in the same repository, and asks you before it lets an agent change a folder that one of them works in. |
 | Your panes | The commander lists them and never writes into them. Of a pi in one it reads the last 3 questions and answers, only after you agreed; they then go to the provider of its model. It reads neither the screen nor tool output. |
 | Observe | It sees every pane in its space and knows exactly what its own agents are doing. |
 | Command | It starts, instructs, interrupts and stops the agents it started. |

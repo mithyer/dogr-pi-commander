@@ -5,7 +5,7 @@ import { createHash } from "node:crypto";
 import { DgrsError, type Env, type RunDgrs, dgrsRunner, findDgrs, locate } from "./backend.ts";
 import type { ClaimDoc } from "./claim.ts";
 import { REPORT_ARGS, type ResumeReport } from "./conversation.ts";
-import { type Home, type PaneFacts, type World, factsOf, findHome, hasTerminal } from "./world.ts";
+import { busyElsewhere, type Home, type PaneFacts, type World, factsOf, findHome, hasTerminal } from "./world.ts";
 import { DIRECTED_LABEL, ROLE_LABEL, TASK_LABEL, homeOf, oneLine } from "./world.ts";
 
 /** What git says about a folder. */
@@ -96,6 +96,16 @@ export class SpaceScope {
   // TEST:scope.test.ts[status]
   async status(): Promise<{ name: string; panes: PaneFacts[] }> {
     return factsOf(await this.#world(), this.home, this.terminal);
+  }
+
+  /**
+   * Lists the folders in which agents of the user work in other spaces, to warn about them.
+   *
+   * @returns the folders
+   */
+  // TEST:world.test.ts[busyElsewhere], extension.test.ts[other spaces]
+  async elsewhere(): Promise<string[]> {
+    return busyElsewhere(await this.#world(), this.home);
   }
 
   /**
