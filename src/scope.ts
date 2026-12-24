@@ -147,6 +147,42 @@ export class SpaceScope {
   // TEST:scope.test.ts[directed]
   async readAgent(terminal: string): Promise<string> {
     if (!this.#started.has(terminal)) await this.#directed(terminal);
+    return this.#screen(terminal);
+  }
+
+  /**
+   * Finds a pane that the user opened, in this space or one of its worktrees.
+   *
+   * @param terminal - the id of its terminal
+   * @returns what is known about the pane
+   * @throws Error for a pane of the commander or of an agent, and for a terminal that is not in this space
+   */
+  // TEST:scope.test.ts[user panes]
+  async userPane(terminal: string): Promise<PaneFacts> {
+    const { panes } = await this.status();
+    const pane = panes.find((one) => one.terminal === terminal);
+    if (pane?.owner !== "user") throw new Error(`Terminal ${terminal} is not a pane of the user in this space.`);
+    return pane;
+  }
+
+  /**
+   * Reads the screen of a pane that the user opened. The caller must have the user's yes for this terminal and this program.
+   *
+   * @param terminal - the id of the terminal
+   * @param program - the program that was in front when the user agreed
+   * @returns the text without empty lines
+   * @throws Error when it is no pane of the user in this space, or another program is in front now
+   */
+  // TEST:scope.test.ts[user panes]
+  async readUser(terminal: string, program: string): Promise<string> {
+    // Looked at again here: the user may have taken a while to answer.
+    const now = (await this.userPane(terminal)).program;
+    if (now !== program) throw new Error(`Another program is in front of ${terminal} now (${now}), so it was not read.`);
+    return this.#screen(terminal);
+  }
+
+  /** The text on the screen of a terminal, without empty lines. Who may see it is checked by the caller. */
+  async #screen(terminal: string): Promise<string> {
     const text = String(((await this.#run(["read", terminal])) as any).result?.text ?? "");
     return text
       .split("\n")

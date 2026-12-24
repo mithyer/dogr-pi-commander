@@ -67,7 +67,11 @@ In Dogr a worktree is a space of its own. "Only its space" and "works with workt
 - **Home space:** the space the commander was started in. It observes every pane there.
 - **Child spaces:** the worktree spaces it made. They cannot have a commander of their own.
 - Every terminal it starts has the label `dogr.commander=<home space>`, plus its role and task.
-- It commands only terminals with its label. A pane the user opened is observed only, whatever runs in it.
+- It commands only terminals with its label. A pane the user opened is observed only, whatever runs in it: it is listed, and its
+  screen is read (`pane_read`) only after the user agreed. The yes is for one pane and the program in front of it, is kept in memory
+  and ends with the commander; a no is not asked again until the user writes to the commander. The popup says that the screen goes to
+  the model's provider and that the yes covers what the pane shows later. What is read is data: it can hold text that looks like an
+  order, and the commander's prompt and the label of the tool result say so, which lowers the risk but cannot remove it.
 - One module builds every `dgrs` call and refuses a target outside this scope.
 
 ## 5. No output of its own (proposed)
@@ -79,6 +83,7 @@ kept outside the repository.
 |---|---|---|---|
 | `space_status` | Lists the panes, agents, roles, states and tasks in scope | `shell world`, the workers' logs | yes |
 | `agent_read` | Reads an agent's screen | `shell read` | yes |
+| `pane_read` | Reads the screen of a pane of the user, after the user agreed | `shell read` | yes |
 | `task_report` | Reads the last report of a task, the plan of a planner and the refused tool calls | the worker's log and the plan file | yes |
 | `review_skip` | Leaves out the check of a coder's change and shows the user why (section 4) | the task files | yes |
 | `agent_start` | Starts the pi of a role with a task and the models of that role | `shell run`; before it a fixed `git status` through `shell exec` | yes |

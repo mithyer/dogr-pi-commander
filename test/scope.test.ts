@@ -21,6 +21,21 @@ test("status: nothing of another space comes out", async () => {
   assert.doesNotMatch(text, /"t4"|secret|remote/);
 });
 
+test("user panes: only those of the user, and only while the same program is in front", async () => {
+  const calls: string[][] = [];
+  const picture = world();
+  const run = async (args: string[]) => {
+    calls.push(args);
+    return args[0] === "world" ? picture : { result: { text: "made-up error\n\n" } };
+  };
+  const scope = new SpaceScope(run, { machine: "local", space: "sp-home" }, "t1", "made-up");
+  assert.equal(await scope.readUser("t2", "zsh"), "made-up error");
+  // The commander itself, an agent, another space, a terminal without one, one that does not exist.
+  for (const terminal of ["t1", "t3", "t4", "t5", "t99"]) await assert.rejects(scope.readUser(terminal, "zsh"), /not a pane of the user/, terminal);
+  await assert.rejects(scope.readUser("t2", "node"), /Another program is in front of t2 now \(zsh\)/);
+  assert.deepEqual(calls.filter((args) => args[0] === "read"), [["read", "t2"]]);
+});
+
 test("claimDoc: writes the one document Dogr Desktop reads, and no other", async () => {
   const calls: string[][] = [];
   const run = async (args: string[]) => {

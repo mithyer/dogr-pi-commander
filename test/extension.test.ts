@@ -44,7 +44,7 @@ test("lock: only the tools of the commander may run", async () => {
   }
   assert.deepEqual([...tools.keys()], [
     ...["space_status", "project_facts", "agent_start", "worktree_add", "worktree_remove", "branch_add", "review_skip"],
-    ...["agent_send", "agent_answer", "agent_stop", "agent_read", "task_report"],
+    ...["agent_send", "agent_answer", "agent_stop", "agent_read", "pane_read", "task_report"],
   ]);
   for (const toolName of tools.keys()) assert.equal(await ask({ toolName }), undefined, toolName);
 });
@@ -478,4 +478,32 @@ test("reminder: a turn that ends without a decision gets one, and review_skip te
   assert.match(await call("review_skip", { task: "c1", reason: "one line of text" }), /^Noted/);
   assert.deepEqual(notified, ["No check of c1: one line of text"]);
   await assert.rejects(call("review_skip", { task: "c1", reason: "again" }), /Nothing to decide/);
+});
+
+test("user panes: read only after a yes, asked once, and a no holds until the user writes", async (t) => {
+  const { call, r, user, asked, handlers } = await inSpace(t, {});
+  writeFileSync(join(r.dir, "screen-t2"), "made-up error\n");
+  const look = () => call("pane_read", { terminal: "t2", why: "the error you see" });
+  user.confirm = false;
+  assert.match(await look(), /^Not read/);
+  user.confirm = true;
+  // Not asked again, although the answer would be yes now.
+  assert.match(await look(), /^Not read/);
+  assert.deepEqual(asked, ["Read your pane"]);
+  await handlers.get("input")!({ source: "extension" });
+  assert.match(await look(), /^Not read/);
+  await handlers.get("input")!({ source: "interactive" });
+  assert.match(await look(), /made-up error/);
+  user.confirm = false;
+  // The yes holds for this pane and program.
+  assert.match(await look(), /made-up error/);
+  assert.deepEqual(asked, ["Read your pane", "Read your pane"]);
+  await assert.rejects(call("pane_read", { terminal: "t1", why: "x" }), /not a pane of the user/);
+  // Another program in front of the same pane is asked about anew.
+  const file = join(r.dir, "world.json");
+  const picture = JSON.parse(readFileSync(file, "utf8"));
+  picture.machines[1].workspaces[0].tabs[0].panes[1].foreground.name = "node";
+  writeFileSync(file, JSON.stringify(picture));
+  assert.match(await look(), /^Not read/);
+  assert.equal(asked.length, 3);
 });
