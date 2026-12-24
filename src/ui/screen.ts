@@ -4,6 +4,7 @@ import {
   type Component,
   Editor,
   type EditorTheme,
+  isAppleTerminalSession,
   isKeyRelease,
   Key,
   Markdown,
@@ -21,6 +22,7 @@ import {
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { Choice } from "../roles.ts";
+import { logo } from "./logo.ts";
 import { ModelsPage, type NoticeTone, type Store } from "./models.ts";
 import type { Entry, Question, Talk, Tone } from "./talk.ts";
 
@@ -196,18 +198,21 @@ export class Card implements Component {
   }
 }
 
-/** The conversation. */
+/** The conversation, below the logo. */
 export class Transcript implements Component {
   readonly #talk: Talk;
+  /** Tells the height of the window. */
+  readonly #rows: () => number;
   /** The lines of each entry, for the text and width they were made from. */
   #drawn = new WeakMap<Entry, { of: string; lines: string[] }>();
 
-  constructor(talk: Talk) {
+  constructor(talk: Talk, rows: () => number) {
     this.#talk = talk;
+    this.#rows = rows;
   }
 
   render(width: number): string[] {
-    const lines: string[] = [];
+    const lines = [...logo(this.#talk.about, width, this.#rows(), isAppleTerminalSession()), ""];
     let before: Entry["kind"] | undefined;
     for (const entry of this.#talk.entries) {
       // Steps stay together; everything else stands apart.
@@ -215,7 +220,10 @@ export class Transcript implements Component {
       lines.push(...this.#entry(entry, width));
       before = entry.kind;
     }
-    if (!lines.length) return [dim(truncateToWidth("Say what you want to get done. The commander directs agents; it writes nothing itself.", width))];
+    if (!before) {
+      const hint = "Say what you want to get done. The commander directs agents; it writes nothing itself.";
+      lines.push(...wrapTextWithAnsi(dim(hint), width));
+    }
     return lines;
   }
 
@@ -303,7 +311,7 @@ export class Screen {
       render: (width) => [dim(truncateToWidth(`${this.#talk.busy ? "working · " : ""}${this.#talk.status}`, width))],
       invalidate: () => {},
     };
-    const conversation = new ScrollView(new Transcript(talk), { follow: "end", primary: true, scrollbar: "auto" });
+    const conversation = new ScrollView(new Transcript(talk, () => terminal.rows), { follow: "end", primary: true, scrollbar: "auto" });
     this.#main = new VStack([{ component: conversation, grow: 1, basis: 0 }, this.#bottom]);
     this.#tui.addInputListener((data) => this.#key(data));
     this.update();

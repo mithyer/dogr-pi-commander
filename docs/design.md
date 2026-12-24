@@ -120,6 +120,7 @@ In a terminal, `dgrm` therefore runs pi with `--mode rpc` as its child and draws
 
 | Part | Rule |
 |---|---|
+| Logo | The head of the conversation (owner's decision of 2026-12-24), so it scrolls away with it: the stick that marks the commander in Dogr Desktop, the name in large letters, and the version, the model in use and the folder. A narrow window shows the stick without the name; a very narrow or low one, and the terminal of macOS, which draws half blocks with gaps, one line. |
 | Conversation | What the user and the commander wrote; each tool call is one short line. The model's thinking is not shown. |
 | See and plan | `agent_start` and `agent_send` require `saw` and `plan`, which are shown as a card before the step. |
 | Questions | Every question of plain code (section 8) is a card with buttons, clicked or chosen with the arrows. The harmless choice is last; Enter takes it at the start and Escape always does. A card takes nothing for a moment after it appeared. |

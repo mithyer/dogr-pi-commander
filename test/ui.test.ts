@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
@@ -57,6 +57,8 @@ function open(t: TestContext, resume?: Resume) {
   // Never the settings of the person who runs the test, nor the extensions in the own pi: they change the models page.
   const settings = join(dir, "settings.json");
   writeFileSync(settings, JSON.stringify({ templates: [{ id: "m1", model: "local/strong", thinking: "high" }] }));
+  // The conversation that pi goes on with was held in another folder than the one of this test.
+  writeFileSync(join(dir, "session-1.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "made-up", cwd: "/made-up/shop" })}\n`);
   const ended = runUi(process.execPath, [pi], { FAKE_DIR: dir, DOGR_COMMANDER_CONFIG: settings, PI_CODING_AGENT_DIR: dir }, terminal, resume);
   t.after(async () => {
     // Ctrl+D is not taken on the models page. Escape goes one step back, so leave a list, a form and the page.
@@ -91,6 +93,11 @@ test("window: text goes to pi as text, and what comes back is drawn", async (t) 
   write("/quit");
   await until(() => terminal.text.includes("Heard /quit."), "a slash is only a sign");
   assert.deepEqual(told().filter((record) => record.type === "prompt").map((record) => record.message), ["hello", " /quit"]);
+  // The head of the conversation names the model that is in use, also after the commander went on with another one.
+  assert.match(terminal.text, /██████╗[^]*Commander · dgrm \d[^]*first \(high\) · \/made-up\/shop/);
+  assert.ok(!terminal.text.includes("second (high)"));
+  write("fail over");
+  await until(() => terminal.text.includes("second (high)"), "the head follows the model");
   // Ctrl+D in an empty box ends pi by closing its input.
   terminal.press("\x04");
   assert.equal(await ended, 0);
@@ -165,7 +172,7 @@ test("window: a click on a button of the models page reaches the button under th
 test("window: the conversation is remembered and the terminal told how to come back, until the user quits", async (t) => {
   process.env.OSC7577_TOKEN = "made-up";
   const remembered: string[] = [];
-  const { terminal, ended } = open(t, { argv: ["/opt/dgrm.js"], remember: (session) => remembered.push(session) });
+  const { terminal, ended } = open(t, { argv: ["/opt/dgrm.js"], remember: (session) => remembered.push(basename(session)) });
   /** The reports to the terminal so far, each without its signature. */
   const reports = () => [...terminal.written.matchAll(/\x1b\]7577;pid=\d+:time=\d+:(.*?):mac=/g)].map((report) => report[1]!);
   await until(() => remembered.length === 1, "the session is remembered");
@@ -176,7 +183,7 @@ test("window: the conversation is remembered and the terminal told how to come b
   terminal.press("\x0e");
   terminal.press("\x0e");
   await until(() => remembered.length === 2, "the new conversation is remembered");
-  assert.deepEqual(remembered, ["/made-up/session-1.jsonl", "/made-up/session-2.jsonl"]);
+  assert.deepEqual(remembered, ["session-1.jsonl", "session-2.jsonl"]);
 
   terminal.press("\x04");
   await ended;

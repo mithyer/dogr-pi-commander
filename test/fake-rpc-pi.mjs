@@ -14,6 +14,8 @@ note({ args: process.argv.slice(2) });
 let rest = "";
 /** How many conversations there were. */
 let sessions = 1;
+/** The model in use. A prompt "fail over" changes it without a word, as the commander's extension does in pi. */
+let model = { provider: "local", id: "first" };
 process.stdin.on("data", (piece) => {
   const lines = (rest + piece).split("\n");
   rest = lines.pop();
@@ -22,7 +24,7 @@ process.stdin.on("data", (piece) => {
     note(record);
     if (record.type === "get_messages") send({ type: "response", command: "get_messages", success: true, data: { messages: [] } });
     else if (record.type === "get_state") {
-      send({ type: "response", command: "get_state", success: true, data: { sessionFile: `/made-up/session-${sessions}.jsonl` } });
+      send({ type: "response", command: "get_state", success: true, data: { sessionFile: join(process.env.FAKE_DIR, `session-${sessions}.jsonl`), model, thinkingLevel: "high" } });
     } else if (record.type === "new_session") {
       sessions++;
       send({ type: "response", command: "new_session", success: true, data: { cancelled: false } });
@@ -35,6 +37,7 @@ process.stdin.on("data", (piece) => {
       send({ type: "extension_ui_request", id: "q1", method: "confirm", title: "New branch", message: "Switch anyway?" });
     } else if (record.type === "prompt") {
       send({ type: "agent_start" });
+      if (record.message === "fail over") model = { provider: "local", id: "second" };
       say(`Heard ${record.message.trim()}.`);
     }
   }

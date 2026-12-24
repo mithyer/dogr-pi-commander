@@ -1,10 +1,12 @@
 // Runs the commander in its own window: pi works as a child without a screen (`--mode rpc`), and this program draws.
 
 import { spawn } from "node:child_process";
-import { constants } from "node:os";
+import { readFileSync } from "node:fs";
+import { constants, homedir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import { type Terminal, formatProgramResume, formatProgramResumeClear, takeProgramResumeToken } from "@earendil-works/pi-tui";
 import { findBridge } from "../antigravity.ts";
+import { folderOf } from "../conversation.ts";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
 import { Screen } from "./screen.ts";
 import { type PiRecord, Talk, clean } from "./talk.ts";
@@ -14,6 +16,9 @@ const END_WITHIN = 5000;
 
 /** How much of what pi writes beside its records is kept, to say why it ended. */
 const KEPT = 2000;
+
+/** The version of this program. */
+const VERSION: string = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
 
 /** What lets the commander come back as it was after its terminal restarted. */
 export interface Resume {
@@ -103,13 +108,23 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
       if (terminal) terminal.write(report);
       else process.stdout.write(report);
     };
-    /** Asks pi which conversation runs, so that it can be remembered. */
-    const askSession = () => {
-      if (resume) send({ id: "state", type: "get_state" });
+    /** Asks pi which conversation runs and with which model. */
+    const askState = () => send({ id: "state", type: "get_state" });
+    /** Says under the logo what runs here. pi works in the folder of a conversation it goes on with, wherever this program started. */
+    const describe = (state: PiRecord = {}) => {
+      const { model, thinkingLevel: level, sessionFile } = state;
+      const cwd = (sessionFile && folderOf(sessionFile)) || process.cwd();
+      const home = homedir();
+      const folder = cwd === home || cwd.startsWith(`${home}/`) ? `~${cwd.slice(home.length)}` : cwd;
+      const mind = model ? [clean(level && level !== "off" ? `${model.id} (${level})` : model.id)] : [];
+      talk.about = [`dgrm ${VERSION}`, ...mind, clean(folder)];
     };
-    /** Keeps what pi answered to {@link askSession}. */
+    /** The conversation that was remembered last. */
+    let remembered: string | undefined;
+    /** Keeps the conversation pi named in its answer to {@link askState}. */
     const remember = (session: unknown) => {
-      if (typeof session !== "string") return;
+      if (typeof session !== "string" || session === remembered) return;
+      remembered = session;
       try {
         resume?.remember(session);
       } catch (error) {
@@ -190,6 +205,7 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
         }
         // Only now: pi sets a level of its own with every change of the model.
         if (thinking) send({ type: "set_thinking_level", level: thinking });
+        askState();
         const text = `The commander now uses ${model}.`;
         screen.tell(text, "info");
         talk.note(text, "info");
@@ -205,9 +221,13 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
             // Shown on the page already.
           } else if (!record.success) talk.note(`Not done: ${clean(record.error)}`, "error");
           else if (record.command === "get_messages") talk.load(record.data.messages);
-          else if (record.command === "get_state") remember(record.data.sessionFile);
-          else if (record.command === "new_session") askSession();
+          else if (record.command === "get_state") {
+            describe(record.data);
+            remember(record.data.sessionFile);
+          } else if (record.command === "new_session") askState();
         } else {
+          // The commander may have gone on with another of its models, and pi does not tell.
+          if (record.type === "agent_settled") askState();
           const reply = talk.apply(record);
           if (reply) send(reply);
         }
@@ -235,9 +255,10 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
     });
 
     tellTerminal(resume?.argv);
+    describe();
     screen.start();
     // What an earlier conversation held, when pi goes on with one.
     send({ id: "history", type: "get_messages" });
-    askSession();
+    askState();
   });
 }

@@ -82,6 +82,8 @@ export class Talk {
   questions: Question[] = [];
   /** What runs in the space, as the extension tells it. */
   status = "";
+  /** What stands under the logo: the version, the model and the folder. */
+  about: string[] = [];
   /** Whether the commander is at work. */
   busy = false;
   /** The text of the commander that still grows. */
