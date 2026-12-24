@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import commander, { describe, tell } from "../extensions/commander.ts";
@@ -11,6 +11,7 @@ import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { crewRig, repository, until } from "./fixture.ts";
+import { agent as answered, lines, session, user } from "./sessions.ts";
 
 /** Loads the extension into a stand-in for pi and returns what it registered. */
 function load() {
@@ -118,6 +119,8 @@ async function inSpace(t: TestContext, settings: object, { hidden = false, backe
   /** What was shown to the user beside the questions, and what the footer said. */
   const notified: string[] = [];
   const statuses: string[] = [];
+  /** The menus that were shown, each with what could be picked. */
+  const menus: string[][] = [];
   /** What the user answers: `confirm` to every yes-or-no question, `picks` to the menus in their order. */
   const user = { confirm: true, picks: [] as string[] };
   // The stand-in of dgrs cannot start the last one.
@@ -134,7 +137,7 @@ async function inSpace(t: TestContext, settings: object, { hidden = false, backe
       notify: (text: string) => notified.push(text),
       setStatus: (_key: string, text: string) => statuses.push(text),
       confirm: async (title: string) => (asked.push(title), user.confirm),
-      select: async (_title: string, options: string[]) => options.find((option) => option.startsWith(user.picks[0] ?? "?") && user.picks.shift()),
+      select: async (_title: string, options: string[]) => (menus.push(options), options.find((option) => option.startsWith(user.picks[0] ?? "?") && user.picks.shift())),
     },
   };
   const world = join(r.dir, "world.json");
@@ -144,7 +147,7 @@ async function inSpace(t: TestContext, settings: object, { hidden = false, backe
   t.after(() => pi.handlers.get("session_shutdown")!({}));
   const call = async (name: string, params: object = {}): Promise<string> => (await pi.tools.get(name).execute("1", params, undefined, undefined, ctx)).content[0].text;
   const start = (role: string, instruction: string, more: object = {}) => call("agent_start", { role, title: "made-up", instruction, ...more });
-  return { ...pi, r, scope, file, ctx, user, asked, notified, statuses, show, call, start };
+  return { ...pi, r, scope, file, ctx, user, asked, menus, notified, statuses, show, call, start };
 }
 
 test("dogr-backend: an agent is started, read and ended, and every command names that backend", async (t) => {
@@ -480,30 +483,68 @@ test("reminder: a turn that ends without a decision gets one, and review_skip te
   await assert.rejects(call("review_skip", { task: "c1", reason: "again" }), /Nothing to decide/);
 });
 
-test("user panes: read only after a yes, asked once, and a no holds until the user writes", async (t) => {
-  const { call, r, user, asked, handlers } = await inSpace(t, {});
-  writeFileSync(join(r.dir, "screen-t2"), "made-up error\n");
-  const look = () => call("pane_read", { terminal: "t2", why: "the error you see" });
-  user.confirm = false;
-  assert.match(await look(), /^Not read/);
-  user.confirm = true;
-  // Not asked again, although the answer would be yes now.
-  assert.match(await look(), /^Not read/);
-  assert.deepEqual(asked, ["Read your pane"]);
-  await handlers.get("input")!({ source: "extension" });
-  assert.match(await look(), /^Not read/);
-  await handlers.get("input")!({ source: "interactive" });
-  assert.match(await look(), /made-up error/);
-  user.confirm = false;
-  // The yes holds for this pane and program.
-  assert.match(await look(), /made-up error/);
-  assert.deepEqual(asked, ["Read your pane", "Read your pane"]);
-  await assert.rejects(call("pane_read", { terminal: "t1", why: "x" }), /not a pane of the user/);
-  // Another program in front of the same pane is asked about anew.
-  const file = join(r.dir, "world.json");
+/** Lets pi be in front of the pane t2 of the user, in the folder of the rig. */
+function piInFront(dir: string) {
+  const file = join(dir, "world.json");
   const picture = JSON.parse(readFileSync(file, "utf8"));
-  picture.machines[1].workspaces[0].tabs[0].panes[1].foreground.name = "node";
+  // A backend names node, the program pi runs in.
+  picture.machines[1].workspaces[0].tabs[0].panes[1].foreground = { name: "node", cwd: dir, argv: ["pi", ""] };
   writeFileSync(file, JSON.stringify(picture));
+}
+
+test("user panes: without a report the user picks the conversation, and a no holds until the user writes", async (t) => {
+  const { call, r, user: answers, menus, handlers } = await inSpace(t, {});
+  const look = () => call("pane_read", { terminal: "t2", why: "the error you see" });
+  await assert.rejects(look(), /zsh is in front of t2/);
+  piInFront(r.dir);
+  await assert.rejects(look(), /No session of pi was found/);
+  const old = session(r.dir, r.dir, "old", lines([user("the older question"), answered("the older answer")]), 90);
+  const newer = session(r.dir, r.dir, "new", lines([user("the newer question")]), 60);
   assert.match(await look(), /^Not read/);
-  assert.equal(asked.length, 3);
+  assert.equal(menus.length, 1);
+  assert.equal(menus[0]!.at(-1), "Do not read");
+  answers.picks = ["2."];
+  assert.match(await look(), /^Not read/);
+  assert.equal(menus.length, 1, "not asked again");
+  await handlers.get("input")!({ source: "interactive" });
+  assert.match(await look(), /"question":"the older question","answer":"the older answer"/);
+  // The pick holds, although another session was newer from the start.
+  assert.doesNotMatch(await look(), /newer/);
+  assert.equal(menus.length, 2);
+  // Another session changed and the picked one did not: the pane may show another one now.
+  utimesSync(newer, new Date(), new Date());
+  answers.picks = ["2."];
+  assert.match(await look(), /older answer/);
+  assert.equal(menus.length, 3);
+  // The picked one goes on, so it is the one in the pane.
+  utimesSync(old, new Date(Date.now() + 1_000), new Date(Date.now() + 1_000));
+  utimesSync(newer, new Date(Date.now() + 2_000), new Date(Date.now() + 2_000));
+  assert.match(await look(), /older answer/);
+  assert.equal(menus.length, 3);
+  await assert.rejects(call("pane_read", { terminal: "t1", why: "x" }), /not a pane of the user/);
+});
+
+test("user panes: a session the backend names is read after a yes for that session", async (t) => {
+  const { call, r, user: answers, asked, menus, handlers } = await inSpace(t, {});
+  const look = () => call("pane_read", { terminal: "t2", why: "the plan" });
+  piInFront(r.dir);
+  session(r.dir, r.dir, "one", lines([user("question one")]));
+  session(r.dir, r.dir, "two", lines([user("question two")]), 30);
+  const report = (id: string, program = "pi") =>
+    writeFileSync(join(r.dir, "resume-t2"), JSON.stringify({ program, cwd: r.dir, values: { "--session": id } }));
+  report("one");
+  assert.match(await look(), /question one/);
+  answers.confirm = false;
+  // The yes holds for this session.
+  assert.match(await look(), /question one/);
+  assert.deepEqual(asked, ["Read your pane"]);
+  report("two");
+  assert.match(await look(), /^Not read/);
+  assert.equal(asked.length, 2);
+  assert.equal(menus.length, 0);
+  await handlers.get("input")!({ source: "interactive" });
+  // A report of another program names no session of this pi.
+  report("one", "other");
+  assert.match(await look(), /^Not read/);
+  assert.equal(menus.length, 1);
 });

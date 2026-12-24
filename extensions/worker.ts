@@ -3,6 +3,7 @@
 
 import { dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { FROM_COMMANDER } from "../src/conversation.ts";
 import { judge } from "../src/guard.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
@@ -25,7 +26,6 @@ const LONGEST_CALL = 4_000;
 const NOT_STARTED = "The run did not start: pi could not send the message, for example because the model has no login. Its pane says why.";
 
 /** Stands in front of every instruction, because the model sees what the user types in the same way. The worker prompt names it. */
-const FROM_COMMANDER = "[instruction of the commander]";
 
 /** Sent once when the agent stops without a report. */
 const REMINDER =

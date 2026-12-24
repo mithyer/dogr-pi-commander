@@ -2,8 +2,9 @@
 // the commander sees or does goes through a SpaceScope, which is bound to one space.
 
 import { createHash } from "node:crypto";
-import { type Env, type RunDgrs, dgrsRunner, findDgrs, locate } from "./backend.ts";
+import { DgrsError, type Env, type RunDgrs, dgrsRunner, findDgrs, locate } from "./backend.ts";
 import type { ClaimDoc } from "./claim.ts";
+import { REPORT_ARGS, type ResumeReport } from "./conversation.ts";
 import { type Home, type PaneFacts, type World, factsOf, findHome, hasTerminal } from "./world.ts";
 import { DIRECTED_LABEL, ROLE_LABEL, TASK_LABEL, homeOf, oneLine } from "./world.ts";
 
@@ -166,19 +167,37 @@ export class SpaceScope {
   }
 
   /**
-   * Reads the screen of a pane that the user opened. The caller must have the user's yes for this terminal and this program.
+   * Finds a pane that the user opened and that runs pi.
    *
-   * @param terminal - the id of the terminal
-   * @param program - the program that was in front when the user agreed
-   * @returns the text without empty lines
-   * @throws Error when it is no pane of the user in this space, or another program is in front now
+   * @param terminal - the id of its terminal
+   * @returns what is known about the pane
+   * @throws Error when it is no pane of the user in this space, or another program is in front
    */
   // TEST:scope.test.ts[user panes]
-  async readUser(terminal: string, program: string): Promise<string> {
-    // Looked at again here: the user may have taken a while to answer.
-    const now = (await this.userPane(terminal)).program;
-    if (now !== program) throw new Error(`Another program is in front of ${terminal} now (${now}), so it was not read.`);
-    return this.#screen(terminal);
+  async userPi(terminal: string): Promise<PaneFacts> {
+    const pane = await this.userPane(terminal);
+    if (pane.program === "pi") return pane;
+    throw new Error(`Only the conversation of a pi can be read, and ${pane.program} is in front of ${terminal}. Ask the user for what you need.`);
+  }
+
+  /**
+   * Asks the backend for the command that pi reported for starting again what runs in a pane of the user.
+   *
+   * @param terminal - the id of the terminal
+   * @returns the report, or nothing when there is none or the backend or `dgrs` cannot tell
+   * @throws Error when it is no pane of a pi of the user
+   */
+  // TEST:scope.test.ts[user panes]
+  async resumeReport(terminal: string): Promise<ResumeReport | undefined> {
+    await this.userPi(terminal);
+    try {
+      const answer = (await this.#run(["resume-args", terminal, ...REPORT_ARGS.flatMap((name) => ["--name", name])])) as any;
+      return answer.result?.resume ?? undefined;
+    } catch (error) {
+      // herdr-core keeps no such command, and an older dgrs does not know the question: the user says which session it is.
+      if (error instanceof DgrsError) return undefined;
+      throw error;
+    }
   }
 
   /** The text on the screen of a terminal, without empty lines. Who may see it is checked by the caller. */

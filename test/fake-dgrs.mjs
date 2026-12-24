@@ -57,6 +57,11 @@ if (args[1] === "world") {
   const pane = { id: { native }, cwd: option("--cwd"), foreground: { name: "node" }, activity: { state: "unknown" }, labels };
   writeFileSync(file, JSON.stringify({ ...started, [native]: { pid: child.pid, pane } }));
   say({ ok: true, result: { [backend]: { machine: {}, native } } });
+} else if (args[1] === "resume-args") {
+  // Without the file it is a backend that keeps no resume command.
+  const file = join(dir, `resume-${args[2]}`);
+  if (existsSync(file)) say({ ok: true, result: { resume: JSON.parse(readFileSync(file, "utf8")) } });
+  else say({ ok: false, error: { kind: "unsupported", message: "made-up: not kept" } });
 } else if (args[1] === "read") {
   say({ ok: true, result: { text: readFileSync(join(dir, `screen-${args[2]}`), "utf8") } });
 } else if (args[1] === "kill") {

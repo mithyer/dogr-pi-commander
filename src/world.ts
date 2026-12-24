@@ -9,7 +9,7 @@ export interface WorldPane {
   /** The title the program set, if any. */
   title?: string;
   /** The program in front. */
-  foreground?: { name?: string; cwd?: string };
+  foreground?: { name?: string; cwd?: string; argv?: string[] };
   /** What the backend knows about an agent in the terminal. */
   activity?: { state?: string; failed?: boolean; since?: number };
   /** The labels on the terminal. */
@@ -114,6 +114,17 @@ export function oneLine(text: string | undefined): string {
   return line.length > MAX_TEXT ? `${line.slice(0, MAX_TEXT - 3)}...` : line;
 }
 
+/**
+ * Names the program in front. pi runs in node, which the backend names; pi puts its own name over the first word of its command
+ * line, so that one word is looked at. No part of a command line is passed on: it can hold a password.
+ */
+// TEST:world.test.ts[pi]
+function programOf(foreground: WorldPane["foreground"]): string {
+  const name = oneLine(foreground?.name);
+  if (name === "node" && foreground?.argv?.[0]?.split(/[/\\]/).pop() === "pi") return "pi";
+  return name || "unknown";
+}
+
 /** Replaces control characters and line breaks by a space. */
 function harmless(text: string): string {
   return text.replace(/[\p{Cc}\p{Cf}\u2028\u2029]+/gu, " ");
@@ -180,7 +191,7 @@ export function factsOf(world: World, home: Home, self: string): { name: string;
         terminal: pane.id.native,
         ...(tab.space === home.space ? {} : { space: tab.space }),
         tab: oneLine(tab.label),
-        program: oneLine(pane.foreground?.name) || "unknown",
+        program: programOf(pane.foreground),
         // Never cut short: folders are compared with each other.
         folder: harmless(pane.foreground?.cwd ?? pane.cwd ?? "").trim(),
         title: oneLine(pane.title),

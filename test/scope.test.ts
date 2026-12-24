@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
+import { DgrsError } from "../src/backend.ts";
 import { SpaceScope, openScope } from "../src/scope.ts";
 import { rig, world } from "./fixture.ts";
 
@@ -21,19 +22,30 @@ test("status: nothing of another space comes out", async () => {
   assert.doesNotMatch(text, /"t4"|secret|remote/);
 });
 
-test("user panes: only those of the user, and only while the same program is in front", async () => {
+test("user panes: only the pi of the user, and its report when the backend keeps one", async () => {
   const calls: string[][] = [];
   const picture = world();
+  const t2 = picture.machines[1]!.workspaces[0]!.tabs[0]!.panes[1]!;
+  t2.foreground = { name: "pi", cwd: "/work/app" };
+  const report = { program: "pi", cwd: "/work/app", values: { "--session": "made-up" } };
+  let keeps = true;
   const run = async (args: string[]) => {
+    if (args[0] === "world") return picture;
     calls.push(args);
-    return args[0] === "world" ? picture : { result: { text: "made-up error\n\n" } };
+    if (!keeps) throw new DgrsError("unsupported", "made-up");
+    return { result: { resume: report } };
   };
   const scope = new SpaceScope(run, { machine: "local", space: "sp-home" }, "t1", "made-up");
-  assert.equal(await scope.readUser("t2", "zsh"), "made-up error");
+  assert.equal((await scope.userPi("t2")).program, "pi");
+  assert.deepEqual(await scope.resumeReport("t2"), report);
+  keeps = false;
+  assert.equal(await scope.resumeReport("t2"), undefined);
   // The commander itself, an agent, another space, a terminal without one, one that does not exist.
-  for (const terminal of ["t1", "t3", "t4", "t5", "t99"]) await assert.rejects(scope.readUser(terminal, "zsh"), /not a pane of the user/, terminal);
-  await assert.rejects(scope.readUser("t2", "node"), /Another program is in front of t2 now \(zsh\)/);
-  assert.deepEqual(calls.filter((args) => args[0] === "read"), [["read", "t2"]]);
+  for (const terminal of ["t1", "t3", "t4", "t5", "t99"]) await assert.rejects(scope.resumeReport(terminal), /not a pane of the user/, terminal);
+  t2.foreground = { name: "zsh", cwd: "/work/app" };
+  await assert.rejects(scope.resumeReport("t2"), /zsh is in front of t2/);
+  const asked = ["resume-args", "t2", "--name", "--session", "--name", "--session-dir", "--name", "--agent-dir"];
+  assert.deepEqual(calls, [asked, asked]);
 });
 
 test("claimDoc: writes the one document Dogr Desktop reads, and no other", async () => {

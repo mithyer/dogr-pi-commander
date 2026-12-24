@@ -69,3 +69,13 @@ test("factsOf: a folder is not cut short, so that it can be compared with others
   picture.machines[1]!.workspaces[0]!.tabs[0]!.panes[1] = pane("t2", { foreground: { name: "pi", cwd: `${deep}\n` } });
   assert.equal(factsOf(picture, home, "t1").panes[1]!.folder, deep);
 });
+
+test("pi: named although the backend sees node, and no command line comes out", () => {
+  const picture = world();
+  const [t1, t2] = picture.machines[1]!.workspaces[0]!.tabs[0]!.panes;
+  t1!.foreground = { name: "node", argv: ["pi", "", ""] };
+  t2!.foreground = { name: "node", argv: ["node", "server.js", "--token", "made-up"] };
+  const { panes } = factsOf(picture, home, "t3");
+  assert.deepEqual(panes.slice(0, 2).map(({ program }) => program), ["pi", "node"]);
+  assert.doesNotMatch(JSON.stringify(panes), /server\.js|made-up/);
+});

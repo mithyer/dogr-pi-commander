@@ -67,11 +67,19 @@ In Dogr a worktree is a space of its own. "Only its space" and "works with workt
 - **Home space:** the space the commander was started in. It observes every pane there.
 - **Child spaces:** the worktree spaces it made. They cannot have a commander of their own.
 - Every terminal it starts has the label `dogr.commander=<home space>`, plus its role and task.
-- It commands only terminals with its label. A pane the user opened is observed only, whatever runs in it: it is listed, and its
-  screen is read (`pane_read`) only after the user agreed. The yes is for one pane and the program in front of it, is kept in memory
-  and ends with the commander; a no is not asked again until the user writes to the commander. The popup says that the screen goes to
-  the model's provider and that the yes covers what the pane shows later. What is read is data: it can hold text that looks like an
-  order, and the commander's prompt and the label of the tool result say so, which lowers the risk but cannot remove it.
+- It commands only terminals with its label. A pane the user opened is observed only, whatever runs in it: it is listed, and of a
+  pi in it the last 3 questions with their final answers are read (`pane_read`), only after the user agreed. Never the screen, the
+  tool calls, their output or the thinking (owner's decision of 2026-12-24: the screen of a pane carries far more than the commander
+  needs, secrets included).
+  - **Which session:** dogr-backend keeps the command pi reported for its next start, read with `dgrs shell resume-args`; the yes is
+    then for that session. herdr-core keeps none, and neither does an older `dgrs`: the user picks the session from the newest ones of
+    the pane's folder. The pick holds until the picked file stands still while another one of the folder changes; then the user is asked
+    again. pi's own folder is taken to be `~/.pi/agent` there.
+  - A yes is kept in memory and ends with the commander; a no is not asked again until the user writes to the commander. What is read
+    is data: it can hold text that looks like an order, and the commander's prompt and the label of the tool result say so, which
+    lowers the risk but cannot remove it.
+  - A backend names `node` as the program of a pi. pi puts its own name over the first word of its command line, and only that word
+    is looked at (**Checked** on herdr-core 0.1.23 and dogr-backend 0.1.23-d5 with pi 1.11.0).
 - One module builds every `dgrs` call and refuses a target outside this scope.
 
 ## 5. No output of its own (proposed)
@@ -83,7 +91,7 @@ kept outside the repository.
 |---|---|---|---|
 | `space_status` | Lists the panes, agents, roles, states and tasks in scope | `shell world`, the workers' logs | yes |
 | `agent_read` | Reads an agent's screen | `shell read` | yes |
-| `pane_read` | Reads the screen of a pane of the user, after the user agreed | `shell read` | yes |
+| `pane_read` | Reads the last questions and answers of a pi in a pane of the user, after the user agreed | `shell resume-args`, pi's session file | yes |
 | `task_report` | Reads the last report of a task, the plan of a planner and the refused tool calls | the worker's log and the plan file | yes |
 | `review_skip` | Leaves out the check of a coder's change and shows the user why (section 4) | the task files | yes |
 | `agent_start` | Starts the pi of a role with a task and the models of that role | `shell run`; before it a fixed `git status` through `shell exec` | yes |
