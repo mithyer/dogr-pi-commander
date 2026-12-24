@@ -11,7 +11,8 @@ import { type Terminal, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { readSettings } from "../src/roles.ts";
 import { ModelsPage } from "../src/ui/models.ts";
 import { type Resume, asText, records, runUi } from "../src/ui/run.ts";
-import { Buttons, Card } from "../src/ui/screen.ts";
+import { SEAT_HUES, bold, ink, onBlock, setTerminalColors } from "../src/ui/colors.ts";
+import { Buttons, Card, named } from "../src/ui/screen.ts";
 
 /** A terminal that keeps what is written to it and lets a test press keys. */
 class Memory implements Terminal {
@@ -20,11 +21,17 @@ class Memory implements Terminal {
   readonly columns = 80;
   readonly rows = 30;
   readonly kittyProtocolActive = false;
+  /** The background it tells when it is asked, as `rrrr/gggg/bbbb`; one that tells nothing has none. */
+  background?: string;
   start(onInput: (data: string) => void): void {
     this.press = onInput;
   }
   write(data: string): void {
     this.written += data;
+    if (this.background && data.includes("\x1b]11;?")) {
+      const replies = [`\x1b]11;rgb:${this.background}\x07`, "\x1b[?1c"];
+      setImmediate(() => replies.forEach((reply) => this.press(reply)));
+    }
   }
   stop(): void {}
   async drainInput(): Promise<void> {}
@@ -49,10 +56,11 @@ async function until(true_: () => boolean, what: string): Promise<void> {
   assert.ok(true_(), what);
 }
 
-/** Starts the window over the stand-in and returns what a test needs. */
-function open(t: TestContext, resume?: Resume) {
+/** Starts the window over the stand-in, in a terminal with this background, and returns what a test needs. */
+function open(t: TestContext, resume?: Resume, background?: string) {
   const dir = mkdtempSync(join(tmpdir(), "dgrm-ui-"));
   const terminal = new Memory();
+  terminal.background = background;
   const pi = fileURLToPath(new URL("fake-rpc-pi.mjs", import.meta.url));
   // Never the settings of the person who runs the test, nor the extensions in the own pi: they change the models page.
   const settings = join(dir, "settings.json");
@@ -188,6 +196,44 @@ test("window: the conversation is remembered and the terminal told how to come b
   terminal.press("\x04");
   await ended;
   assert.equal(reports().at(-1), "clear=1");
+});
+
+test("window: the blocks have the colors of the terminal, also after its theme changed", async (t) => {
+  t.after(() => setTerminalColors({}));
+  const { terminal, told, write } = open(t);
+  await until(() => told().length > 1, "pi listens");
+  /** What begins the block of the user in a theme with this background. */
+  const begin = (value: number) => {
+    setTerminalColors({ background: { r: value, g: value, b: value } });
+    const text = onBlock("blue", "").replace("\x1b[49m", "");
+    setTerminalColors({});
+    return text;
+  };
+  const [light, dark] = [begin(255), begin(0)];
+  assert.notEqual(light, dark);
+  // This terminal said nothing so far, so there are no blocks.
+  write("hello");
+  await until(() => terminal.text.includes("Heard hello."), "the answer is drawn");
+  assert.ok(!terminal.written.includes("\x1b[48;"));
+
+  const second = open(t, undefined, "ffff/ffff/ffff");
+  await until(() => second.told().length > 1, "pi listens");
+  second.write("hello");
+  await until(() => second.terminal.written.includes(light), "the light blocks are drawn");
+  second.terminal.background = "0000/0000/0000";
+  // The terminal does not tell that it changed: the next key after a while asks.
+  await sleep(2100);
+  second.terminal.press("a");
+  await until(() => second.terminal.written.includes(dark), "the dark blocks are drawn");
+  second.terminal.press("\x7f");
+});
+
+test("named: agents have the color of their role, and the text stays the same", () => {
+  const text = "Sending c12 a new instruction; the debugger reads abc1.";
+  const drawn = named(text);
+  assert.equal(stripTerminalSequences(drawn), text);
+  for (const [name, seat] of [["c12", "coder"], ["debugger", "debugger"]] as const) assert.ok(drawn.includes(bold(ink(SEAT_HUES[seat])(name))), name);
+  assert.equal(drawn.split("\x1b[1m").length - 1, 2);
 });
 
 test("records: pieces are put together, and only a line feed ends a record", () => {

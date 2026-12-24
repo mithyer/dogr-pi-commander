@@ -13,6 +13,7 @@ import {
   ProcessTerminal,
   ScrollView,
   type Terminal,
+  type TerminalColors,
   TuiAltScreen,
   type TuiMouseEvent,
   type TuiMouseEventResult,
@@ -22,9 +23,23 @@ import {
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { Choice } from "../roles.ts";
+import {
+  BAR,
+  type Hue,
+  SEAT_HUES,
+  block,
+  bold,
+  ink,
+  inverse,
+  italic,
+  onBlock,
+  setTerminalColors,
+  strikethrough,
+  underline,
+} from "./colors.ts";
 import { logo } from "./logo.ts";
 import { ModelsPage, type NoticeTone, type Store } from "./models.ts";
-import type { Entry, Question, Talk, Tone } from "./talk.ts";
+import type { Entry, Question, Sense, Talk } from "./talk.ts";
 
 /** How long a new question ignores keys and clicks, in milliseconds: somebody who was typing must not answer it by accident. */
 const ARM_AFTER = 500;
@@ -32,37 +47,53 @@ const ARM_AFTER = 500;
 /** How long the second press of a key counts that ends something, in milliseconds. */
 const PRESS_AGAIN = 2000;
 
-/** Colors of the terminal's own scheme, so that every theme of Dogr Desktop fits. */
-const paint = (code: string) => (text: string) => `\x1b[${code}m${text}\x1b[0m`;
-const bold = paint("1");
-const dim = paint("2");
-const inverse = paint("7");
-const red = paint("31");
-const yellow = paint("33");
-const cyan = paint("36");
-const TONES: Record<Tone, (text: string) => string> = { info: dim, warning: yellow, error: red };
+/** How long the terminal has to tell its colors, in milliseconds. A later answer counts, too. */
+const COLORS_WITHIN = 1000;
+
+/** The least time between two questions for the colors of the terminal, in milliseconds. */
+const COLORS_AGAIN = 2000;
+
+const grey = ink("grey");
 
 const MARKDOWN: MarkdownTheme = {
-  heading: bold,
-  link: cyan,
-  linkUrl: dim,
-  code: cyan,
-  codeBlock: (text) => text,
-  codeBlockBorder: dim,
-  quote: dim,
-  quoteBorder: dim,
-  hr: dim,
-  listBullet: cyan,
+  heading: (text) => bold(ink("yellow")(text)),
+  link: ink("blue"),
+  linkUrl: grey,
+  code: ink("cyan"),
+  codeBlock: ink("green"),
+  codeBlockBorder: grey,
+  quote: grey,
+  quoteBorder: grey,
+  hr: grey,
+  listBullet: ink("violet"),
   bold,
-  italic: paint("3"),
-  strikethrough: paint("9"),
-  underline: paint("4"),
+  italic,
+  strikethrough,
+  underline,
 };
 
+/** The box belongs to the user, so it has the color of the user's texts. */
 const EDITOR: EditorTheme = {
-  borderColor: dim,
-  selectList: { selectedPrefix: cyan, selectedText: inverse, description: dim, scrollInfo: dim, noMatch: dim },
+  borderColor: ink("blue"),
+  selectList: { selectedPrefix: ink("blue"), selectedText: inverse, description: grey, scrollInfo: grey, noMatch: grey },
 };
+
+/** The color of a piece of news. */
+const SENSES: Record<Sense, Hue> = { good: "green", bad: "red", attention: "yellow", plain: "grey" };
+
+/** The color of what an agent is doing, by the word in the state of the space. */
+const STATES: Record<string, Hue> = {
+  working: "blue",
+  asks: "yellow",
+  silent: "yellow",
+  report: "green",
+  error: "red",
+  gone: "red",
+};
+
+/** A role or the number of a task, such as "coder" or "c1". */
+const NAMES = /\b(?:(planner|coder|debugger)|([pcd])\d+)\b/g;
+const OWNERS: Record<string, keyof typeof SEAT_HUES> = { p: "planner", c: "coder", d: "debugger" };
 
 /** What the buttons and keys do. */
 export interface ScreenActions {
@@ -95,11 +126,39 @@ function marked(mark: string, text: string, width: number): string[] {
   return wrapTextWithAnsi(text, Math.max(1, width - indent.length)).map((line, at) => truncateToWidth((at ? indent : mark) + line, width));
 }
 
+/**
+ * Gives the names of agents in a text the color of their role.
+ *
+ * @param text - the text, without styles
+ * @param rest - writes everything else
+ * @returns the text
+ */
+// TEST:ui.test.ts[named]
+export function named(text: string, rest: (text: string) => string = (same) => same): string {
+  let out = "";
+  let from = 0;
+  for (const { 0: name, 1: role, 2: letter, index } of text.matchAll(NAMES)) {
+    if (index > from) out += rest(text.slice(from, index));
+    out += bold(ink(SEAT_HUES[(role ?? OWNERS[letter!]) as keyof typeof SEAT_HUES])(name));
+    from = index + name.length;
+  }
+  return from < text.length ? out + rest(text.slice(from)) : out;
+}
+
+/** Draws the state of the space: its name, and each agent in the color of what it does. */
+function stateLine(busy: boolean, status: string, width: number): string {
+  const [space = "", ...agents] = status.split(" · ");
+  const parts = agents.map((agent) => onBlock(STATES[agent.split(" ").at(-1)!] ?? "grey", ` ${named(agent)} `));
+  return truncateToWidth([...(busy ? [onBlock("violet", ` ${ink("violet")("working")} `)] : []), grey(space), ...parts].join(" "), width);
+}
+
 /** A row of buttons, one below the other when they do not fit beside each other. */
 export class Buttons implements Component {
   /** The button that Enter presses. */
   chosen = 0;
   labels: string[];
+  /** The colors of the buttons; grey where none is given. */
+  hues: (Hue | undefined)[] = [];
   /** Called with the number of the pressed button. */
   #press: (at: number) => void;
   /** Whether the chosen button is shown as such. */
@@ -128,7 +187,7 @@ export class Buttons implements Component {
       const size = visibleWidth(text);
       this.#places.push({ y: lines.length - 1, from: column, to: column + size });
       column += size;
-      lines[lines.length - 1] += this.#showsChosen && at === this.chosen ? inverse(text) : text;
+      lines[lines.length - 1] += this.#showsChosen && at === this.chosen ? inverse(text) : onBlock(this.hues[at] ?? "grey", text);
     });
     return lines;
   }
@@ -163,15 +222,15 @@ export class Card implements Component {
   }
 
   render(width: number): string[] {
-    const inner = Math.max(1, width - 2);
+    const inner = Math.max(1, width - BAR);
     const lines = [
-      ...wrapTextWithAnsi(bold(yellow(this.question.title)), inner),
+      ...wrapTextWithAnsi(bold(ink("yellow")(this.question.title)), inner),
       ...(this.question.message ? this.question.message.split("\n").flatMap((line) => wrapTextWithAnsi(line, inner)) : []),
       "",
       ...this.#buttons.render(inner),
-      dim(truncateToWidth("Click, or choose with the arrows and press Enter. Esc takes the last one.", inner)),
+      grey(truncateToWidth("Click, or choose with the arrows and press Enter. Esc takes the last one.", inner)),
     ];
-    return lines.map((line) => truncateToWidth(`${yellow("┃")} ${line}`, width));
+    return block("yellow", lines, width);
   }
 
   handleInput(data: string): void {
@@ -185,9 +244,9 @@ export class Card implements Component {
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
     // The buttons begin behind the bar and below the title and the message.
-    const width = Math.max(1, event.width - 2);
+    const width = Math.max(1, event.width - BAR);
     const top = this.render(event.width).length - this.#buttons.render(width).length - 1;
-    return this.#buttons.handleMouse({ ...event, x: event.x - 2, y: event.y - top });
+    return this.#buttons.handleMouse({ ...event, x: event.x - BAR, y: event.y - top });
   }
 
   invalidate(): void {}
@@ -215,14 +274,14 @@ export class Transcript implements Component {
     const lines = [...logo(this.#talk.about, width, this.#rows(), isAppleTerminalSession()), ""];
     let before: Entry["kind"] | undefined;
     for (const entry of this.#talk.entries) {
-      // Steps stay together; everything else stands apart.
-      if (before && !(before === "line" && entry.kind === "line")) lines.push("");
+      // Steps stay together, and so does news; everything else stands apart.
+      if (before && !(before === entry.kind && (before === "line" || before === "news"))) lines.push("");
       lines.push(...this.#entry(entry, width));
       before = entry.kind;
     }
     if (!before) {
       const hint = "Say what you want to get done. The commander directs agents; it writes nothing itself.";
-      lines.push(...wrapTextWithAnsi(dim(hint), width));
+      lines.push(...wrapTextWithAnsi(grey(hint), width));
     }
     return lines;
   }
@@ -243,18 +302,24 @@ export class Transcript implements Component {
 
 /** Draws one entry of the conversation. */
 function draw(entry: Entry, width: number): string[] {
+  const inner = Math.max(1, width - BAR);
+  /** A point of the plan behind its title. */
+  const point = (title: string, text: string) =>
+    text ? marked(`${bold(ink("violet")(title))}  `, named(text.replaceAll("\n", " ")), inner) : [];
   switch (entry.kind) {
     case "user":
-      return [bold(cyan("You")), ...entry.text.split("\n").flatMap((line) => marked("  ", line, width))];
+      return block("blue", [bold(ink("blue")("You")), ...entry.text.split("\n").flatMap((line) => wrapTextWithAnsi(line, inner))], width);
     case "commander":
-      return [bold("Commander"), ...new Markdown(entry.text, 2, 0, MARKDOWN).render(width)];
+      return [bold(ink("violet")("Commander")), ...new Markdown(entry.text, 2, 0, MARKDOWN).render(width)];
     case "plan":
-      return [
-        ...(entry.saw ? marked(`${cyan("│")} ${bold("Sees")}  `, entry.saw.replaceAll("\n", " "), width) : []),
-        ...(entry.plan ? marked(`${cyan("│")} ${bold("Plan")}  `, entry.plan.replaceAll("\n", " "), width) : []),
-      ];
-    case "line":
-      return marked(TONES[entry.tone]("· "), TONES[entry.tone](entry.text), width);
+      return block("violet", [...point("Sees", entry.saw), ...point("Plan", entry.plan)], width);
+    case "news":
+      return block(SENSES[entry.sense], wrapTextWithAnsi(named(entry.text), inner), width);
+    case "line": {
+      if (entry.tone === "info") return marked(grey("› "), named(entry.text, grey), width);
+      const hue = entry.tone === "error" ? "red" : "yellow";
+      return block(hue, wrapTextWithAnsi(ink(hue)(entry.text), inner), width);
+    }
   }
 }
 
@@ -279,6 +344,8 @@ export class Screen {
   #card?: Card;
   /** Which button was pressed once and waits to be pressed again, and since when. */
   #armed?: { what: "new" | "quit"; at: number };
+  /** When the terminal was asked for its colors; unknown when it does not tell them. */
+  #asked?: number;
 
   constructor(talk: Talk, actions: ScreenActions, store: Store, terminal: Terminal = new ProcessTerminal()) {
     this.#talk = talk;
@@ -308,17 +375,41 @@ export class Screen {
     });
     this.#paged = new VStack([{ component: this.#page, grow: 1, basis: 0 }]);
     this.#status = {
-      render: (width) => [dim(truncateToWidth(`${this.#talk.busy ? "working · " : ""}${this.#talk.status}`, width))],
+      render: (width) => [stateLine(this.#talk.busy, this.#talk.status, width)],
       invalidate: () => {},
     };
     const conversation = new ScrollView(new Transcript(talk, () => terminal.rows), { follow: "end", primary: true, scrollbar: "auto" });
     this.#main = new VStack([{ component: conversation, grow: 1, basis: 0 }, this.#bottom]);
-    this.#tui.addInputListener((data) => this.#key(data));
+    this.#tui.addInputListener((data) => {
+      // Not every terminal tells when its theme changes, and a dark block under the text of a light theme cannot be read.
+      if (this.#asked !== undefined && Date.now() - this.#asked >= COLORS_AGAIN) this.#askColors();
+      return this.#key(data);
+    });
+    this.#tui.onTerminalColorSchemeChange(() => this.#askColors());
     this.update();
   }
 
   start(): void {
     this.#tui.start();
+    this.#tui.setTerminalColorSchemeNotifications(true);
+    this.#askColors();
+  }
+
+  /** Asks the terminal for its colors and draws anew when they are others than before. */
+  #askColors(): void {
+    this.#asked = Date.now();
+    const take = (colors: TerminalColors) => {
+      // No answer says nothing about the colors, so what is known stays.
+      if (!colors.background) {
+        this.#asked = undefined;
+        return;
+      }
+      this.#asked ??= Date.now();
+      if (!setTerminalColors(colors)) return;
+      this.#tui.invalidate();
+      this.#tui.requestRender();
+    };
+    void this.#tui.queryTerminalColors({ timeoutMs: COLORS_WITHIN, onLateReply: take }).then(take);
   }
 
   stop(): void {
@@ -336,6 +427,7 @@ export class Screen {
       this.#pressed("new") ? "Press again to start over" : "New conversation (Ctrl+N)",
       "Models (Ctrl+O)",
     ];
+    this.#buttons.hues = [...(this.#talk.busy ? ["red" as const] : []), this.#pressed("new") ? "yellow" : undefined];
     this.#bottom.clear();
     this.#bottom.addChild(this.#status);
     this.#bottom.addChild(this.#buttons);

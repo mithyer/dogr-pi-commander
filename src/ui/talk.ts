@@ -5,13 +5,18 @@ import { stripTerminalSequences } from "@earendil-works/pi-tui";
 /** How urgent a line is. */
 export type Tone = "info" | "warning" | "error";
 
+/** What a piece of news about an agent means for the user. */
+export type Sense = "good" | "bad" | "attention" | "plain";
+
 /** One thing in the conversation, from the oldest to the newest. */
 export type Entry =
   | { kind: "user"; text: string }
   | { kind: "commander"; text: string }
   /** What the commander sees and whom it gives what, said when it hands out work. */
   | { kind: "plan"; saw: string; plan: string }
-  /** A step, a piece of news, an answer or a notice. `notice` marks those that the history of pi does not hold. */
+  /** What happened to an agent. */
+  | { kind: "news"; text: string; sense: Sense }
+  /** A step, an answer or a notice. `notice` marks those that the history of pi does not hold. */
   | { kind: "line"; text: string; tone: Tone; notice?: true };
 
 /** A question of the program that only the user can answer, and only with a button. */
@@ -206,7 +211,7 @@ export class Talk {
     } else if (message?.role === "custom" && message.customType === "agent-news") {
       // The content is written for the model; the facts for the user are in the details.
       const text = newsLine(message.details);
-      if (text) this.entries.push({ kind: "line", text, tone: message.details.outcome === "failed" ? "warning" : "info" });
+      if (text) this.entries.push({ kind: "news", text, sense: senseOf(message.details) });
     }
   }
 
@@ -257,6 +262,14 @@ function textOf(content: unknown): string {
   if (typeof content === "string") return content;
   if (!Array.isArray(content)) return "";
   return content.flatMap((part) => (part?.type === "text" ? [part.text] : [])).join("\n\n");
+}
+
+/** Says what a piece of news means for the user. */
+// TEST:talk.test.ts[news]
+function senseOf({ question, late, state, outcome }: PiRecord): Sense {
+  if (question || late || outcome === "question" || state === "silent") return "attention";
+  if (outcome === "failed" || state === "error" || state === "gone") return "bad";
+  return outcome === "done" ? "good" : "plain";
 }
 
 /**

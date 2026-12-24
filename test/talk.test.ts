@@ -54,10 +54,10 @@ test("news: the user reads the facts, not what the model is told", () => {
   // A reminder and a retry concern the commander alone.
   talk.apply({ type: "message_end", message: news() });
   talk.apply({ type: "message_end", message: { role: "custom", customType: "commander-retry", content: "go on" } });
-  assert.deepEqual(talk.entries.map((entry) => entry.kind === "line" && entry.text), [
-    "coder c1 (both) handed in a report: done.",
-    "coder c1 (both) waits for the commander to allow a tool call.",
-    "coder c1 (both) stopped because its model failed.",
+  assert.deepEqual(talk.entries, [
+    { kind: "news", text: "coder c1 (both) handed in a report: done.", sense: "good" },
+    { kind: "news", text: "coder c1 (both) waits for the commander to allow a tool call.", sense: "attention" },
+    { kind: "news", text: "coder c1 (both) stopped because its model failed.", sense: "bad" },
   ]);
 });
 

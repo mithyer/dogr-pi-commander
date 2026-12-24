@@ -1,6 +1,7 @@
 // The picture at the head of the conversation: the stick of an arcade machine, which marks the commander in Dogr Desktop, too.
 
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
+import { bold, ink } from "./colors.ts";
 
 /** The stick, one letter per pixel (see {@link COLORS}). Two pixels above each other share one cell. */
 const STICK = [
@@ -43,8 +44,7 @@ const LEAST_TEXT = 20;
 /** Below this height of the window the picture would push the text of the first lines out of it. */
 const LEAST_ROWS = 15;
 
-const bold = (text: string) => `\x1b[1m${text}\x1b[0m`;
-const dim = (text: string) => `\x1b[2m${text}\x1b[0m`;
+const grey = ink("grey");
 const cyan = (text: string) => `\x1b[3${COLORS.c}m${text}\x1b[0m`;
 
 /** The stick as lines of cells: the upper pixel is the text color of a half block, the lower one its background. */
@@ -71,13 +71,13 @@ const PICTURE = Array.from({ length: STICK.length / 2 }, (_, row) =>
  */
 // TEST:logo.test.ts
 export function logo(about: string[], width: number, rows: number, plain = false): string[] {
-  const line = truncateToWidth([bold("Commander"), ...about.map(dim)].join(dim(" · ")), width);
+  const line = truncateToWidth([bold(ink("violet")("Commander")), ...about.map(grey)].join(grey(" · ")), width);
   const beside = STICK[0]!.length + GAP;
   if (plain || rows < LEAST_ROWS || width < beside + LEAST_TEXT) return [line];
   const gap = " ".repeat(GAP);
   if (width >= beside + visibleWidth(NAME[0]!)) return [...PICTURE.map((cells, at) => cells + gap + cyan(NAME[at]!)), "", line];
   // The texts stand at the foot of the stick.
-  const texts = [bold("Commander"), ...about.map(dim)].slice(0, PICTURE.length);
+  const texts = [bold(ink("violet")("Commander")), ...about.map(grey)].slice(0, PICTURE.length);
   const first = PICTURE.length - texts.length;
   return PICTURE.map((cells, at) => (at < first ? cells : cells + gap + truncateToWidth(texts[at - first]!, width - beside)));
 }

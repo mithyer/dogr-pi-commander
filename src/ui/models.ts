@@ -14,6 +14,7 @@ import {
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { type Choice, LEVELS, type Limits, SEATS, type Seat, type Settings, type Slot, type Template, debuggerIncomplete, labelOf } from "../roles.ts";
+import { SEAT_HUES, bold, ink, inverse, onBlock } from "./colors.ts";
 
 /** How the page reads and changes the settings. */
 export interface Store {
@@ -69,12 +70,11 @@ interface Option {
   value: string;
 }
 
-const paint = (code: string) => (text: string) => `\x1b[${code}m${text}\x1b[0m`;
-const bold = paint("1");
-const dim = paint("2");
-const inverse = paint("7");
-const red = paint("31");
-const yellow = paint("33");
+const grey = ink("grey");
+const red = ink("red");
+const yellow = ink("yellow");
+/** The title of a part of the page. */
+const heading = (text: string) => bold(ink("blue")(text));
 
 /** What the places of a role are called; the debugger has two seats, A and B. */
 const PLACE_NAMES: Record<Slot, string> = { main: "Main", backup: "Backup", main2: "B", backup2: "B backup" };
@@ -185,7 +185,7 @@ export class ModelsPage implements Component, Focusable {
         this.#places.push({ line: lines.length, from: column, to: column + size, row: pressable, button: at });
         const on = selected && at === view.button;
         if (on) focus = lines.length;
-        line += on ? inverse(text) : text;
+        line += on ? inverse(text) : button.plain ? text : onBlock("grey", text);
         column += size;
       });
       lines.push(truncateToWidth(line, width));
@@ -308,11 +308,11 @@ export class ModelsPage implements Component, Focusable {
       return template ? labelOf(template, templates) : "none";
     };
     const rows: Row[] = [
-      { lead: `${bold("Models")}  `, buttons: [{ label: "Done (Esc)", press: () => this.#actions.close() }] },
-      dim("Set for this computer: every commander here uses them. Agents take them when they start."),
+      { lead: `${heading("Models")}  `, buttons: [{ label: "Done (Esc)", press: () => this.#actions.close() }] },
+      grey("Set for this computer: every commander here uses them. Agents take them when they start."),
       ...(this.#notice ? [(this.#notice.tone === "error" ? red : yellow)(this.#notice.text)] : []),
       "",
-      bold("Templates") + dim("  a model and a thinking level under a name"),
+      heading("Templates") + grey("  a model and a thinking level under a name"),
     ];
     for (const template of templates) {
       const users = SEATS.filter((seat) => Object.values(slots[seat]).includes(template.id));
@@ -321,7 +321,7 @@ export class ModelsPage implements Component, Focusable {
         this.#models && !this.#models.includes(template.model) ? "pi does not offer this model now" : "",
       ].filter(Boolean);
       rows.push({
-        lead: `  ${labelOf(template, templates)}${notes.length ? dim(`  ${notes.join("; ")}`) : ""}  `,
+        lead: `  ${labelOf(template, templates)}${notes.length ? grey(`  ${notes.join("; ")}`) : ""}  `,
         buttons: [
           { label: "Edit", press: () => this.#form(template) },
           {
@@ -336,17 +336,18 @@ export class ModelsPage implements Component, Focusable {
     }
     rows.push({ lead: "  ", buttons: [{ label: "+ New template", press: () => this.#form() }] });
     rows.push(...this.#antigravity(settings));
-    rows.push("", bold("Roles") + dim("  the backup takes over when the main model fails"));
+    rows.push("", heading("Roles") + grey("  the backup takes over when the main model fails"));
     for (const seat of SEATS) {
       const button = (slot: Slot): Button => ({
         label: `${(seat === "debugger" && DEBUGGER_NAMES[slot]) || PLACE_NAMES[slot]}: ${named(slots[seat][slot])}`,
         press: () => this.#place(seat, slot),
       });
       const pairs: Slot[][] = seat === "debugger" ? [["main", "main2"], ["backup", "backup2"]] : [["main", "backup"]];
-      pairs.forEach((pair, at) => rows.push({ lead: `  ${(at ? "" : seat).padEnd(10)} `, buttons: pair.map(button) }));
+      const name = (text: string) => bold(ink(SEAT_HUES[seat])(text.padEnd(10)));
+      pairs.forEach((pair, at) => rows.push({ lead: `  ${name(at ? "" : seat)} `, buttons: pair.map(button) }));
     }
     if (debuggerIncomplete(settings)) rows.push(yellow("  Set both debugger A and B, or neither: until then no debugger can be started."));
-    rows.push("", bold("Limits"));
+    rows.push("", heading("Limits"));
     for (const [name, text] of LIMIT_NAMES) {
       const value = limits[name];
       rows.push({
@@ -372,9 +373,9 @@ export class ModelsPage implements Component, Focusable {
     };
     return [
       "",
-      bold("More models") + dim("  from an extension of your pi"),
+      heading("More models") + grey("  from an extension of your pi"),
       { lead: `  ${"Antigravity (pi-antigravity-bridge)".padEnd(37)}`, buttons: [{ label: on ? "On" : "Off", press }] },
-      installed ? dim("  Its own tools stay switched off; it works with those of pi.") : yellow("  The extension is not installed in pi."),
+      installed ? grey("  Its own tools stay switched off; it works with those of pi.") : yellow("  The extension is not installed in pi."),
       // The user has to know it before the switch is pressed: their account is at stake.
       ...(on ? [] : [yellow("  The terms of Antigravity may not allow this use: see the README of dogr-pi-commander.")]),
     ];
@@ -383,7 +384,7 @@ export class ModelsPage implements Component, Focusable {
   /** Opens the form for a new template, or for one that is there. */
   #form(template?: Template): void {
     const draft = { id: template?.id, model: template?.model, thinking: template?.thinking };
-    const name = new Input({ prompt: "  > ", placeholder: "empty: named after the model and level", placeholderStyle: dim });
+    const name = new Input({ prompt: "  > ", placeholder: "empty: named after the model and level", placeholderStyle: grey });
     name.setValue(template?.name ?? "");
     const save = () => {
       if (!draft.model) return this.tell("Choose a model first.", "error");
@@ -395,7 +396,7 @@ export class ModelsPage implements Component, Focusable {
       button: 0,
       field: name,
       rows: (width) => [
-        bold(draft.id ? "Change a template" : "New template"),
+        heading(draft.id ? "Change a template" : "New template"),
         ...(this.#notice ? [(this.#notice.tone === "error" ? red : yellow)(this.#notice.text)] : []),
         "",
         {
@@ -460,7 +461,7 @@ export class ModelsPage implements Component, Focusable {
    * @param take - gets the value of the chosen one
    */
   #pick(title: string, options: () => Option[] | string, take: (value: string) => void): void {
-    const filter = new Input({ prompt: "  > ", placeholder: "type to search", placeholderStyle: dim });
+    const filter = new Input({ prompt: "  > ", placeholder: "type to search", placeholderStyle: grey });
     this.#views.push({
       // Row 0 is "Back"; Enter has to take the first find.
       row: 1,
@@ -472,7 +473,7 @@ export class ModelsPage implements Component, Focusable {
         const words = filter.getValue().toLowerCase().split(/\s+/).filter(Boolean);
         const found = typeof all === "string" ? [] : all.filter(({ label }) => words.every((word) => label.toLowerCase().includes(word)));
         return [
-          { lead: `${bold(title)}  `, buttons: [{ label: "Back (Esc)", press: () => this.#back() }] },
+          { lead: `${heading(title)}  `, buttons: [{ label: "Back (Esc)", press: () => this.#back() }] },
           ...filter.render(width),
           ...(typeof all === "string" ? [`  ${all}`] : []),
           ...found.map(({ label, value }) => ({
