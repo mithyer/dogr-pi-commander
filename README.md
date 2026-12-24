@@ -32,14 +32,20 @@ You need Node.js 22.19 or newer, pi 1.11.0 or newer with a model you are logged 
 ```sh
 git clone https://github.com/mithyer/dogr-pi-commander.git
 cd dogr-pi-commander
+npm install --omit=dev --ignore-scripts
 mkdir -p ~/.local/bin && ln -s "$PWD/bin/dgrm.js" ~/.local/bin/dgrm
 dgrm
 ```
 
 `~/.local/bin` has to be on the `PATH` of your login shell. Dogr Desktop looks for `dgrm`, `node` and `pi` there, too.
 
-`dgrm --help` lists the options. Leave pi as usual and the space is free again. The start command runs pi without your own
+`dgrm --help` lists the options. Close the commander with Ctrl+D (or Ctrl+C twice) and the space is free again. The start command
+runs pi without your own
 extensions, skills and MCP servers, because any of them could bring a tool that writes.
+
+The commander has its own window: the conversation, a card that says what it sees and who it gives what, cards with buttons for
+questions, and a box for plain text. There are no commands. Click the buttons or choose with the arrows and Enter. Escape stops the
+commander, Ctrl+N (twice) starts a new conversation.
 
 Then say what you want. A small change goes to one coder; for a larger one a planner writes a plan first and you agree to it before a
 coder starts. Each agent opens in a new tab. Before a coder or a debugger starts next to uncommitted changes or a working agent
@@ -71,15 +77,15 @@ check out, you are shown why.
 
 ### Models and limits
 
-Type `/roles` in the commander to choose the models of a role, or of the commander itself, in the order they are tried. When one fails,
+Choose the models of a role, or of the commander itself, in the settings of Dogr Desktop; they are tried in their order. When one fails,
 the next one goes on in the same session. A debugger gets another model than the author of the work it checks, if there is one. A role
 without models uses the model of the commander. A model that you did not set for the role is used only after you agreed.
 
 When none of the commander's own models answers, it tries all of them again after 1, 3 and 10 minutes, and then waits for a message from
-you. After the commander went on with another of its models, your next message goes to the model from before again, unless you have
-chosen one with `/model` since. `dgrm` starts with its first model, unless you name one or continue a session.
+you. After the commander went on with another of its models, your next message goes to the model from before again. `dgrm` starts with
+its first model, unless you name one or continue a session.
 
-The choice is kept in `~/.config/dogr-pi-commander/settings.json`, where you can also set the limits. A change counts for the next agent:
+Without Dogr Desktop, edit `~/.config/dogr-pi-commander/settings.json`, where the choice is kept and where you can also set the limits. A change counts for the next agent:
 
 ```json
 {

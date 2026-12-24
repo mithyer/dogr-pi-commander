@@ -23,12 +23,12 @@ const ALLOWED = new Map([
   ["--thinking", true],
   ["--session", true],
   ["--continue", false],
-  ["--resume", false],
 ]);
 
 /**
  * Builds the arguments of pi. The fixed ones take every tool away that could write and keep the project's own files and the user's
  * added prompts out of the commander; other options are refused, because one like `--extension` or `--tools` would bring a tool back.
+ * `--resume` is refused too: its list is a screen of pi, which the window of the commander cannot show.
  *
  * @param extension - the path of the commander extension
  * @param prompt - the path of the system prompt
@@ -63,7 +63,7 @@ export function piArguments(extension: string, prompt: string, extra: string[]):
  */
 // TEST:launch.test.ts[withPreferred]
 export function withPreferred(extra: string[], choice?: Choice): string[] {
-  const decided = ["--provider", "--model", "--session", "--continue", "--resume"].some((option) => extra.includes(option));
+  const decided = ["--provider", "--model", "--session", "--continue"].some((option) => extra.includes(option));
   if (!choice || decided) return extra;
   const thinking = choice.thinking && !extra.includes("--thinking") ? ["--thinking", choice.thinking] : [];
   return [...extra, "--model", choice.model, ...thinking];

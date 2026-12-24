@@ -5,8 +5,12 @@
   "description": "A pi extension that directs other pi agents in one Dogr Desktop space and writes nothing itself",
   "license": "Apache-2.0",
   "type": "module",
-  "bin": { "dgrm": "bin/dgrm.js" },
-  "engines": { "node": ">=22.19.0" },
+  "bin": {
+    "dgrm": "bin/dgrm.js"
+  },
+  "engines": {
+    "node": ">=22.19.0"
+  },
   "scripts": {
     "check": "tsc -p .",
     "test": "node --test 'test/*.test.ts'"
@@ -15,5 +19,8 @@
     "@earendil-works/pi-coding-agent": "1.11.0",
     "@types/node": "^22.19.0",
     "typescript": "^5.9.0"
+  },
+  "dependencies": {
+    "@earendil-works/pi-tui": "1.11.0"
   }
 }

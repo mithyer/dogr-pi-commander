@@ -1,0 +1,100 @@
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Talk, clean } from "../src/ui/talk.ts";
+
+/** A finished message of the model. */
+const assistant = (text: string, more: object = {}) => ({ role: "assistant", content: [{ type: "text", text }], ...more });
+
+/** A piece of news as the extension sends it. */
+const news = (details?: object) => ({ role: "custom", customType: "agent-news", content: "[agent news] for the model", details });
+
+test("clean: a text cannot move the cursor, change colors or turn around", () => {
+  assert.equal(clean("a\x1b[2J\x1b[31mb\x07c\u202ed\r\ne"), "ab c d\ne");
+  assert.equal(clean(undefined), "");
+});
+
+test("conversation: the text grows and the finished one counts", () => {
+  const talk = new Talk();
+  talk.said("do it");
+  talk.apply({ type: "agent_start" });
+  talk.apply({ type: "message_start", message: { role: "assistant" } });
+  talk.apply({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "Do" } });
+  talk.apply({ type: "message_update", assistantMessageEvent: { type: "text_delta", delta: "ne" } });
+  assert.deepEqual(talk.entries.at(-1), { kind: "commander", text: "Done" });
+  talk.apply({ type: "message_end", message: assistant("Done.") });
+  assert.equal(talk.busy, true);
+  talk.apply({ type: "agent_settled" });
+  assert.deepEqual(talk.entries, [{ kind: "user", text: "do it" }, { kind: "commander", text: "Done." }]);
+  assert.equal(talk.busy, false);
+  talk.apply({ type: "message_end", message: assistant("", { stopReason: "error", errorMessage: "away" }) });
+  assert.deepEqual(talk.entries.at(-1), { kind: "line", text: "The model failed: away", tone: "error", notice: true });
+});
+
+test("steps: handing out work shows a card, a step and what did not happen", () => {
+  const talk = new Talk();
+  const args = { saw: "Two places.", plan: "A coder changes both.", role: "coder", title: "both", instruction: "secret long text" };
+  talk.apply({ type: "tool_execution_start", toolName: "agent_start", args });
+  talk.apply({ type: "tool_execution_end", toolName: "agent_start", result: { content: [{ type: "text", text: "Started c1.\nmore" }] } });
+  talk.apply({ type: "tool_execution_end", result: { content: [{ type: "text", text: "Not started: the user said no.\nmore" }] } });
+  // The program says itself why a check is left out.
+  talk.apply({ type: "tool_execution_start", toolName: "review_skip", args: { task: "c1", reason: "small" } });
+  assert.deepEqual(talk.entries, [
+    { kind: "plan", saw: "Two places.", plan: "A coder changes both." },
+    { kind: "line", text: "Starting a coder: both", tone: "info" },
+    { kind: "line", text: "Not started: the user said no.", tone: "warning" },
+  ]);
+});
+
+test("news: the user reads the facts, not what the model is told", () => {
+  const talk = new Talk();
+  const facts = { task: "c1", role: "coder", title: "both", state: "report", outcome: "done" };
+  talk.apply({ type: "message_end", message: news(facts) });
+  talk.apply({ type: "message_end", message: news({ ...facts, question: 2 }) });
+  talk.apply({ type: "message_end", message: news({ ...facts, state: "error", outcome: undefined }) });
+  // A reminder and a retry concern the commander alone.
+  talk.apply({ type: "message_end", message: news() });
+  talk.apply({ type: "message_end", message: { role: "custom", customType: "commander-retry", content: "go on" } });
+  assert.deepEqual(talk.entries.map((entry) => entry.kind === "line" && entry.text), [
+    "coder c1 (both) handed in a report: done.",
+    "coder c1 (both) waits for the commander to allow a tool call.",
+    "coder c1 (both) stopped because its model failed.",
+  ]);
+});
+
+test("requests: the harmless button is last, and no dialog asks for text", () => {
+  const talk = new Talk();
+  assert.equal(talk.apply({ type: "extension_ui_request", id: "1", method: "confirm", title: "Branch", message: "Switch?" }), undefined);
+  talk.apply({ type: "extension_ui_request", id: "2", method: "select", title: "Which?", options: ["this one", "Do not read"] });
+  assert.deepEqual(talk.questions.map((question) => question.choices.map(({ label }) => label)), [["Yes", "No"], ["this one", "Do not read"]]);
+  assert.deepEqual(talk.questions[0]!.choices[1]!.reply, { type: "extension_ui_response", id: "1", confirmed: false });
+  assert.deepEqual(talk.questions[1]!.choices[0]!.reply, { type: "extension_ui_response", id: "2", value: "this one" });
+  talk.answered(talk.questions[0]!, "No");
+  assert.equal(talk.questions.length, 1);
+  for (const method of ["input", "editor"]) {
+    assert.deepEqual(talk.apply({ type: "extension_ui_request", id: "3", method }), { type: "extension_ui_response", id: "3", cancelled: true });
+  }
+  talk.apply({ type: "extension_ui_request", method: "setStatus", statusText: "commander of app · c1 working" });
+  talk.apply({ type: "extension_ui_request", method: "notify", message: "No check of c1: small" });
+  assert.equal(talk.status, "commander of app · c1 working");
+  assert.deepEqual(talk.entries.at(-1), { kind: "line", text: "No check of c1: small", tone: "info", notice: true });
+});
+
+test("load: the history of a session is shown again, with what was said meanwhile", () => {
+  const talk = new Talk();
+  talk.note("The settings are broken.", "error");
+  talk.load([
+    { role: "user", content: "do it" },
+    assistant("On it.", { content: [{ type: "text", text: "On it." }, { type: "toolCall", name: "space_status", arguments: {} }] }),
+    { role: "toolResult", content: [{ type: "text", text: "Space app" }] },
+    news({ task: "c1", role: "coder", title: "both", state: "silent" }),
+  ]);
+  assert.deepEqual(talk.entries.map((entry) => (entry.kind === "plan" ? entry.plan : entry.text)), [
+    "do it",
+    "On it.",
+    "Looked at the space",
+    "coder c1 (both) stopped without a report.",
+    "The settings are broken.",
+  ]);
+  talk.clear();
+  assert.deepEqual(talk.entries, []);
+});

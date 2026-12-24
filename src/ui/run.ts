@@ -1,0 +1,159 @@
+// Runs the commander in its own window: pi works as a child without a screen (`--mode rpc`), and this program draws.
+
+import { spawn } from "node:child_process";
+import { constants } from "node:os";
+import { StringDecoder } from "node:string_decoder";
+import type { Terminal } from "@earendil-works/pi-tui";
+import { Screen } from "./screen.ts";
+import { type PiRecord, Talk, clean } from "./talk.ts";
+
+/** How long pi gets to end by itself before it is ended, in milliseconds. */
+const END_WITHIN = 5000;
+
+/** How much of what pi writes beside its records is kept, to say why it ended. */
+const KEPT = 2000;
+
+/**
+ * Splits a stream of JSON lines. Only the line feed ends a line: the separators of Unicode are valid inside JSON texts.
+ *
+ * @param take - called with each record
+ * @returns the function to call with each piece of the stream
+ */
+// TEST:ui.test.ts[records]
+export function records(take: (record: PiRecord) => void): (piece: Buffer) => void {
+  const decoder = new StringDecoder("utf8");
+  let rest = "";
+  return (piece) => {
+    const lines = (rest + decoder.write(piece)).split("\n");
+    rest = lines.pop()!;
+    for (const line of lines) {
+      let record: PiRecord;
+      try {
+        record = JSON.parse(line);
+      } catch {
+        // Something else wrote into the stream; it is no record.
+        continue;
+      }
+      take(record);
+    }
+  };
+}
+
+/**
+ * Turns what the user typed into what is sent to pi. A text that begins with a slash would run a command there.
+ *
+ * @param text - what the user typed
+ * @returns the text for pi
+ */
+// TEST:ui.test.ts[asText]
+export function asText(text: string): string {
+  return text.startsWith("/") ? ` ${text}` : text;
+}
+
+/**
+ * Runs pi and the window until one of them ends.
+ *
+ * @param program - the path of pi
+ * @param args - its arguments
+ * @param env - variables to add to the environment
+ * @param terminal - where to draw, when it is not the terminal of this process
+ * @returns the exit status
+ */
+// TEST:ui.test.ts[window]
+export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, terminal?: Terminal): Promise<number> {
+  return new Promise((resolve, reject) => {
+    const child = spawn(program, [...args, "--mode", "rpc"], { env: { ...process.env, ...env } });
+    const talk = new Talk();
+    /** The last words of pi outside its records. */
+    let said = "";
+    let ending = false;
+
+    /** Gives the terminal back. It may be gone already; the claim of the space has to be given back all the same. */
+    const close = () => {
+      try {
+        screen.stop();
+      } catch {
+        // Nothing is left to restore.
+      }
+    };
+    const send = (record: PiRecord) => {
+      if (child.stdin.writable) child.stdin.write(`${JSON.stringify(record)}\n`);
+    };
+    const quit = () => {
+      if (ending) return;
+      ending = true;
+      child.stdin.end();
+      setTimeout(() => child.kill(), END_WITHIN).unref();
+    };
+    /** Answers a question and takes it off the window. */
+    const answer = (at: number, question = talk.questions[0]) => {
+      const choice = question?.choices[at];
+      if (!question || !choice) return;
+      send(choice.reply);
+      talk.answered(question, choice.label);
+      screen.update();
+    };
+    const screen = new Screen(
+      talk,
+      {
+        say: (text) => {
+          talk.said(text);
+          // While the commander works the text steers it; otherwise it starts a run.
+          send({ id: "say", type: "prompt", message: asText(text), streamingBehavior: "steer" });
+          screen.update();
+        },
+        stop: () => {
+          // A run that waits for an answer cannot end: every question gets the harmless one first.
+          while (talk.questions.length) answer(talk.questions[0]!.choices.length - 1);
+          send({ type: "abort" });
+        },
+        restart: () => {
+          while (talk.questions.length) answer(talk.questions[0]!.choices.length - 1);
+          talk.clear();
+          send({ id: "new", type: "new_session" });
+          screen.update();
+        },
+        answer: (question, at) => answer(at, question),
+        quit,
+      },
+      terminal,
+    );
+
+    child.stdout.on(
+      "data",
+      records((record) => {
+        if (record.type === "response") {
+          if (!record.success) talk.note(`Not done: ${clean(record.error)}`, "error");
+          else if (record.command === "get_messages") talk.load(record.data.messages);
+        } else {
+          const reply = talk.apply(record);
+          if (reply) send(reply);
+        }
+        screen.update();
+      }),
+    );
+    child.stderr.on("data", (piece) => (said = (said + piece).slice(-KEPT)));
+    // Writing to a pi that just ended must not end this program: the exit is reported below.
+    child.stdin.on("error", () => {});
+    // So must writing to a terminal that was closed.
+    process.stdout.on("error", () => {});
+
+    // The terminal is raw, so Ctrl-C arrives as a key. A signal from outside closes the window and ends pi.
+    for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"] as const) process.on(signal, quit);
+
+    child.on("error", (error) => {
+      close();
+      reject(error);
+    });
+    child.on("close", (code, signal) => {
+      close();
+      const status = code ?? 128 + (signal ? constants.signals[signal] : 0);
+      if (!ending && status !== 0 && said) process.stderr.write(`${clean(said)}\n`);
+      resolve(status);
+    });
+
+    screen.start();
+    // What an earlier conversation held, when pi goes on with one.
+    send({ id: "history", type: "get_messages" });
+  });
+}

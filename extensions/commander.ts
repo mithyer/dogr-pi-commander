@@ -13,7 +13,7 @@ import { within } from "../src/guard.ts";
 import { takeOver } from "../src/launch.ts";
 import { type Near, around, nameSpace } from "../src/neighbors.ts";
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
-import { type Choice, LEVELS, ROLES, type Role, SEATS, isModelName, orderFor, readSettings, settingsFile, settingsText, writeRole } from "../src/roles.ts";
+import { type Choice, ROLES, type Role, isModelName, orderFor, readSettings, settingsFile, settingsText } from "../src/roles.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
 import { type Worktree, Worktrees } from "../src/worktrees.ts";
 import { type PaneFacts, oneLine } from "../src/world.ts";
@@ -331,8 +331,11 @@ export default function commander(pi: ExtensionAPI): void {
     for (const news of crew.news(minutes)) {
       // Only what starts work is reminded of: opening a commander must not cost by itself.
       if (wake && news.undecided) toDecide.add(news.agent.task);
+      const { agent, outcome, late, question } = news;
+      // The content is written for the model; the window of the commander words these facts for the user.
+      const details = { task: agent.task, role: agent.role, title: agent.title, state: agent.state, outcome, late, question };
       pi.sendMessage(
-        { customType: "agent-news", content: tell(news), display: true },
+        { customType: "agent-news", content: tell(news), display: true, details },
         wake ? { triggerTurn: true, deliverAs: "followUp" } : {},
       );
     }
@@ -416,36 +419,6 @@ export default function commander(pi: ExtensionAPI): void {
       // The mistake is shown by `look`; the present model can still be tried again.
       return [];
     }
-  });
-
-  pi.registerCommand("roles", {
-    description: "Choose the models of the commander, planner, coder and debugger, in the order they are tried",
-    handler: async (_args, ctx) => {
-      const { roles } = readSettings(file);
-      const list = (role: (typeof SEATS)[number], choices: Choice[]) =>
-        `${role}: ${choices.map(({ model }) => model).join(", then ") || (role === "commander" ? "the model pi uses" : "the model of the commander")}`;
-      const shown = SEATS.map((role) => list(role, roles[role]));
-      const line = await ctx.ui.select("Which role?", shown);
-      if (!line) return;
-      const role = SEATS[shown.indexOf(line)]!;
-      const names = ctx.modelRegistry.getAvailable().map(({ provider, id }) => `${provider}/${id}`).filter(isModelName).sort();
-      const done = "(done)";
-      const choices: Choice[] = [];
-      for (;;) {
-        const rest = names.filter((name) => !choices.some((choice) => choice.model === name));
-        const title = choices.length ? `${role}: which model when the ones before fail?` : `${role}: which model first? (done) alone means ${list(role, []).slice(role.length + 2)}`;
-        const model = await ctx.ui.select(title, [done, ...rest]);
-        // Leaving with escape changes nothing.
-        if (!model) return;
-        if (model === done) break;
-        const thinking = await ctx.ui.select(`Thinking level of ${model}`, [...LEVELS]);
-        if (!thinking) return;
-        choices.push({ model, thinking });
-      }
-      writeRole(file, role, choices);
-      const when = role === "commander" ? "Counts at the next start, and when the present model fails." : "Counts for agents started from now on.";
-      ctx.ui.notify(`${list(role, choices)}. ${when}`, "info");
-    },
   });
 
   // The second lock behind the flags -nbt and --no-mcp: whatever tool finds its way into this pi, only ours may run.
@@ -563,12 +536,19 @@ export default function commander(pi: ExtensionAPI): void {
     ["task"],
   );
 
+  /** What the user reads before work is handed out: the window of the commander shows it as a card. */
+  const card = {
+    saw: { type: "string", description: "What you see that makes this step needed, for the user: one or two plain sentences in their language" },
+    plan: { type: "string", description: "Who gets what now and why, for the user: one or two plain sentences in their language" },
+  };
+
   tool(
     "agent_start",
     "Starts an agent in a new tab, in your folder or in a worktree, and gives it its first instruction. It works on its own afterwards; " +
       "you are woken when it needs you. A planner writes a plan and changes nothing else, a coder makes the change, a debugger checks " +
       "the work of another agent or looks for a cause. Only one coder or debugger can work in a folder at a time.",
     {
+      ...card,
       role: { type: "string", enum: [...ROLES] },
       title: { type: "string", description: "A short name for the task, for the tab" },
       instruction: {
@@ -601,7 +581,7 @@ export default function commander(pi: ExtensionAPI): void {
       const author = checked?.model;
       const models = orderFor(wanted, author, behind).filter((choice) => usable(ctx, choice));
       if (models.length === 0) {
-        throw new Error(`pi knows none of these models or has no login for them: ${wanted.map(({ model }) => model).join(", ") || "none set"}. Tell the user; /roles changes them.`);
+        throw new Error(`pi knows none of these models or has no login for them: ${wanted.map(({ model }) => model).join(", ") || "none set"}. Tell the user; the settings of Dogr Desktop change them.`);
       }
       const { folder, tree } = placeOf(parts, params, ctx.cwd);
       crew.room(role, folder, limits);
@@ -732,7 +712,7 @@ export default function commander(pi: ExtensionAPI): void {
     "agent_send",
     "Gives one of your agents a further instruction: a correction, an answer to its question, or the next step. An agent that is " +
       "working gets it after its current step.",
-    { task, instruction: { type: "string", description: "The text. The agent remembers its earlier work on this task" } },
+    { ...card, task, instruction: { type: "string", description: "The text. The agent remembers its earlier work on this task" } },
     async ({ crew, scope }, params, ctx) => {
       const agent = crew.report(params.task).agent;
       crew.canSend(params.task);
@@ -839,6 +819,7 @@ export default function commander(pi: ExtensionAPI): void {
     }
     if (!choices.length) throw new Error(`No session of pi was found for ${pane.folder}. Ask the user for what you need.`);
     const options = choices.map(({ title, changed }, at) => `${at + 1}. ${title} (${new Date(changed).toLocaleString()})`);
+    // "Do not read" is last: the window of the commander has the last button chosen at the start and takes it on Escape.
     const chosen = await ctx.ui.select(`Which conversation is in ${where}? The commander asks to read it. ${terms}`, [...options, "Do not read"]);
     const path = chosen === undefined ? undefined : choices[options.indexOf(chosen)]?.path;
     return path && keep(path);

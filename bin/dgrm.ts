@@ -12,12 +12,14 @@ import { LEVELS, listedModels, readSettings, settingsFile, writeSettings } from 
 import { openScope } from "../src/scope.ts";
 
 /** Printed for `--help`. */
-const HELP = `Usage: dgrm [--provider NAME] [--model PATTERN] [--thinking LEVEL] [--session ID | --continue | --resume]
+const HELP = `Usage: dgrm [--provider NAME] [--model PATTERN] [--thinking LEVEL] [--session ID | --continue]
        dgrm settings
        dgrm settings set
 
 Starts the commander of the space this terminal is in. A space has at most one. Without a model or a session among the options it takes
-the first model that was set for the commander with /roles.
+the first model that was set for the commander in the settings of Dogr Desktop.
+
+In a terminal it shows a window of its own: the conversation, buttons and a box for plain text. There are no commands in it.
 
 "settings" prints the models of each role, the limits and the models to choose from, as JSON for other programs; "settings set" reads
 the roles and limits to change from its input, in the same form. Dogr Desktop uses both. They work outside of a space, too.
@@ -29,7 +31,7 @@ Environment:
 `;
 
 /**
- * Runs pi in this terminal until it ends.
+ * Runs pi with the streams of this process until it ends. This is what happens without a terminal to draw in.
  *
  * @param program - the path of pi
  * @param args - its arguments
@@ -45,6 +47,22 @@ function runPi(program: string, args: string[], env: NodeJS.ProcessEnv): Promise
     child.on("error", reject);
     child.on("exit", (code, signal) => resolve(code ?? 128 + (signal ? constants.signals[signal] : 0)));
   });
+}
+
+/**
+ * Loads the window of the commander. Only here its packages are needed: `settings` and `--help` work without them.
+ *
+ * @returns the function that runs pi behind the window
+ * @throws Error when the packages are not installed
+ */
+async function ownWindow(): Promise<typeof runPi> {
+  try {
+    return (await import("../src/ui/run.ts")).runUi;
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "ERR_MODULE_NOT_FOUND") throw error;
+    const folder = fileURLToPath(new URL("..", import.meta.url));
+    throw new Error(`The packages of the window are not installed. Run "npm install --omit=dev --ignore-scripts" in ${folder}`);
+  }
 }
 
 /**
@@ -101,6 +119,7 @@ async function main(extra: string[]): Promise<number> {
   const asked = spawnSync(program, ["--version"], { encoding: "utf8", timeout: 20_000 });
   if (asked.error) throw new Error(`pi cannot be started: ${asked.error.message}`);
   if (!isSupportedPi(`${asked.stdout}${asked.stderr}`)) throw new Error(`pi ${OLDEST_PI} or newer is needed.`);
+  const run = process.stdin.isTTY && process.stdout.isTTY ? await ownWindow() : runPi;
 
   const scope = await openScope(process.env);
   const mine: Claim = { terminal: scope.terminal, pid: process.pid, token: randomUUID(), since: Date.now() };
@@ -111,7 +130,7 @@ async function main(extra: string[]): Promise<number> {
     async (holder) => processRuns(holder.pid) && (await scope.terminalExists(holder.terminal)),
   );
   try {
-    return await runPi(program, args, handOver(scope.home, mine.token));
+    return await run(program, args, handOver(scope.home, mine.token));
   } finally {
     await releaseSpace(scope.claimDoc(), mine.token).catch((error: Error) => {
       // Not fatal: the next commander sees that this process is gone and takes the space over.

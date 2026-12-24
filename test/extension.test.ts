@@ -6,7 +6,6 @@ import commander, { describe, tell } from "../extensions/commander.ts";
 import { claimSpace } from "../src/claim.ts";
 import { type AgentFacts, Crew } from "../src/crew.ts";
 import { handOver } from "../src/launch.ts";
-import { readSettings } from "../src/roles.ts";
 import { nameSpace } from "../src/neighbors.ts";
 import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
@@ -20,6 +19,8 @@ function load() {
   const tools = new Map<string, any>();
   const commands = new Map<string, any>();
   const sent: string[] = [];
+  /** The facts beside each line, for the window of the commander. */
+  const details: any[] = [];
   /** The models the commander itself was switched to. */
   const models: string[] = [];
   commander({
@@ -33,13 +34,15 @@ function load() {
     registerTool: (tool: any) => tools.set(tool.name, tool),
     registerCommand: (name: string, command: any) => commands.set(name, command),
     getThinkingLevel: () => "low",
-    sendMessage: ({ content }: any) => sent.push(content),
+    sendMessage: ({ content, details: facts }: any) => (details.push(facts), sent.push(content)),
   } as any);
-  return { handlers, tools, commands, sent, models };
+  return { handlers, tools, commands, sent, details, models };
 }
 
 test("lock: only the tools of the commander may run", async () => {
-  const { handlers, tools } = load();
+  const { handlers, tools, commands } = load();
+  // The user writes plain text and presses buttons; a command would be a way around that.
+  assert.equal(commands.size, 0);
   const ask = handlers.get("tool_call")!;
   for (const toolName of ["bash", "edit", "write", "read", "mcp__x__y"]) {
     assert.equal((await ask({ toolName })).block, true, toolName);
@@ -49,6 +52,13 @@ test("lock: only the tools of the commander may run", async () => {
     ...["agent_send", "agent_answer", "agent_stop", "agent_read", "pane_read", "task_report"],
   ]);
   for (const toolName of tools.keys()) assert.equal(await ask({ toolName }), undefined, toolName);
+});
+
+test("cards: handing out work says what is seen and who gets what", () => {
+  for (const name of ["agent_start", "agent_send"]) {
+    const { required } = load().tools.get(name).parameters;
+    assert.ok(required.includes("saw") && required.includes("plan"), name);
+  }
 });
 
 test("unclaimed: without the start command no tool does anything", async () => {
@@ -167,10 +177,13 @@ test("dogr-backend: an agent is started, read and ended, and every command names
 
 test("models: the order of the user, another one for the check, and unknown ones are left out", async (t) => {
   const two = [{ model: "a/gone" }, { model: "a/one" }, { model: "a/two" }];
-  const { start, call, sent } = await inSpace(t, { roles: { coder: two, debugger: two } });
+  const { start, call, sent, details } = await inSpace(t, { roles: { coder: two, debugger: two } });
   const first = await start("coder", "report");
   assert.match(first, /Started coder c1 in terminal t20 with a\/one[^]*Left out[^]*a\/gone/);
   await until(() => sent.some((line) => line.includes("coder c1 handed in")));
+  // The window of the commander words these facts for the user.
+  const facts = details[sent.findIndex((line) => line.includes("coder c1 handed in"))];
+  assert.deepEqual([facts.task, facts.role, facts.title, facts.state, facts.outcome], ["c1", "coder", "made-up", "report", "done"]);
   assert.match(await start("debugger", "report", { checks: "c1" }), /Started debugger d1 .* with a\/two/);
   assert.match(await start("planner", "report"), /with own\/model[^]*plan\.md/);
   await assert.rejects(start("coder", "x", { model: "a/gone" }), /knows none of these models/);
@@ -190,21 +203,6 @@ test("failures: after the limit the user is asked, whatever the model wants", as
   assert.match(await start("debugger", "x"), /^Not started/);
   await handlers.get("input")!({ source: "interactive" });
   assert.match(await call("agent_send", { task: "c1", instruction: "again" }), /^Sent/);
-});
-
-test("roles command: the user picks models in their order; leaving early changes nothing", async (t) => {
-  const { commands, ctx, user, file } = await inSpace(t, {});
-  const run = async (...picks: string[]) => {
-    user.picks = picks;
-    await commands.get("roles").handler("", ctx);
-  };
-  await run("coder", "a/two", "high", "a/one", "off", "(done)");
-  const chosen = [{ model: "a/two", thinking: "high" }, { model: "a/one", thinking: "off" }];
-  assert.deepEqual(readSettings(file).roles.coder, chosen);
-  await run("coder", "a/one");
-  assert.deepEqual(readSettings(file).roles.coder, chosen);
-  await run("coder", "(done)");
-  assert.deepEqual(readSettings(file).roles.coder, []);
 });
 
 test("worktree: two coders at once, each in its own folder, and the check goes where the work was done", async (t) => {

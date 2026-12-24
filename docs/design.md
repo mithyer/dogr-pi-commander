@@ -36,7 +36,7 @@ provider of the user's own. What it gives: exact states, structured results and 
 
 | Part | What it is | Runs in |
 |---|---|---|
-| **start command** `dgrm` | Claims the space, then starts the installed pi with fixed flags, so that none can be forgotten | One pane of the home space |
+| **start command** `dgrm` | Claims the space, starts the installed pi with fixed flags, so that none can be forgotten, and draws the window | One pane of the home space |
 | **commander extension** | The tools of section 5, the rules for directing, the scope check, the ledger, waking the model | The pi of the start command |
 | **worker extension** | A pi extension that is loaded into every agent the commander starts | Each agent's own pane |
 
@@ -56,9 +56,29 @@ does three things:
 2. **Adds the tool `report`.** The agent hands over a structured result: summary, commits, checks that ran, files to read, or a question.
 3. **Guards.** It can refuse a tool call (`tool_call` with `block: true`), see section 8.
 
-No fork of pi and no own program on its SDK: screen, sessions and model logins are pi's own. Change that only when something needed
-is proven impossible, and write it here. An agent is a normal pi in a pane and not a hidden child process, so that the user
-sees it work and can take over.
+No fork of pi: sessions and model logins are pi's own. Only the commander's screen is ours (see below), because pi's screen could
+not be limited to plain conversation. An agent is a normal pi in a pane and not a hidden child process, so that the user sees it
+work and can take over.
+
+### The window (asked)
+
+The user asked for a box for plain text only, without pi's commands, and for the commander to say what it sees and who gets what.
+In a terminal, `dgrm` therefore runs pi with `--mode rpc` as its child and draws the window itself with `@earendil-works/pi-tui`
+(owner's decision of 2026-12-24). Without a terminal, pi is started as before.
+
+| Part | Rule |
+|---|---|
+| Conversation | What the user and the commander wrote; each tool call is one short line. The model's thinking is not shown. |
+| See and plan | `agent_start` and `agent_send` require `saw` and `plan`, which are shown as a card before the step. |
+| Questions | Every question of plain code (section 8) is a card with buttons, clicked or chosen with the arrows. The harmless choice is last; Enter takes it at the start and Escape always does. A card takes nothing for a moment after it appeared. |
+| Box | Plain text. A leading slash is sent with a space before it, so that no command of pi runs. |
+| Keys and buttons | Escape stops the run; Ctrl+N starts a new conversation and Ctrl+C closes, both at the second press; Ctrl+D closes on an empty box. |
+
+The window takes the mouse and the alternate screen, so the pane has no scrollback of its own; the window scrolls. The models are
+set in Dogr Desktop, so there is no `/roles` any more.
+
+**Checked** on herdr-core with a made-up model, backend and agent: the window draws, a click on a button answers the question, a
+text that begins with a slash reaches the model, and Ctrl+D ends the commander.
 
 ## 4. Scope (proposed)
 
@@ -203,7 +223,7 @@ after 1, 3 and 10 minutes, and then stops until the user writes. A message of th
 
 A message of the user that starts a run goes to the model from before the switch again (the owner's decision), so the commander does not
 stay on a weaker model once the preferred one is back. While that one is still away, each such message costs one more failure and the
-wait that comes with it. A model the user chose with `/model` since the switch stays, and runs that news of an agent starts, like
+wait that comes with it. A model chosen otherwise since the switch stays, and runs that news of an agent starts, like
 messages put into a running run, keep the present model.
 
 ## 7. The loop (proposed)
@@ -367,7 +387,7 @@ How it works:
 
 ### State of M3 (2026-12-23)
 
-Built: the three roles, several models per role with `/roles`, the limits, worktrees and new branches. **Checked** on a scratch
+Built: the three roles, several models per role with `/roles` (removed later, see section 3), the limits, worktrees and new branches. **Checked** on a scratch
 herdr-core 0.1.23 with dgrs 0.2.5, pi 1.11.0 and real models. First one small goal from the wish to the result, in the home folder:
 
 | Case | Result |
@@ -436,3 +456,5 @@ described in the design page of [Dogr Desktop](https://github.com/mithyer/dogr-d
 - How the package is installed, and whether the desktop ships it. It runs from a checkout now; Node.js does not run TypeScript files
   below `node_modules`, so an npm package needs a build step.
 - A space on another machine. Version 1 assumes the commander runs where the backend runs.
+- The window in Dogr Desktop: selecting text while the window takes the mouse, and input methods for other scripts. It was checked in a
+  herdr-core terminal only.

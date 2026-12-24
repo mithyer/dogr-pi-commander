@@ -13,7 +13,7 @@ test("piArguments: the fixed options are always there", () => {
 });
 
 test("piArguments: an option that could bring a tool back is refused", () => {
-  for (const option of ["-e", "--extension", "--tools", "-t", "--skill", "--system-prompt", "a prompt"]) {
+  for (const option of ["-e", "--extension", "--tools", "-t", "--skill", "--system-prompt", "a prompt", "--resume", "--mode"]) {
     assert.throws(() => piArguments("/x.ts", "/p.md", [option, "y"]), /not allowed/, option);
   }
   // The value of an allowed option must not hide another option.

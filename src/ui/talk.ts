@@ -1,0 +1,282 @@
+// What the user and the commander have said, built from the records of `pi --mode rpc`. No terminal is touched here.
+
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
+
+/** How urgent a line is. */
+export type Tone = "info" | "warning" | "error";
+
+/** One thing in the conversation, from the oldest to the newest. */
+export type Entry =
+  | { kind: "user"; text: string }
+  | { kind: "commander"; text: string }
+  /** What the commander sees and whom it gives what, said when it hands out work. */
+  | { kind: "plan"; saw: string; plan: string }
+  /** A step, a piece of news, an answer or a notice. `notice` marks those that the history of pi does not hold. */
+  | { kind: "line"; text: string; tone: Tone; notice?: true };
+
+/** A question of the program that only the user can answer, and only with a button. */
+export interface Question {
+  /** The number under which pi waits for the answer. */
+  id: string;
+  title: string;
+  message: string;
+  /** The buttons. The harmless one is last: it is chosen at the start and by Escape. */
+  choices: { label: string; reply: Record<string, unknown> }[];
+}
+
+/** A record of pi: an event, a response or a request of an extension. */
+export type PiRecord = Record<string, any>;
+
+/** Control characters except tab and line feed, and the marks that turn the direction of text around. */
+const UNSAFE = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g;
+
+/**
+ * Makes a text that came from a model or a program safe to draw: it cannot move the cursor, change colors or disguise itself.
+ *
+ * @param text - any value
+ * @returns the text
+ */
+// TEST:talk.test.ts[clean]
+export function clean(text: unknown): string {
+  return stripTerminalSequences(String(text ?? "")).replace(/\r\n?/g, "\n").replace(UNSAFE, " ").trim();
+}
+
+/** The first line of a text. */
+const firstLine = (text: string) => text.split("\n", 1)[0]!;
+
+/**
+ * Says what a tool call of the commander does.
+ *
+ * @param name - the tool
+ * @param args - what it was called with
+ * @returns the line, or nothing for a tool that shows itself in another way
+ */
+// TEST:talk.test.ts[steps]
+function step(name: string, args: PiRecord): string | undefined {
+  const { task, title, role, branch } = args;
+  const steps: Record<string, string> = {
+    space_status: "Looked at the space",
+    project_facts: "Looked at the project",
+    agent_start: `Starting a ${clean(role)}: ${clean(title)}`,
+    agent_send: `Sending ${clean(task)} a new instruction`,
+    agent_answer: `Answering the question of ${clean(task)}`,
+    agent_stop: `Stopping ${clean(task)}`,
+    agent_read: `Looking at the screen of ${clean(task)}`,
+    task_report: `Reading the report of ${clean(task)}`,
+    pane_read: "Asking to read one of your panes",
+    worktree_add: `Making a worktree for ${clean(branch)}`,
+    worktree_remove: `Removing the worktree of ${clean(branch)}`,
+    branch_add: `Making the branch ${clean(branch)}`,
+  };
+  // The program says itself why a check is left out.
+  if (name === "review_skip") return undefined;
+  return steps[name] ?? clean(name).replaceAll("_", " ");
+}
+
+/** The conversation as it is drawn. */
+// TEST:talk.test.ts
+export class Talk {
+  /** Everything said so far. */
+  entries: Entry[] = [];
+  /** The questions that wait; the first one is shown. */
+  questions: Question[] = [];
+  /** What runs in the space, as the extension tells it. */
+  status = "";
+  /** Whether the commander is at work. */
+  busy = false;
+  /** The text of the commander that still grows. */
+  #growing?: Extract<Entry, { kind: "commander" }>;
+
+  /**
+   * Takes in one record of pi.
+   *
+   * @param record - an event or a request of an extension
+   * @returns the record to answer pi with at once, for a request that this program cannot show
+   */
+  apply(record: PiRecord): PiRecord | undefined {
+    switch (record.type) {
+      case "agent_start":
+        this.busy = true;
+        break;
+      case "agent_settled":
+        this.busy = false;
+        this.#growing = undefined;
+        break;
+      case "message_start":
+        if (record.message?.role === "assistant") this.#growing = undefined;
+        break;
+      case "message_update":
+        if (record.assistantMessageEvent?.type === "text_delta") this.#grow(record.assistantMessageEvent.delta);
+        break;
+      case "message_end":
+        this.#message(record.message);
+        break;
+      case "tool_execution_start":
+        this.#called(record.toolName, record.args ?? {});
+        break;
+      case "tool_execution_end":
+        this.#result(record.result, record.isError);
+        break;
+      case "auto_retry_start":
+        this.#notice("The model did not answer; trying again.", "warning");
+        break;
+      case "compaction_start":
+        this.#notice("Shortening the older part of the conversation.", "info");
+        break;
+      case "extension_error":
+        this.#notice(`The commander failed: ${clean(record.error)}`, "error");
+        break;
+      case "extension_ui_request":
+        return this.#request(record);
+    }
+    return undefined;
+  }
+
+  /**
+   * Builds the conversation anew from the history of a session.
+   *
+   * @param messages - the messages that pi holds
+   */
+  load(messages: PiRecord[]): void {
+    // Notices are not part of the history: those that came in meanwhile stay.
+    const notices = this.entries.filter((entry) => entry.kind === "line" && entry.notice);
+    this.entries = [];
+    this.#growing = undefined;
+    for (const message of messages) {
+      if (message.role === "user") this.said(textOf(message.content));
+      else if (message.role === "assistant") {
+        this.#message(message);
+        for (const part of message.content ?? []) if (part.type === "toolCall") this.#called(part.name, part.arguments ?? {});
+      } else if (message.role === "toolResult") this.#result(message, message.isError);
+      else this.#message(message);
+    }
+    this.entries.push(...notices);
+  }
+
+  /** Writes down what the user said. */
+  said(text: string): void {
+    this.#growing = undefined;
+    this.entries.push({ kind: "user", text: clean(text) });
+  }
+
+  /** Writes down a notice of this program. */
+  note(text: string, tone: Tone): void {
+    this.#notice(text, tone);
+  }
+
+  /**
+   * Takes a question off the list and writes down the answer.
+   *
+   * @param question - the question
+   * @param label - the chosen button
+   */
+  answered(question: Question, label: string): void {
+    this.questions = this.questions.filter((each) => each !== question);
+    this.#notice(`${question.title}: ${label}`, "info");
+  }
+
+  /** Forgets the conversation, for a new one. */
+  clear(): void {
+    this.entries = [];
+    this.#growing = undefined;
+  }
+
+  /** Adds a line that the history of pi does not hold. */
+  #notice(text: string, tone: Tone): void {
+    this.entries.push({ kind: "line", text, tone, notice: true });
+  }
+
+  /** Adds to the text of the commander that is being written. */
+  #grow(delta: unknown): void {
+    if (!this.#growing) this.entries.push((this.#growing = { kind: "commander", text: "" }));
+    this.#growing.text += stripTerminalSequences(String(delta ?? "")).replace(UNSAFE, " ");
+  }
+
+  /** Takes in a finished message. */
+  #message(message: PiRecord | undefined): void {
+    if (message?.role === "assistant") {
+      // The finished text counts, not what was put together from the pieces.
+      const text = clean(textOf(message.content));
+      if (this.#growing) this.#growing.text = text;
+      else if (text) this.entries.push({ kind: "commander", text });
+      this.#growing = undefined;
+      if (message.stopReason === "error") this.#notice(`The model failed: ${clean(message.errorMessage)}`, "error");
+    } else if (message?.role === "custom" && message.customType === "agent-news") {
+      // The content is written for the model; the facts for the user are in the details.
+      const text = newsLine(message.details);
+      if (text) this.entries.push({ kind: "line", text, tone: message.details.outcome === "failed" ? "warning" : "info" });
+    }
+  }
+
+  /** Shows what a tool call is about. */
+  #called(name: string, args: PiRecord): void {
+    const [saw, plan] = [clean(args.saw), clean(args.plan)];
+    if (saw || plan) this.entries.push({ kind: "plan", saw, plan });
+    const text = step(name, args);
+    if (text) this.entries.push({ kind: "line", text, tone: "info" });
+    this.#growing = undefined;
+  }
+
+  /** Shows a tool call that did not do what it was called for. */
+  #result(result: PiRecord | undefined, failed: boolean): void {
+    const text = clean(textOf(result?.content));
+    if (failed || /^Not [a-z]+:/.test(text)) this.entries.push({ kind: "line", text: firstLine(text), tone: "warning" });
+  }
+
+  /** Takes in what an extension asks or tells. */
+  #request(record: PiRecord): PiRecord | undefined {
+    const { id, method } = record;
+    const cancel = { type: "extension_ui_response", id, cancelled: true };
+    if (method === "confirm" || method === "select") {
+      const answer = (rest: PiRecord) => ({ type: "extension_ui_response", id, ...rest });
+      const choices =
+        method === "confirm"
+          ? [
+              { label: "Yes", reply: answer({ confirmed: true }) },
+              { label: "No", reply: answer({ confirmed: false }) },
+            ]
+          : (record.options as string[]).map((value) => ({ label: clean(value), reply: answer({ value }) }));
+      if (!choices.length) return cancel;
+      this.questions.push({ id, title: clean(record.title), message: clean(record.message), choices });
+    } else if (method === "notify") {
+      this.#notice(clean(record.message), record.notifyType ?? "info");
+    } else if (method === "setStatus") {
+      this.status = clean(record.statusText);
+    } else if (method === "input" || method === "editor") {
+      // The commander asks for text in the conversation, never in a dialog.
+      return cancel;
+    }
+    return undefined;
+  }
+}
+
+/** The text of the content of a message. */
+function textOf(content: unknown): string {
+  if (typeof content === "string") return content;
+  if (!Array.isArray(content)) return "";
+  return content.flatMap((part) => (part?.type === "text" ? [part.text] : [])).join("\n\n");
+}
+
+/**
+ * Says for the user what happened to an agent.
+ *
+ * @param facts - the details of a message of the extension
+ * @returns the line, or nothing when the message concerns the commander alone
+ */
+// TEST:talk.test.ts[news]
+function newsLine(facts: PiRecord | undefined): string | undefined {
+  if (!facts?.task) return undefined;
+  const who = `${clean(facts.role)} ${clean(facts.task)} (${clean(facts.title)})`;
+  if (facts.question) return `${who} waits for the commander to allow a tool call.`;
+  if (facts.late) return `${who} has been working for more than ${facts.late} minutes and still works.`;
+  const states: Record<string, string> = {
+    report: "handed in a report",
+    silent: "stopped without a report",
+    stopped: "was interrupted",
+    error: "stopped because its model failed",
+    user: "finished what you asked it",
+    working: "is working",
+    gone: "is gone: its pi was closed",
+  };
+  return `${who} ${states[facts.state] ?? clean(facts.state)}${facts.outcome ? `: ${clean(facts.outcome)}` : ""}.`;
+}
