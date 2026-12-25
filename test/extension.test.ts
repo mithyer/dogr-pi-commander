@@ -6,7 +6,7 @@ import { type TestContext, test } from "node:test";
 import commander, { describe, tell } from "../extensions/commander.ts";
 import { claimSpace } from "../src/claim.ts";
 import { type AgentFacts, Crew } from "../src/crew.ts";
-import { RENEWED_VAR, handOver } from "../src/launch.ts";
+import { RENEWED_VAR, STOP_ALL, handOver } from "../src/launch.ts";
 import { nameSpace } from "../src/neighbors.ts";
 import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
@@ -47,8 +47,8 @@ function load(foreign: [string, string][] = []) {
 
 test("lock: only the tools of the commander may run", async () => {
   const { handlers, tools, commands } = load();
-  // The user writes plain text and presses buttons; a command would be a way around that.
-  assert.equal(commands.size, 0);
+  // The user writes plain text and presses buttons; any other command would be a way around that.
+  assert.deepEqual([...commands.keys()], [STOP_ALL]);
   const ask = handlers.get("tool_call")!;
   for (const toolName of ["bash", "edit", "write", "read", "mcp__x__y"]) {
     assert.equal((await ask({ toolName })).block, true, toolName);
@@ -233,6 +233,34 @@ test("renewed: a commander that took over from an older version goes on; one tha
     await again(renewed, ...branch);
     assert.deepEqual(sent, []);
   }
+});
+
+test("went back: an earlier conversation is told that the space may have changed, and nothing starts by itself", async (t) => {
+  const { handlers, ctx, sent, details } = await inSpace(t, {});
+  assert.deepEqual(sent, []);
+  await handlers.get("session_shutdown")!({});
+  await handlers.get("session_start")!({ reason: "resume" }, ctx);
+  assert.match(sent[0]!, /went back to this earlier conversation[^]*space_status/);
+  assert.equal(details[0], undefined);
+});
+
+test("stop all: every working agent is interrupted, and their news wakes nobody until the user writes", async (t) => {
+  const { start, commands, handlers, sent, details, ctx, r, scope } = await inSpace(t, {});
+  const task = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  await start("coder", "work");
+  await until(() => task.notes().some((note) => note.kind === "busy"));
+  const order: string[] = [];
+  await commands.get(STOP_ALL).handler("", { ...ctx, abort: () => order.push("abort"), waitForIdle: async () => order.push("idle") });
+  assert.deepEqual(order, ["abort", "idle"]);
+  assert.equal(task.orders().at(-1)!.kind, "stop");
+  assert.match(sent.at(-1)!, /The user stopped all work[^]*interrupted, too: c1\./);
+  await until(() => details.some((facts) => facts?.task === "c1"));
+  assert.equal(details.find((facts) => facts?.task === "c1").wake, false);
+  // What happens after the user wrote again is news as before.
+  await handlers.get("input")!({ source: "interactive" });
+  await start("coder", "report");
+  await until(() => details.some((facts) => facts?.task === "c2"));
+  assert.equal(details.find((facts) => facts?.task === "c2").wake, true);
 });
 
 test("dogr-backend: an agent is started, read and ended, and every command names that backend", async (t) => {

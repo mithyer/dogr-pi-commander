@@ -1,4 +1,4 @@
-// The models page, driven by keys and clicks over a settings file in a temporary folder.
+// The settings, driven by keys and clicks over a settings file in a temporary folder.
 import assert from "node:assert/strict";
 import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
@@ -7,7 +7,7 @@ import { type TestContext, test } from "node:test";
 import { stripTerminalSequences, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import type { Plugin } from "../src/plugins.ts";
 import { type Choice, readSettings, writeSettings } from "../src/roles.ts";
-import { ModelsPage } from "../src/ui/models.ts";
+import { type Renewal, SettingsWindow } from "../src/ui/settings.ts";
 
 const DOWN = "\x1b[B";
 const RIGHT = "\x1b[C";
@@ -20,16 +20,17 @@ function open(t: TestContext, content?: string, height = 200) {
   const file = join(dir, "settings.json");
   if (content !== undefined) writeFileSync(file, content);
   const used: Choice[] = [];
-  const state = { closed: 0, restarted: 0, installed: false, outdated: false, plugins: [] as Plugin[] };
-  const page = new ModelsPage(
+  const state = { closed: 0, restarted: 0, renewed: 0, renewal: undefined as Renewal | undefined, installed: false, outdated: false, plugins: [] as Plugin[] };
+  const page = new SettingsWindow(
     {
       read: () => readSettings(file),
       write: (change) => writeSettings(file, change),
       antigravity: () => state.installed,
       plugins: () => state.plugins,
       outdated: () => state.outdated,
+      places: () => [{ name: "Settings", path: "/made-up/settings.json" }],
     },
-    { use: (choice) => used.push(choice), restart: () => state.restarted++, close: () => state.closed++, height: () => height },
+    { use: (choice) => used.push(choice), restart: () => state.restarted++, renewal: () => state.renewal, renew: () => state.renewed++, close: () => state.closed++, height: () => height },
   );
   page.setModels(["local/fast", "local/strong"]);
   page.open();
@@ -85,7 +86,7 @@ test("clicks: a template is made, given to the commander, and removed only when 
 test("keys: the search takes the first find, a name is typed, and an edit keeps the id", (t) => {
   const { press, text, saved, state } = open(t);
   // "New template", then "Model" of the form, then the search.
-  press(DOWN, ENTER, ENTER, ..."str", ENTER);
+  press(ENTER, ENTER, ..."str", ENTER);
   assert.match(text(), /local\/strong/);
   press(..."Quick", DOWN, DOWN, ENTER);
   assert.deepEqual(saved().templates, [{ id: "m1", model: "local/strong", name: "Quick" }]);
@@ -111,7 +112,8 @@ test("debugger: A without B is said, and two equal models are refused", (t) => {
 });
 
 test("limits: they go up and down, and not below one", (t) => {
-  const { click, press, saved } = open(t);
+  const { page, click, press, saved } = open(t);
+  page.open("limits");
   click("+", "Agents at once");
   assert.equal(saved().limits.agents, 4);
   for (let i = 0; i < 5; i++) click("-", "Agents at once");
@@ -123,6 +125,7 @@ test("limits: they go up and down, and not below one", (t) => {
 
 test("limits: the question mark shows what one means, one at a time", (t) => {
   const { page, lines, text, click, press } = open(t);
+  page.open("limits");
   assert.ok(!text().includes("The agent is not stopped"));
   click("?", "Tell me when one instruction takes longer than (min)");
   assert.match(text(), /The agent is not stopped/);
@@ -135,19 +138,20 @@ test("limits: the question mark shows what one means, one at a time", (t) => {
   click("?", "Agents at once");
   // Every line of the explanation stays in its column.
   const at = lines().findIndex((line) => line.includes("How many agents"));
-  for (const line of lines().slice(at, at + 2)) assert.match(line, /^ {4}\S/);
-  page.open();
+  for (const line of lines().slice(at, at + 2)) assert.match(line, /^│ {5}\S/);
+  page.open("limits");
   assert.ok(!text().includes("How many agents"));
 });
 
 test("limits: in a low window the explanation moves into view, and in a narrow one the numbers stay", (t) => {
   const { page, lines, press } = open(t, undefined, 8);
-  // Up from the first row goes to the last one, then twice to the right.
-  press("\x1b[A", RIGHT, RIGHT, ENTER);
+  page.open("limits");
+  // Up from the first row are the tabs, and from there the last one. Then twice to the right.
+  press("\x1b[A", "\x1b[A", RIGHT, RIGHT, ENTER);
   const all = lines();
   assert.equal(all.length, 8);
   assert.match(all.join("\n"), /longer than \(min\)[^]*The agent is not stopped[^]*up to you\./);
-  for (const width of [30, 50, 75, 76, 77]) {
+  for (const width of [34, 54, 79, 80, 81]) {
     const drawn = page.render(width).map(stripTerminalSequences);
     for (const line of drawn) assert.ok(visibleWidth(line) <= width, `${width}: ${line}`);
     assert.match(drawn.join("\n"), / 30  \[ - \] \[ \+ \] \[ \? \]/, String(width));
@@ -203,15 +207,52 @@ test("antigravity: the switch is there for who has the extension, and says what 
 test("window: a settings file with a mistake is named, and a low window follows the keys", (t) => {
   const broken = open(t, "{ not json");
   assert.match(broken.text(), /settings\.json/);
-  broken.press(ENTER);
+  broken.press("\x1b");
   assert.equal(broken.state.closed, 1);
 
   const low = open(t, undefined, 5);
   assert.equal(low.lines().length, 5);
-  assert.match(low.text(), /Done/);
-  // Up from the first button is the last one, the limit of the minutes.
-  low.press("\x1b[A");
+  low.page.open("limits");
+  // Up from the first button are the tabs, and from there the last one, the limit of the minutes.
+  low.press("\x1b[A", "\x1b[A");
   assert.match(low.text(), /longer than \(min\)/);
+  // The tabs stay where they are.
+  assert.match(low.text(), /Close \(Esc\)/);
   low.page.handleMouse({ type: "wheel", button: "wheelUp", wheelDelta: -100 } as unknown as TuiMouseEvent);
-  assert.match(low.text(), /Done/);
+  assert.match(low.text(), /every commander here keeps to them/);
+});
+
+test("tabs: Tab and the arrows go around, a click opens one, and the window keeps its size", (t) => {
+  const { lines, text, press, click, state } = open(t, undefined, 30);
+  const TITLES = [/Templates/, /Agents at once/, /Plugins of your pi/, /Where things are kept/];
+  for (const title of [...TITLES, TITLES[0]!]) {
+    assert.match(text(), title);
+    assert.equal(lines().length, 30);
+    press("\t");
+  }
+  press("\x1b[Z", "\x1b[Z");
+  assert.match(text(), TITLES[3]!);
+  // About has no button below the tabs, so the keys are on these.
+  press(RIGHT, RIGHT);
+  assert.match(text(), TITLES[1]!);
+  click("Models");
+  assert.match(text(), TITLES[0]!);
+  // A further step stays in the window, and Escape leads back before it closes.
+  click("+ New template");
+  assert.match(text(), /New template[^]*Back \(Esc\)/);
+  assert.equal(lines().length, 30);
+  press("\x1b");
+  assert.equal(state.closed, 0);
+  press("\x1b");
+  assert.equal(state.closed, 1);
+});
+
+test("about: it names the version, the places, and a newer version with the way to it", (t) => {
+  const { page, text, click, state } = open(t);
+  page.open("about");
+  assert.match(text(), /dgrm \d+\.\d+\.\d+[^]*No newer version is installed[^]*\/made-up\/settings\.json/);
+  state.renewal = { version: "99.0.0", step: "offered" };
+  assert.match(text(), /dgrm 99\.0\.0 is installed/);
+  click("Restart dgrm");
+  assert.equal(state.renewed, 1);
 });

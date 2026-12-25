@@ -23,6 +23,9 @@ export const EXCHANGES = 3;
 /** How many sessions of a folder the user can pick from. */
 const CHOICES = 8;
 
+/** How many of the commander's own conversations the user can go back to. */
+const OWN_CHOICES = 50;
+
 /** The longest question or answer that is handed over, in characters. */
 const MAX_TEXT = 4_000;
 
@@ -58,6 +61,12 @@ export interface SessionChoice {
   changed: number;
   /** Its name or its first question, on one line. */
   title: string;
+}
+
+/** A conversation of the commander that the user can go back to. */
+export interface Conversation extends SessionChoice {
+  /** How many texts of the user it holds. */
+  messages: number;
 }
 
 /**
@@ -236,9 +245,14 @@ export function exchangesOf(path: string): Exchange[] {
  */
 // TEST:conversation.test.ts[sessions of a folder]
 export function titleOf(path: string): string {
+  return titleFrom(entriesOf(path));
+}
+
+/** The same for the entries of a session. */
+function titleFrom(entries: any[]): string {
   let name = "";
   let first = "";
-  for (const entry of entriesOf(path)) {
+  for (const entry of entries) {
     if (entry.type === "session_info") name = String(entry.name ?? "");
     else if (!first && entry.type === "message" && entry.message?.role === "user") first = questionOf(entry.message.content);
   }
@@ -289,4 +303,37 @@ export function sessionsOf(agentDir: string, cwd: string, own?: string): Session
     }
   }
   return found;
+}
+
+/**
+ * Lists the newest conversations that the commander of a space had with the user. Those without a text of the user are left out, and
+ * so are those whose folder is gone, because pi cannot go on with them.
+ *
+ * @param folder - the folder with the conversations of the space
+ * @param current - the session file of the one that runs now
+ * @returns at most {@link OWN_CHOICES} conversations, the newest first
+ */
+// TEST:conversation.test.ts[own conversations]
+export function conversationsOf(folder: string, current?: string): Conversation[] {
+  const files = filesIn(folder)
+    .map((name) => join(folder, name))
+    .filter((path) => path !== current)
+    .flatMap((path) => {
+      const changed = changedAt(path);
+      return changed === undefined ? [] : [{ path, changed }];
+    })
+    .sort((a, b) => b.changed - a.changed)
+    .slice(0, OWN_CHOICES);
+  return files.flatMap(({ path, changed }) => {
+    try {
+      const cwd = folderOf(path);
+      if (cwd === undefined || !statSync(cwd).isDirectory()) return [];
+      const entries = entriesOf(path);
+      const messages = entries.filter((entry) => entry.type === "message" && entry.message?.role === "user").length;
+      return messages ? [{ path, changed, title: titleFrom(entries), messages }] : [];
+    } catch {
+      // Its folder is gone, or the file went away between the listing and the reading.
+      return [];
+    }
+  });
 }

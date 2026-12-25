@@ -61,7 +61,7 @@ export class StatusReporter {
       this.#running = false;
       // The user interrupted it and knows that it rests.
       if (record.aborted) this.#resting = { state: "idle" };
-    } else if (record.type === "response" && record.command === "new_session" && record.success) {
+    } else if (record.type === "response" && ["new_session", "switch_session"].includes(record.command) && record.success) {
       this.#resting = { state: "idle" };
     }
   }

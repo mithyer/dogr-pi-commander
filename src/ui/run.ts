@@ -5,12 +5,14 @@ import { constants, homedir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import { type Terminal, formatProgramResume, formatProgramResumeClear, takeProgramResumeToken } from "@earendil-works/pi-tui";
 import { findBridge } from "../antigravity.ts";
-import { folderOf } from "../conversation.ts";
+import { conversationsOf, folderOf } from "../conversation.ts";
+import { STOP_ALL } from "../launch.ts";
 import { installedPlugins, pluginsFor } from "../plugins.ts";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
 import { VERSION } from "../version.ts";
 import { ExchangeReader } from "./exchange.ts";
-import { type Renewal, Screen } from "./screen.ts";
+import { Screen } from "./screen.ts";
+import type { Renewal } from "./settings.ts";
 import { StatusReporter } from "./status.ts";
 import { type PiRecord, Talk, clean } from "./talk.ts";
 import { shareStore } from "./view.ts";
@@ -33,6 +35,8 @@ export interface Resume {
   argv: string[];
   /** Keeps the session file of the conversation that runs now. */
   remember(session: string): void;
+  /** The folder with the conversations of the space. */
+  conversations: string;
   /** What the user had typed when this version took over from the one before. */
   draft?: string;
   /** Names the installed version when it is newer than this one. */
@@ -123,8 +127,12 @@ export function runUi(
       const now = [...(bridge ? [bridge.extension] : []), ...pluginsFor("commander", environment).map(({ folder }) => folder)];
       return now.sort().join("\n") !== loaded;
     };
-    /** The model the commander is being moved to. */
-    let wanted: Choice | undefined;
+    /** The model the commander is being moved to, and whether the user is told. */
+    let wanted: (Choice & { quiet?: boolean }) | undefined;
+    /** The model it was moved to in this window. pi knows only the one it was started with and takes that for every other conversation. */
+    let moved: Choice | undefined;
+    /** What the user said while the conversation was being shortened. pi would refuse it. */
+    const held: string[] = [];
     /** The last words of pi outside its records. */
     let said = "";
     let ending = false;
@@ -205,7 +213,7 @@ export function runUi(
     };
     /** Gives the place to the newer version as soon as nothing is under way. */
     const renewWhenIdle = () => {
-      if (renewal?.step !== "waiting" || talk.busy || asked || talk.questions.length || ending) return;
+      if (renewal?.step !== "waiting" || talk.busy || talk.shortening || asked || talk.questions.length || ending) return;
       try {
         resume!.renew(screen.draft);
       } catch (error) {
@@ -231,6 +239,22 @@ export function runUi(
       showRenewal({ version, step: problem ? "offered" : "waiting" });
       renewWhenIdle();
     };
+    /** Gives every question its harmless answer. A run that waits for one cannot end. */
+    const declineAll = () => {
+      while (talk.questions.length) answer(talk.questions[0]!.choices.length - 1);
+    };
+    /** Gives pi a text of the user. While the commander works it steers it; otherwise it starts a run. */
+    const tell = (text: string) => {
+      asked = !talk.busy;
+      send({ id: "say", type: "prompt", message: asText(text), streamingBehavior: "steer" });
+    };
+    /** Moves the commander to a model. */
+    const use = (choice: Choice, quiet = false) => {
+      wanted = { ...choice, quiet };
+      const slash = choice.model.indexOf("/");
+      // pi does not keep a model set this way as its default.
+      send({ id: "use", type: "set_model", provider: choice.model.slice(0, slash), modelId: choice.model.slice(slash + 1) });
+    };
     const screen: Screen = new Screen(
       talk,
       {
@@ -245,18 +269,31 @@ export function runUi(
         },
         say: (text) => {
           talk.said(text);
-          asked = !talk.busy;
-          // While the commander works the text steers it; otherwise it starts a run.
-          send({ id: "say", type: "prompt", message: asText(text), streamingBehavior: "steer" });
+          if (talk.shortening) held.push(text);
+          else tell(text);
           screen.update();
         },
         stop: () => {
-          // A run that waits for an answer cannot end: every question gets the harmless one first.
-          while (talk.questions.length) answer(talk.questions[0]!.choices.length - 1);
+          declineAll();
           send({ type: "abort" });
         },
+        // Our extension does it: it knows the agents, and it keeps their news from waking the commander again.
+        stopAll: () => {
+          declineAll();
+          send({ id: "stop", type: "prompt", message: `/${STOP_ALL}` });
+        },
+        conversations: () => (resume ? conversationsOf(resume.conversations, remembered) : []),
+        resume: (path) => {
+          declineAll();
+          send({ id: "resume", type: "switch_session", sessionPath: path });
+        },
+        shorten: () => {
+          talk.shortening = true;
+          send({ id: "compact", type: "compact" });
+          screen.update();
+        },
         restart: () => {
-          while (talk.questions.length) answer(talk.questions[0]!.choices.length - 1);
+          declineAll();
           talk.clear();
           send({ id: "new", type: "new_session" });
           screen.update();
@@ -269,12 +306,7 @@ export function runUi(
           quit();
         },
         models: () => send({ id: "models", type: "get_available_models" }),
-        use: (choice) => {
-          wanted = choice;
-          const slash = choice.model.indexOf("/");
-          // pi does not keep a model set this way as its default.
-          send({ id: "use", type: "set_model", provider: choice.model.slice(0, slash), modelId: choice.model.slice(slash + 1) });
-        },
+        use: (choice) => use(choice),
       },
       {
         read: () => readSettings(file),
@@ -282,6 +314,7 @@ export function runUi(
         antigravity: () => findBridge(environment) !== undefined,
         plugins: () => installedPlugins(environment),
         outdated,
+        places: () => [{ name: "Settings", path: file }, ...(tasks === undefined ? [] : [{ name: "Tasks and conversations of this space", path: tasks }])],
       },
       terminal,
       shareStore(environment),
@@ -295,14 +328,15 @@ export function runUi(
       if (!ending) status.update(talk.questions[0]?.title, agentsWork);
     };
 
-    /** Takes the answers that belong to the models page; tells whether it was one. */
-    const forModels = (record: PiRecord): boolean => {
+    /** Takes the answers that belong to the settings; tells whether it was one. */
+    const forSettings = (record: PiRecord): boolean => {
       if (record.command === "get_available_models") {
         const found: any[] = record.success ? record.data.models : [];
         screen.setModels(found.map(({ provider, id }) => `${provider}/${id}`).filter(isModelName).sort());
         if (!record.success) screen.tell(`pi gave no models: ${clean(record.error)}`, "error");
       } else if (record.command === "set_model" && wanted) {
-        const { model, thinking } = wanted;
+        const { quiet, ...choice } = wanted;
+        const { model, thinking } = choice;
         wanted = undefined;
         if (!record.success) {
           const text = `The commander could not move to ${model}: ${clean(record.error)}`;
@@ -312,11 +346,35 @@ export function runUi(
         }
         // Only now: pi sets a level of its own with every change of the model.
         if (thinking) send({ type: "set_thinking_level", level: thinking });
+        moved = choice;
         askState();
+        if (quiet) return true;
         const text = `The commander now uses ${model}.`;
         screen.tell(text, "info");
         talk.note(text, "info");
       } else return false;
+      return true;
+    };
+
+    /** Takes the answers to the commands of the box; tells whether it was one. */
+    // TEST:ui.test.ts[commands]
+    const forCommands = ({ command, success, data, error }: PiRecord): boolean => {
+      if (command === "compact") {
+        talk.shortening = false;
+        const { tokensBefore: before, estimatedTokensAfter: after } = data ?? {};
+        const sizes = before && after ? `, from about ${Math.round(before / 1000)}k to ${Math.round(after / 1000)}k tokens` : "";
+        if (success) talk.note(`The older part of the conversation is shortened${sizes}.`, "info");
+        else talk.note(`The conversation was not shortened: ${clean(error)}`, "warning");
+        held.splice(0).forEach(tell);
+        return true;
+      }
+      if (!success || data?.cancelled) return false;
+      if (command === "switch_session") {
+        talk.clear();
+        send({ id: "history", type: "get_messages" });
+      } else if (command !== "new_session") return false;
+      askState();
+      if (moved) use(moved, true);
       return true;
     };
 
@@ -326,14 +384,14 @@ export function runUi(
         if (record.type === "agent_start" || (record.command === "prompt" && !record.success)) asked = false;
         if (record.type === "response") {
           heard = true;
-          if (forModels(record)) {
-            // Shown on the page already.
+          if (forSettings(record) || forCommands(record)) {
+            // Done there.
           } else if (!record.success) talk.note(`Not done: ${clean(record.error)}`, "error");
           else if (record.command === "get_messages") talk.load(record.data.messages);
           else if (record.command === "get_state") {
             describe(record.data);
             remember(record.data.sessionFile);
-          } else if (record.command === "new_session") askState();
+          }
         } else {
           // The commander may have gone on with another of its models, and pi does not tell.
           if (record.type === "agent_settled") askState();
@@ -389,7 +447,7 @@ export function runUi(
     tellTerminal(resume?.argv);
     describe();
     if (resume?.failure) {
-      talk.note(`pi did not start with your plugins, so the commander runs without them. Switch off the broken one behind Plugins. ${resume.failure}`, "error");
+      talk.note(`pi did not start with your plugins, so the commander runs without them. Switch off the broken one with /setting, under Plugins. ${resume.failure}`, "error");
     }
     if (resume?.draft) screen.draft = resume.draft;
     screen.start();

@@ -45,11 +45,11 @@ profile. `~/.local/bin` has to be on the `PATH` of your login shell; Dogr Deskto
 runs pi without your own extensions, skills and MCP servers, because any of them could bring a tool that writes. What you want to have
 there you switch on yourself: see [Plugins](#plugins).
 
-`dgrm` goes on with the last conversation it had in the space; `dgrm --new`, or Ctrl+N twice in the window, begins another one. On
-dogr-backend the terminal also starts it again after the backend or the computer restarted, unless you closed it yourself. It then
-shows what happened meanwhile and waits for you: nothing is started by itself, and the agents do not come back. This needs a terminal
-that the backend keeps, as those of Dogr Desktop are, and `dgrm`, `node` and `pi` on the `PATH` of your login shell. Variables that
-you set only in the shell where you ran `dgrm`, such as `DOGR_PI`, are not there then.
+`dgrm` goes on with the last conversation it had in the space; `dgrm --new`, or `/new` in the window, begins another one, and `/resume`
+goes back to an earlier one. On dogr-backend the terminal also starts it again after the backend or the computer restarted, unless you
+closed it yourself. It then shows what happened meanwhile and waits for you: nothing is started by itself, and the agents do not come
+back. This needs a terminal that the backend keeps, as those of Dogr Desktop are, and `dgrm`, `node` and `pi` on the `PATH` of your login
+shell. Variables that you set only in the shell where you ran `dgrm`, such as `DOGR_PI`, are not there then.
 
 The commander is not part of your own pi. Nothing is put into `~/.pi/agent`: `dgrm` loads the extension with `-e` for its own run only,
 and `pi install` of this repository adds nothing. Its conversations are kept in `~/.local/state/dogr-pi-commander`, so `pi --continue`
@@ -62,8 +62,19 @@ pi --session-dir ~/.local/state/dogr-pi-commander/<space>/agent-conversations --
 ```
 
 The commander has its own window: the conversation, a frame that says what it sees and who it gives what, floating windows with buttons
-for questions, and a box for plain text. There are no commands. Click the buttons or choose with the arrows and Enter. Escape stops the
-commander, Ctrl+N (twice) starts a new conversation.
+for questions, and a box for plain text. Click the buttons or choose with the arrows and Enter. Escape stops the commander.
+
+A slash in the empty box lists the commands. They belong to the window: pi and the model never see them.
+
+| Command | What it does |
+|---|---|
+| `/new` | Starts a new conversation. |
+| `/resume` | Goes back to an earlier conversation of this space. The agents stay as they are now. |
+| `/compact` | Shortens the older part of the conversation, so that the model has room again. |
+| `/setting` | Opens the settings in a floating window: models, limits, plugins and about. Ctrl+O does the same. |
+| `/stop` | Interrupts the commander and all of its agents. Nothing goes on until you write again. |
+
+`/new`, `/resume` and `/stop` ask first when something is at work. A path such as `/tmp/log.txt` goes to the commander as text.
 
 At the right stands a card for each agent with the newest of what the commander and it said to each other. Click one, or press Ctrl+T and
 choose, to read everything in a floating window. Drag the line between the two sides to give one of them more room; two clicks on it bring
@@ -102,8 +113,9 @@ check out, you are shown why.
 
 ### Models and limits
 
-Press **Models** (or Ctrl+O) in the commander's window. First make a **template**: a model and, if you like, a thinking level. It gets a
-name from those two, which you can change, and it stays until you delete it. Then give templates to the places of each role:
+Type `/setting` (or press Ctrl+O) in the commander's window. On the page **Models**, first make a **template**: a model and, if you like,
+a thinking level. It gets a name from those two, which you can change, and it stays until you delete it. Then give templates to the places
+of each role:
 
 | Role | Main | Backup |
 |---|---|---|
@@ -150,8 +162,8 @@ They are kept in `~/.config/dogr-pi-commander/settings.json`, which you can also
 
 ### Plugins
 
-Press **Plugins** (or Ctrl+P) in the commander's window. It lists what you installed in your pi with `pi install`. All of it is off at
-first; each plugin has one switch for the commander and one for its agents.
+Type `/setting` in the commander's window and go to the page **Plugins**. It lists what you installed in your pi with `pi install`. All of
+it is off at first; each plugin has one switch for the commander and one for its agents.
 
 | | Agents | Commander |
 |---|---|---|

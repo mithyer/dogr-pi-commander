@@ -20,6 +20,9 @@ const VARS = {
 /** Set for a commander that took the place of an older version a moment ago: it goes on with what happened in between. */
 export const RENEWED_VAR = "DOGR_COMMANDER_RENEWED";
 
+/** The command of our extension that stops the commander and all of its agents. Only the window sends it. */
+export const STOP_ALL = "dgrm-stop-all";
+
 /** The options of pi that a person may add, and whether a value follows. */
 const ALLOWED = new Map([
   ["--provider", true],

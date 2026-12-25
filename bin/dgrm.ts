@@ -140,7 +140,7 @@ async function main(extra: string[]): Promise<number> {
   const environment = { ...process.env };
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
   const settings = readSettings(settingsFile(process.env));
-  // Without the extension the commander starts all the same: the switch is on the models page of its window.
+  // Without the extension the commander starts all the same: the switch is in the settings of its window.
   const bridge = settings.antigravity && failure === undefined ? findBridge(process.env) : undefined;
   const plugins = failure === undefined ? pluginsFor("commander", process.env).map(({ folder }) => folder) : [];
   const preferred = settings.roles.commander.find((choice) => bridge || !isAntigravity(choice));
@@ -183,6 +183,7 @@ async function main(extra: string[]): Promise<number> {
     const resume: Resume = {
       argv: restartCommand(startProgram(), options),
       remember: (session) => rememberConversation(file, session),
+      conversations: sessions,
       draft: left?.draft,
       newer: newerInstalled,
       tryNewer: tryInstalled,

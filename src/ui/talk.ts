@@ -94,6 +94,8 @@ export class Talk {
   about: string[] = [];
   /** Whether the commander is at work. */
   busy = false;
+  /** Whether the user had the conversation shortened and pi has not finished that. It takes no text meanwhile. */
+  shortening = false;
   /** The text of the commander that still grows. */
   #growing?: Extract<Entry, { kind: "commander" }>;
 

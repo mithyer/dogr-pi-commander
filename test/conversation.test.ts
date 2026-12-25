@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { FROM_COMMANDER, exchangesOf, reportedFile, sessionsFolder, sessionsOf } from "../src/conversation.ts";
+import { FROM_COMMANDER, conversationsOf, exchangesOf, reportedFile, sessionsFolder, sessionsOf } from "../src/conversation.ts";
 import { agent, lines, session, user } from "./sessions.ts";
 
 /** An empty home folder that goes with the test. */
@@ -90,4 +90,20 @@ test("reported: the file the report names, and nothing that is no session", (t) 
   for (const session of ["", "two", "n", "/gone.jsonl", other, join(dir, "folder.jsonl")]) assert.equal(found({ "--session": session }), undefined, session);
   assert.equal(found({}), undefined);
   assert.equal(reportedFile(dir, { program: "pi", values: { "--session": "one" } }), undefined);
+});
+
+test("own conversations: the newest first, without the running one, empty ones and those whose folder is gone", (t) => {
+  const dir = home(t);
+  const work = join(dir, "work");
+  mkdirSync(work);
+  const old = session(dir, work, "old", lines([user("Add an export"), agent("Done."), user("Thanks")]), 90);
+  const late = session(dir, work, "late", lines([user("Fix the import")]), 30);
+  const running = session(dir, work, "running", lines([user("now")]), 1);
+  session(dir, work, "empty", [], 5);
+  const folder = dirname(old);
+  // Kept beside the others, although it was held in a folder that is not there.
+  writeFileSync(join(folder, "gone.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "gone", cwd: join(dir, "gone") })}\n${lines([user("lost")])[0]}\n`);
+  const found = conversationsOf(folder, running);
+  assert.deepEqual(found.map(({ path, title, messages }) => [path, title, messages]), [[late, "Fix the import", 1], [old, "Add an export", 2]]);
+  assert.deepEqual(conversationsOf(join(dir, "nowhere")), []);
 });

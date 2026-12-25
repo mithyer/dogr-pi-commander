@@ -156,8 +156,12 @@ test("plugins: a broken one does not keep the commander from starting, and the w
   assert.equal(only.renewed, undefined);
   // The switch stays as the user left it, and the page offers another try.
   assert.ok(readFileSync(join(r.dir, "settings.json"), "utf8").includes('"commander":true'));
-  child.stdin.write("\x10");
-  await until(() => text().includes("[ Restart the commander to apply this ]"), "another try is offered", text);
+  // The settings, and there the third tab.
+  for (const key of ["\x0f", "\t", "\t"]) {
+    child.stdin.write(key);
+    await sleep(100);
+  }
+  await until(() => text().includes("Restart the commander to apply this"), "another try is offered", text);
   assert.ok(holder().pid);
   child.stdin.write("\x1b");
   await sleep(300);

@@ -1,22 +1,28 @@
-// The models page of the window: the templates of the user, the places of each role and the limits. Only keys and clicks of the user
-// reach it; the model of the commander has no way to change any of this.
+// The settings of the window: the templates of the user with the places of each role, the limits, the plugins, and what runs here. Only
+// keys and clicks of the user reach them; the model of the commander has no way to change any of this.
 
-import {
-  type Component,
-  type Focusable,
-  Input,
-  Key,
-  matchesKey,
-  truncateToWidth,
-  type TuiMouseEvent,
-  type TuiMouseEventResult,
-  visibleWidth,
-  wrapTextWithAnsi,
-} from "@earendil-works/pi-tui";
+import { Input } from "@earendil-works/pi-tui";
 import type { Plugin } from "../plugins.ts";
 import { type Choice, LEVELS, type Limits, PLUGIN_USERS, SEATS, type Seat, type Settings, type Slot, type Template, debuggerIncomplete, labelOf } from "../roles.ts";
-import { SEAT_HUES, bold, ink, inverse } from "./colors.ts";
-import { buttonText } from "./frame.ts";
+import { VERSION } from "../version.ts";
+import { SEAT_HUES, bold, ink } from "./colors.ts";
+import { type Button, type Row, Steps, grey, heading, yellow } from "./steps.ts";
+
+/** A version that is to take over, and how far the change to it is. */
+export interface Renewal {
+  /** A newer one that is installed, or the one that runs when it only starts again for its plugins. */
+  version: string;
+  /** Offered to the user, tried out, or waiting for the commander to finish what it is doing. */
+  step: "offered" | "trying" | "waiting";
+}
+
+/** What stands on the button that changes to another version. */
+export const renewLabel = ({ version, step }: Renewal): string =>
+  ({ offered: "Restart dgrm (Ctrl+R)", trying: `Trying dgrm ${version}...`, waiting: "Restarting when done (Ctrl+R to cancel)" })[step];
+
+/** Says why there is such a button. */
+export const renewText = ({ version }: Renewal): string =>
+  version === VERSION ? "The commander starts again to change its plugins." : `dgrm ${version} is installed. This window still runs ${VERSION}.`;
 
 /** How the page reads and changes the settings. */
 export interface Store {
@@ -30,59 +36,25 @@ export interface Store {
   plugins(): Plugin[];
   /** Tells whether the commander runs with other plugins than the user wants by now. pi loads them only when it starts. */
   outdated(): boolean;
+  /** Names the places where dgrm keeps things on this computer. */
+  places(): { name: string; path: string }[];
 }
 
-/** What the page needs from the window around it. */
+/** What the settings need from the window around them. */
 export interface PageActions {
   /** The first model of the commander changed. */
   use(choice: Choice): void;
   /** The commander is to start again, with the plugins the user wants now. */
   restart(): void;
-  /** The page is left. */
+  /** The version that is to take over, if any. */
+  renewal(): Renewal | undefined;
+  /** Changes to that version, or gives that up while it waits. */
+  renew(): void;
+  /** The settings are left. */
   close(): void;
-  /** The height of the window in lines. */
+  /** The height of the settings in lines, their frame included. */
   height(): number;
 }
-
-/** How a notice of the page is drawn. */
-export type NoticeTone = "info" | "error";
-
-/** Something of the page that can be pressed. */
-interface Button {
-  label: string;
-  /** `armed` names what waited for a second press before this one. */
-  press: (armed?: string) => void;
-  /** Drawn without brackets: a row of a list. */
-  plain?: boolean;
-}
-
-/** One line of the page: a plain text, or a text with buttons behind it and perhaps an explanation below, which moves into view with it. */
-type Row = string | { lead?: string; buttons: Button[]; below?: string };
-
-/** One step of the page: the overview, the form of a template or a list to choose from. */
-interface View {
-  /** Makes the lines from the present state. */
-  rows: (width: number) => Row[];
-  /** Takes what is typed. */
-  field?: Input;
-  /** Whether the field is a search: then a change puts the keys on the first find, which is row 1. */
-  searches?: boolean;
-  /** Which row with buttons, and which button of it, the keys are on. */
-  row: number;
-  button: number;
-}
-
-/** A button of a list to choose from. */
-interface Option {
-  label: string;
-  value: string;
-}
-
-const grey = ink("grey");
-const red = ink("red");
-const yellow = ink("yellow");
-/** The title of a part of the page. */
-const heading = (text: string) => bold(ink("blue")(text));
 
 /** What the places of a role are called; the debugger has two seats, A and B. */
 const PLACE_NAMES: Record<Slot, string> = { main: "Main", backup: "Backup", main2: "B", backup2: "B backup" };
@@ -115,54 +87,61 @@ const LIMIT_WIDTH = Math.max(...Object.values(LIMIT_TEXTS).map(({ name }) => nam
 /** What stands behind the name of a limit: the number, a gap and the three buttons. */
 const LIMIT_REST = 4 + 2 + 17;
 
-/** Which page is shown first: the one of the models and limits, or the one of the plugins. */
-export type Part = "models" | "plugins";
+/** The pages of the settings, in the order of their tabs. */
+const PARTS = { models: "Models", limits: "Limits", plugins: "Plugins", about: "About" };
 
-/** The pages behind the buttons of the window. It keeps no copy of the settings: every drawing reads them, so a change from elsewhere shows. */
-// TEST:models.test.ts, plugins.test.ts[page]
-export class ModelsPage implements Component, Focusable {
-  focused = false;
+/** One of the pages. */
+export type Part = keyof typeof PARTS;
+
+/** The settings. They keep no copy: every drawing reads the file, so a change from elsewhere shows. */
+// TEST:settings.test.ts, plugins.test.ts[page]
+export class SettingsWindow extends Steps {
   readonly #store: Store;
   readonly #actions: PageActions;
-  /** The steps that were entered; the last one is shown. */
-  #views: View[] = [];
   /** The models pi offers; unknown until it answered. */
   #models?: string[];
-  #notice?: { text: string; tone: NoticeTone };
-  /** The template whose removal waits for the second press. */
-  #removing?: string;
   /** The limit whose explanation is open. */
   #explained?: keyof Limits;
-  /** The first line that is shown. */
-  #top = 0;
-  /** Whether the view moves with the keys. The wheel turns this off until the next key. */
-  #follow = true;
-  /** The width of the last drawing. */
-  #width = 80;
-  /** Where each button was drawn. */
-  #places: { line: number; from: number; to: number; row: number; button: number }[] = [];
 
   /**
    * @param store - reads and writes the settings
-   * @param actions - what the window does for the page
+   * @param actions - what the window does for them
    */
   constructor(store: Store, actions: PageActions) {
+    super("Settings", () => actions.height(), () => actions.close());
     this.#store = store;
     this.#actions = actions;
+    this.open();
   }
 
   /**
    * Starts at the first step of a page.
    *
    * @param part - which page
+   * @param row - the row the keys are on; 0 is the one with the tabs
    */
-  open(part: Part = "models"): void {
-    this.#views = [{ row: 0, button: 0, rows: (width) => (part === "plugins" ? this.#plugins() : this.#overview(width)) }];
-    this.#notice = undefined;
-    this.#removing = undefined;
+  open(part: Part = "models", row = 1): void {
     this.#explained = undefined;
-    this.#top = 0;
-    this.#follow = true;
+    const parts = Object.keys(PARTS) as Part[];
+    const at = parts.indexOf(part);
+    const pages: Record<Part, (width: number) => Row[]> = {
+      models: () => this.#overview(),
+      limits: (width) => this.#limits(width),
+      plugins: () => this.#plugins(),
+      about: () => this.#about(),
+    };
+    this.begin({
+      row,
+      button: row ? 0 : at,
+      tabs: { at, turn: (by, from) => this.open(parts[(at + by + parts.length) % parts.length], from ? 1 : 0) },
+      head: () => ({
+        buttons: [
+          ...parts.map((each): Button => ({ label: PARTS[each], hue: each === part ? "blue" : undefined, press: () => this.open(each, 0) })),
+          this.leave,
+        ],
+      }),
+      rows: pages[part],
+    });
   }
 
   /**
@@ -172,164 +151,6 @@ export class ModelsPage implements Component, Focusable {
    */
   setModels(models: string[]): void {
     this.#models = models;
-  }
-
-  /**
-   * Shows a line about what just happened.
-   *
-   * @param text - the line
-   * @param tone - whether it tells of a mistake
-   */
-  tell(text: string, tone: NoticeTone): void {
-    this.#notice = { text, tone };
-  }
-
-  invalidate(): void {}
-
-  render(width: number): string[] {
-    this.#width = width;
-    const view = this.#view;
-    const rows = this.#rows(view, width);
-    const count = rows.filter((row) => typeof row !== "string").length;
-    view.row = Math.max(0, Math.min(view.row, count - 1));
-    const lines: string[] = [];
-    this.#places = [];
-    let pressable = -1;
-    /** The line of the button the keys are on. */
-    let focus = 0;
-    /** The last line that belongs to that button. */
-    let end = 0;
-    const write = (text: string) => {
-      // What goes on in the next line stays under the first.
-      const indent = visibleWidth(text) > width ? /^ */.exec(text)![0] : "";
-      lines.push(...(visibleWidth(text) > width ? wrapTextWithAnsi(text.slice(indent.length), Math.max(1, width - indent.length)).map((line) => indent + line) : [text]));
-    };
-    for (const row of rows) {
-      if (typeof row === "string") {
-        write(row);
-        continue;
-      }
-      pressable++;
-      const selected = pressable === view.row;
-      if (selected) view.button = Math.max(0, Math.min(view.button, row.buttons.length - 1));
-      let line = row.lead ?? "";
-      let column = visibleWidth(line);
-      row.buttons.forEach((button, at) => {
-        const on = selected && at === view.button;
-        const whole = button.plain ? (on ? inverse(button.label) : button.label) : buttonText(button.label, "grey", on);
-        // What does not fit goes on in the next line.
-        if (column + (at ? 1 : 0) + visibleWidth(whole) > width && column > 4) {
-          lines.push(truncateToWidth(line, width));
-          line = "    ";
-          column = 4;
-        } else if (at) {
-          line += " ";
-          column++;
-        }
-        const text = truncateToWidth(whole, Math.max(1, width - column));
-        const size = visibleWidth(text);
-        this.#places.push({ line: lines.length, from: column, to: column + size, row: pressable, button: at });
-        if (on) focus = lines.length;
-        line += text;
-        column += size;
-      });
-      lines.push(truncateToWidth(line, width));
-      if (selected) end = focus;
-      if (row.below) {
-        write(row.below);
-        if (selected) end = lines.length - 1;
-      }
-    }
-
-    const height = Math.max(1, this.#actions.height());
-    if (this.#follow) {
-      // The first buttons come with the head of the page.
-      if (focus < height && view.row === 0) this.#top = 0;
-      else if (focus < this.#top) this.#top = focus;
-      // In a window that is too low for the whole explanation the button stays in sight.
-      else if (end >= this.#top + height) this.#top = Math.min(focus, end - height + 1);
-    }
-    this.#top = Math.max(0, Math.min(this.#top, lines.length - height));
-    return lines.slice(this.#top, this.#top + height);
-  }
-
-  handleInput(data: string): void {
-    const view = this.#view;
-    const buttons = this.#rows(view, this.#width).filter((row) => typeof row !== "string");
-    this.#follow = true;
-    /** Goes some rows up or down, around the ends. */
-    const move = (by: number) => {
-      view.row = (view.row + by + buttons.length) % Math.max(1, buttons.length);
-    };
-    const across = buttons[view.row]?.buttons.length ?? 0;
-    if (matchesKey(data, Key.escape)) this.#back();
-    else if (matchesKey(data, Key.up) || matchesKey(data, Key.shift("tab"))) move(-1);
-    else if (matchesKey(data, Key.down) || matchesKey(data, Key.tab)) move(1);
-    else if (matchesKey(data, Key.enter)) this.#press();
-    // In a row with several buttons the arrows choose one; else they move the cursor of the field.
-    else if (across > 1 && matchesKey(data, Key.left)) view.button = (view.button + across - 1) % across;
-    else if (across > 1 && matchesKey(data, Key.right)) view.button = (view.button + 1) % across;
-    else if (view.field) {
-      const before = view.field.getValue();
-      view.field.handleInput(data);
-      if (view.field.getValue() !== before) {
-        this.#notice = undefined;
-        if (view.searches) view.row = 1;
-      }
-    }
-  }
-
-  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    if (event.type === "wheel") {
-      this.#follow = false;
-      this.#top += event.wheelDelta ?? 0;
-      return { handled: true, render: true };
-    }
-    if (event.type !== "click" || event.button !== "left") return undefined;
-    const line = event.y + this.#top;
-    const place = this.#places.find((each) => each.line === line && event.x >= each.from && event.x < each.to);
-    if (!place) return undefined;
-    this.#view.row = place.row;
-    this.#view.button = place.button;
-    this.#follow = true;
-    this.#press();
-    return { handled: true, render: true };
-  }
-
-  /** The step that is shown. */
-  get #view(): View {
-    if (!this.#views.length) this.open();
-    return this.#views.at(-1)!;
-  }
-
-  /** The lines of a step. A settings file with a mistake is named instead of ending the window. */
-  #rows(view: View, width: number): Row[] {
-    if (view.field) view.field.focused = this.focused;
-    try {
-      return view.rows(width);
-    } catch (error) {
-      return [{ buttons: [{ label: "Done (Esc)", press: () => this.#actions.close() }] }, "", red((error as Error).message)];
-    }
-  }
-
-  /** Presses the button the keys are on. */
-  #press(): void {
-    const view = this.#view;
-    const button = this.#rows(view, this.#width).filter((row) => typeof row !== "string")[view.row]?.buttons[view.button];
-    if (!button) return;
-    // Every press ends the wait for a second one.
-    const armed = this.#removing;
-    this.#removing = undefined;
-    this.#notice = undefined;
-    button.press(armed);
-  }
-
-  /** Goes one step back, and from the overview out of the page. */
-  #back(): void {
-    this.#notice = undefined;
-    this.#removing = undefined;
-    if (this.#views.length > 1) this.#views.pop();
-    else this.#actions.close();
   }
 
   /**
@@ -350,18 +171,16 @@ export class ModelsPage implements Component, Focusable {
     }
   }
 
-  /** The templates, the places of each role and the limits. */
-  #overview(width: number): Row[] {
+  /** The templates and the places of each role. */
+  #overview(): Row[] {
     const settings = this.#store.read();
-    const { templates, slots, limits } = settings;
+    const { templates, slots } = settings;
     const named = (id: string | undefined) => {
       const template = templates.find((each) => each.id === id);
       return template ? labelOf(template, templates) : "none";
     };
     const rows: Row[] = [
-      { lead: `${heading("Models")}  `, buttons: [{ label: "Done (Esc)", press: () => this.#actions.close() }] },
       grey("Set for this computer: every commander here uses them. Agents take them when they start."),
-      ...(this.#notice ? [(this.#notice.tone === "error" ? red : yellow)(this.#notice.text)] : []),
       "",
       heading("Templates") + grey("  a model and a thinking level under a name"),
       "",
@@ -378,10 +197,10 @@ export class ModelsPage implements Component, Focusable {
         buttons: [
           { label: "Edit", press: () => this.#form(template) },
           {
-            label: this.#removing === template.id ? "Press again to remove" : "Remove",
+            label: this.armed === template.id ? "Press again to remove" : "Remove",
             press: (armed) => {
               if (armed === template.id) this.#write({ removeTemplate: template.id });
-              else this.#removing = template.id;
+              else this.armed = template.id;
             },
           },
         ],
@@ -402,7 +221,13 @@ export class ModelsPage implements Component, Focusable {
       });
     }
     if (debuggerIncomplete(settings)) rows.push(yellow("  Set both debugger A and B, or neither: until then no debugger can be started."));
-    rows.push("", heading("Limits"), "");
+    return rows;
+  }
+
+  /** The limits, each with its explanation behind a button. */
+  #limits(width: number): Row[] {
+    const { limits } = this.#store.read();
+    const rows: Row[] = [grey("Set for this computer: every commander here keeps to them."), ""];
     // In a narrow window the name gets a line of its own, or it would push the number out of sight.
     const narrow = width < 2 + LIMIT_WIDTH + LIMIT_REST;
     for (const [index, limit] of (Object.keys(LIMIT_TEXTS) as (keyof Limits)[]).entries()) {
@@ -427,14 +252,12 @@ export class ModelsPage implements Component, Focusable {
   #plugins(): Row[] {
     const settings = this.#store.read();
     const installed = this.#store.plugins();
-    const head: Button[] = [{ label: "Done (Esc)", press: () => this.#actions.close() }];
-    // It stands in a line that is there anyway: a new one would move the switches away from under the pointer and the keys.
-    if (this.#store.outdated()) head.push({ label: "Restart the commander to apply this", press: () => this.#actions.restart() });
+    // The line is there in any case: a new one would move the switches away from under the pointer and the keys.
+    const restart: Button = { label: "Restart the commander to apply this", hue: "red", press: () => this.#actions.restart() };
     const rows: Row[] = [
-      { lead: `${heading("Plugins")}  `, buttons: head },
+      { lead: `${heading("Plugins of your pi")}  `, buttons: this.#store.outdated() ? [restart] : [] },
       grey("What you installed in pi. All are off until you switch them on, for every commander on this computer."),
       grey("Agents take a change when they start, the commander after a restart. When a call is asked about, the commander decides for its agents and you decide for the commander."),
-      ...(this.#notice ? [(this.#notice.tone === "error" ? red : yellow)(this.#notice.text)] : []),
     ];
     // One that was removed from pi while it was on stays in the list, or nobody could see that it is missing.
     const gone = Object.keys(settings.plugins).filter((id) => !installed.some((plugin) => plugin.id === id));
@@ -470,6 +293,26 @@ export class ModelsPage implements Component, Focusable {
     ];
   }
 
+  /** What runs here, whether a newer version waits, and where things are kept. */
+  #about(): Row[] {
+    const renewal = this.#actions.renewal();
+    const places = this.#store.places();
+    const widest = Math.max(...places.map(({ name }) => name.length));
+    return [
+      heading("Version"),
+      "",
+      {
+        lead: `  dgrm ${VERSION}  `,
+        buttons: renewal ? [{ label: renewLabel(renewal), hue: "red", press: () => this.#actions.renew() }] : [],
+      },
+      grey(`  ${renewal ? renewText(renewal) : "No newer version is installed on this computer."}`),
+      "",
+      heading("Where things are kept"),
+      "",
+      ...places.map(({ name, path }) => `  ${name.padEnd(widest)}  ${grey(path)}`),
+    ];
+  }
+
   /** Opens the form for a new template, or for one that is there. */
   #form(template?: Template): void {
     const draft = { id: template?.id, model: template?.model, thinking: template?.thinking };
@@ -478,16 +321,14 @@ export class ModelsPage implements Component, Focusable {
     const save = () => {
       if (!draft.model) return this.tell("Choose a model first.", "error");
       const made = { id: draft.id, model: draft.model, thinking: draft.thinking, name: name.getValue() };
-      if (this.#write({ template: made })) this.#views.pop();
+      if (this.#write({ template: made })) this.back();
     };
-    this.#views.push({
-      row: 0,
+    this.enter({
+      row: 1,
       button: 0,
       field: name,
+      head: () => ({ lead: `${heading(draft.id ? "Change a template" : "New template")}  `, buttons: [this.leave] }),
       rows: (width) => [
-        heading(draft.id ? "Change a template" : "New template"),
-        ...(this.#notice ? [(this.#notice.tone === "error" ? red : yellow)(this.#notice.text)] : []),
-        "",
         {
           lead: "  Model     ",
           buttons: [{ label: draft.model ?? "choose", press: () => this.#pickModel((model) => (draft.model = model)) }],
@@ -498,7 +339,7 @@ export class ModelsPage implements Component, Focusable {
             {
               label: draft.thinking ?? "default",
               press: () =>
-                this.#pick(
+                this.#choose(
                   "Thinking level",
                   () => ["default", ...LEVELS].map((level) => ({ label: level, value: level })),
                   (level) => (draft.thinking = level === "default" ? undefined : level),
@@ -510,14 +351,14 @@ export class ModelsPage implements Component, Focusable {
         "  Name (just type it)",
         ...name.render(width),
         "",
-        { lead: "  ", buttons: [{ label: "Save", press: save }, { label: "Cancel", press: () => this.#back() }] },
+        { lead: "  ", buttons: [{ label: "Save", press: save }, { label: "Cancel", press: () => this.back() }] },
       ],
     });
   }
 
   /** Lets the user choose one of the models of pi. */
   #pickModel(take: (model: string) => void): void {
-    this.#pick(
+    this.#choose(
       "Model",
       () => {
         if (!this.#models) return "Asking pi for its models...";
@@ -532,7 +373,7 @@ export class ModelsPage implements Component, Focusable {
   #place(seat: Seat, slot: Slot): void {
     if (!this.#store.read().templates.length) return this.tell("Make a template first.", "error");
     const place = (seat === "debugger" && DEBUGGER_NAMES[slot]) || PLACE_NAMES[slot];
-    this.#pick(
+    this.#choose(
       `${seat}: ${place}`,
       () => {
         const { templates } = this.#store.read();
@@ -542,35 +383,8 @@ export class ModelsPage implements Component, Focusable {
     );
   }
 
-  /**
-   * Shows a list to choose from, with a search.
-   *
-   * @param title - what is chosen
-   * @param options - the list, or a line that says why there is none
-   * @param take - gets the value of the chosen one
-   */
-  #pick(title: string, options: () => Option[] | string, take: (value: string) => void): void {
-    const filter = new Input({ prompt: "  > ", placeholder: "type to search", placeholderStyle: grey });
-    this.#views.push({
-      // Row 0 is "Back"; Enter has to take the first find.
-      row: 1,
-      button: 0,
-      field: filter,
-      searches: true,
-      rows: (width) => {
-        const all = options();
-        const words = filter.getValue().toLowerCase().split(/\s+/).filter(Boolean);
-        const found = typeof all === "string" ? [] : all.filter(({ label }) => words.every((word) => label.toLowerCase().includes(word)));
-        return [
-          { lead: `${heading(title)}  `, buttons: [{ label: "Back (Esc)", press: () => this.#back() }] },
-          ...filter.render(width),
-          ...(typeof all === "string" ? [`  ${all}`] : []),
-          ...found.map(({ label, value }) => ({
-            lead: "  ",
-            buttons: [{ label, plain: true, press: () => { this.#views.pop(); take(value); } }],
-          })),
-        ];
-      },
-    });
+  /** Opens a list to choose from. */
+  #choose(...list: Parameters<Steps["list"]>): void {
+    this.enter(this.list(...list));
   }
 }

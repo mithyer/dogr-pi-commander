@@ -1,4 +1,4 @@
-// The window of the commander: the conversation, the state of the space, buttons, and a box for plain text. It has no commands.
+// The window of the commander: the conversation, the agents, a box for plain text with a few commands of its own, and what floats above.
 
 import {
   type Component,
@@ -20,11 +20,14 @@ import {
   TuiAltScreen,
   type TuiMouseEvent,
   type TuiMouseEventResult,
+  compositeTuiLine,
+  stripTerminalSequences,
   truncateToWidth,
   VStack,
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import type { Conversation } from "../conversation.ts";
 import type { Choice } from "../roles.ts";
 import { AgentCards, AgentWindow } from "./agents.ts";
 import {
@@ -37,11 +40,13 @@ import {
   onBlock,
   setTerminalColors,
 } from "./colors.ts";
-import { VERSION } from "../version.ts";
+import { type Command, CommandList, typed } from "./commands.ts";
 import type { Exchange } from "./exchange.ts";
 import { FRAME, Inset, buttonText, frame, pill } from "./frame.ts";
 import { logo } from "./logo.ts";
-import { ModelsPage, type NoticeTone, type Part, type Store } from "./models.ts";
+import { SessionsWindow } from "./sessions.ts";
+import { type Renewal, SettingsWindow, type Store, renewLabel, renewText } from "./settings.ts";
+import type { NoticeTone, Steps } from "./steps.ts";
 import type { Entry, Question, Sense, Talk } from "./talk.ts";
 import { MARKDOWN, STATES, marked, named } from "./text.ts";
 import { Scroll } from "./scroll.ts";
@@ -50,7 +55,7 @@ import type { ShareStore } from "./view.ts";
 /** How long a new question ignores keys and clicks, in milliseconds: somebody who was typing must not answer it by accident. */
 const ARM_AFTER = 500;
 
-/** How long the second press of a key counts that ends something, in milliseconds. */
+/** How long the second press of the key counts that closes the commander, in milliseconds. */
 const PRESS_AGAIN = 2000;
 
 /** How long the terminal has to tell its colors, in milliseconds. A later answer counts, too. */
@@ -88,14 +93,6 @@ const EDITOR: EditorTheme = {
 /** The color of a piece of news. */
 const SENSES: Record<Sense, Hue> = { good: "green", bad: "red", attention: "yellow", plain: "grey" };
 
-/** A version that is to take over, and how far the change to it is. */
-export interface Renewal {
-  /** A newer one that is installed, or the one that runs when it only starts again for its plugins. */
-  version: string;
-  /** Offered to the user, tried out, or waiting for the commander to finish what it is doing. */
-  step: "offered" | "trying" | "waiting";
-}
-
 /** What the buttons and keys do. */
 export interface ScreenActions {
   /** Changes to the newer version, or gives that up while it waits. */
@@ -104,25 +101,33 @@ export interface ScreenActions {
   say(text: string): void;
   /** Stops the run of the commander. */
   stop(): void;
+  /** Stops the run of the commander and those of all its agents. */
+  stopAll(): void;
   /** Starts a new conversation. */
   restart(): void;
+  /** Lists the earlier conversations of the space, the newest first. */
+  conversations(): Conversation[];
+  /** Goes back to one of them. */
+  resume(path: string): void;
+  /** Has the older part of the conversation shortened. */
+  shorten(): void;
   /** Starts the commander again with the plugins the user wants now, as soon as it is done. */
   reload(): void;
   /** Answers a question with one of its buttons. */
   answer(question: Question, choice: number): void;
   /** Ends the program. */
   quit(): void;
-  /** The models page was opened and wants the models of pi. */
+  /** The settings were opened and want the models of pi. */
   models(): void;
-  /** The first model of the commander was changed on the models page. */
+  /** The first model of the commander was changed in the settings. */
   use(choice: Choice): void;
 }
 
 /** Draws the state of the space: its name, and each agent in the color of what it does. */
-function stateLine(busy: boolean, status: string, width: number): string {
+function stateLine(doing: string | undefined, status: string, width: number): string {
   const [space = "", ...agents] = status.split(" · ");
   const parts = agents.map((agent) => onBlock(STATES[agent.split(" ").at(-1)!] ?? "grey", ` ${named(agent)} `));
-  return truncateToWidth([...(busy ? [pill("violet", "working")] : []), grey(space), ...parts].join(" "), width);
+  return truncateToWidth([...(doing ? [pill("violet", doing)] : []), grey(space), ...parts].join(" "), width);
 }
 
 /** Tells whether the side with the agents shows an entry of the conversation, too. */
@@ -445,6 +450,10 @@ class Box implements Component {
   readonly #editor: Editor;
   /** Called when the user clicks into the box. */
   readonly #enter: () => void;
+  /** What an empty box says. Without it nobody would find the commands. */
+  static readonly #HINT = "/ for commands";
+  /** The marks around the cursor that the editor draws. The toolkit turns them into inverse text and does not export them. */
+  static readonly #CURSOR = /\x1b_pi:\/?fc\x07/g;
 
   constructor(editor: Editor, enter: () => void) {
     this.#editor = editor;
@@ -453,9 +462,15 @@ class Box implements Component {
 
   render(width: number): string[] {
     if (width <= FRAME) return this.#editor.render(width);
-    const lines = this.#editor.render(width - 2);
+    const drawn = this.#editor.render(width - 2);
+    // The editor draws its cursor always. While a floating window has the keys there must not be a second one here.
+    const lines = this.#editor.focused ? [...drawn] : drawn.map((line) => line.replace(Box.#CURSOR, ""));
+    // The text begins behind one empty column, and the cursor stands there.
+    if (!this.#editor.getText() && width > Box.#HINT.length + 8) lines[1] = compositeTuiLine(lines[1]!, grey(Box.#HINT), 3, Box.#HINT.length, width - 2);
+    // Below the lower line stands the list of the commands while it is open.
+    const lower = lines.findLastIndex((line) => stripTerminalSequences(line).startsWith("─"));
     const sides = (line: string, [left, right]: string) => `${EDITOR.borderColor(left!)}${line}${EDITOR.borderColor(right!)}`;
-    return lines.map((line, at) => sides(line, at === 0 ? "╭╮" : at === lines.length - 1 ? "╰╯" : "││"));
+    return lines.map((line, at) => (at > lower ? ` ${line} ` : sides(line, at === 0 ? "╭╮" : at === lower ? "╰╯" : "││")));
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
@@ -539,11 +554,12 @@ export class Screen {
   #atAgents = false;
   /** Whether the agents stood beside the conversation when the window was drawn last. */
   #wasSplit = false;
-  /** The models page, and the window that holds nothing else. */
-  readonly #page: ModelsPage;
-  readonly #paged: VStack;
-  /** Which page is open. A question of the program covers it until it is answered. */
-  #open?: Part;
+  readonly #settings: SettingsWindow;
+  /** The settings or the list of conversations while they are open, and what hides them. A question covers them until it is answered. */
+  #steps?: Steps;
+  #stepsFloat?: OverlayHandle;
+  /** Why the last command did nothing. It stands in the place of the buttons until the text in the box changes. */
+  #hint?: string;
   readonly #status: Component;
   /** Set while a newer version is installed than the one that runs. */
   renewal?: Renewal;
@@ -554,6 +570,8 @@ export class Screen {
   readonly #row: Component;
   /** What each of the buttons does. */
   #presses: (() => void)[] = [];
+  /** A question of the window itself, with what each of its buttons does. Those of pi come first. */
+  #own?: { question: Question; presses: (() => void)[] };
   /** The question that is shown. */
   #card?: Card;
   /** Hides its window. */
@@ -562,8 +580,8 @@ export class Screen {
   readonly #split: (width?: number) => boolean;
   /** Moves the line between the sides by some columns. */
   readonly #moveLine: (by: number) => void;
-  /** Which button was pressed once and waits to be pressed again, and since when. */
-  #armed?: { what: "new" | "quit"; at: number };
+  /** When the key that closes the commander was pressed the first time. */
+  #quitting = 0;
   /** When the terminal was asked for its colors; unknown when it does not tell them. */
   #asked?: number;
 
@@ -582,6 +600,8 @@ export class Screen {
     this.#tui.outside = (event) => {
       // The wheel still scrolls the conversation behind a question. A click there is no answer, and nothing below may take it.
       if (this.#card) return event.type !== "wheel";
+      // Nor does a click close the settings: what was typed there would be lost.
+      if (this.#steps) return event.type !== "wheel";
       if (!this.#whole || this.#float?.isHidden()) return false;
       // Not the press: the click that follows it would reach what stands below the window that is gone by then.
       if (event.type === "click") this.#closeAgent();
@@ -590,9 +610,23 @@ export class Screen {
     this.#editor = new Editor(this.#tui, EDITOR, { paddingX: 1 });
     this.#editor.onSubmit = (text) => {
       if (!text.trim()) return;
-      this.#editor.addToHistory(text);
-      this.#actions.say(text);
+      const command = typed(text);
+      if (!command) {
+        this.#editor.addToHistory(text);
+        this.#actions.say(text);
+      } else if ("command" in command) this.#run(command.command);
+      else {
+        // It stays there to be put right.
+        this.#editor.setText(text);
+        this.#refuse(command.problem);
+      }
     };
+    this.#editor.onChange = () => {
+      if (this.#hint === undefined) return;
+      this.#hint = undefined;
+      this.update();
+    };
+    this.#editor.setAutocompleteProvider(new CommandList());
     this.#box = new Box(this.#editor, () => {
       if (!this.#atAgents) return;
       this.#atAgents = false;
@@ -601,30 +635,35 @@ export class Screen {
     this.#buttons = new Buttons([], (at) => this.#presses[at]?.(), false);
     this.#outdated = {
       render: (width) => {
-        const { version } = this.renewal!;
-        const text = version === VERSION ? "The commander starts again to change its plugins." : `dgrm ${version} is installed. This window still runs ${VERSION}.`;
-        return block("red", wrapTextWithAnsi(bold(ink("red")(text)), Math.max(1, width - 2 * BAR)), width);
+        return block("red", wrapTextWithAnsi(bold(ink("red")(renewText(this.renewal!))), Math.max(1, width - 2 * BAR)), width);
       },
       invalidate: () => {},
     };
-    this.#page = new ModelsPage(store, {
+    this.#settings = new SettingsWindow(store, {
       use: (choice) => this.#actions.use(choice),
       restart: () => {
-        this.#showPage(undefined);
+        this.#closeSteps();
         this.#actions.reload();
       },
-      close: () => this.#showPage(undefined),
-      height: () => terminal.rows,
+      renewal: () => this.renewal,
+      renew: () => this.#actions.renew(),
+      close: () => this.#closeSteps(),
+      height: this.#highest,
     });
-    this.#paged = new VStack([{ component: new Inset(this.#page, BAR), grow: 1, basis: 0 }]);
     const status: Component = {
       // The agents have cards of their own beside the conversation, so only the space is named then.
-      render: (width) => [stateLine(this.#talk.busy, this.#wasSplit ? this.#talk.status.split(" · ")[0]! : this.#talk.status, width)],
+      render: (width) => [stateLine(this.#talk.busy ? "working" : this.#talk.shortening ? "shortening" : undefined, this.#wasSplit ? this.#talk.status.split(" · ")[0]! : this.#talk.status, width)],
       invalidate: () => {},
     };
     // What stands on a small block has an empty column of its own before its text.
     this.#status = new Inset(status, BAR - 1);
-    this.#row = new Inset(this.#buttons, BAR - 1);
+    const row: Component = {
+      // A hint takes the line of the buttons, so that the box does not move under the hands of the user.
+      render: (width) => (this.#hint === undefined ? this.#buttons.render(width) : [truncateToWidth(` ${ink("yellow")(this.#hint)}`, width)]),
+      handleMouse: (event) => (this.#hint === undefined ? this.#buttons.handleMouse(event) : undefined),
+      invalidate: () => {},
+    };
+    this.#row = new Inset(row, BAR - 1);
     const height = () => terminal.rows;
     this.#cards = new AgentCards((task) => this.#openAgent(task), height);
     this.#head = new Head(() => this.#leaveAgents());
@@ -703,27 +742,18 @@ export class Screen {
 
   /** Brings the window up to date with the conversation. */
   update(): void {
-    const question = this.#talk.questions[0];
+    const question = this.#talk.questions[0] ?? this.#own?.question;
     if (this.#card?.question !== question) {
       this.#cardFloat?.hide();
-      this.#card = question && new Card(question, (choice) => this.#actions.answer(question, choice), this.#highest);
+      this.#card = question && new Card(question, (choice) => this.#answer(question, choice), this.#highest);
       this.#cardFloat = this.#card && this.#showFloat(this.#card, (most) => this.#card?.width(most) ?? most);
     }
-    const { step, version } = this.renewal ?? {};
-    const renew = {
-      offered: "Restart dgrm (Ctrl+R)",
-      trying: `Trying dgrm ${version}...`,
-      waiting: "Restarting when done (Ctrl+R to cancel)",
-    };
-    const again = this.#pressed("new");
+    const { renewal } = this;
     const split = (this.#wasSplit = this.#split());
     const buttons: { label: string; hue?: Hue; press: () => void }[] = [
-      ...(step ? [{ label: renew[step], hue: "red" as const, press: () => this.#actions.renew() }] : []),
+      ...(renewal ? [{ label: renewLabel(renewal), hue: "red" as const, press: () => this.#actions.renew() }] : []),
       ...(this.#talk.busy ? [{ label: "Stop (Esc)", hue: "red" as const, press: () => this.#actions.stop() }] : []),
-      { label: again ? "Press again to start over" : "New chat (Ctrl+N)", hue: again ? "yellow" : undefined, press: () => this.#again("new") },
       ...(this.#exchanges.length && !split ? [{ label: "Agents (Ctrl+T)", press: () => this.#goToAgents() }] : []),
-      { label: "Models (Ctrl+O)", press: () => this.#showPage("models") },
-      { label: "Plugins (Ctrl+P)", press: () => this.#showPage("plugins") },
     ];
     this.#buttons.labels = buttons.map(({ label }) => label);
     this.#buttons.hues = buttons.map(({ hue }) => hue);
@@ -732,7 +762,7 @@ export class Screen {
     // The newest text must not touch the line with the state.
     this.#bottom.addChild(new Spacer(1));
     this.#bottom.addChild(this.#status);
-    if (step) this.#bottom.addChild(this.#outdated);
+    if (renewal) this.#bottom.addChild(this.#outdated);
     this.#bottom.addChild(this.#box);
     this.#bottom.addChild(this.#row);
     if (!this.#exchanges.length) this.#atAgents = false;
@@ -741,16 +771,18 @@ export class Screen {
     const hint = !keys ? "Click one to read everything (Ctrl+T)" : `The arrows choose, Enter opens${split ? ", Shift+←→ moves the line" : ""}`;
     this.#head.text = () => `${bold("Agents")}  ${grey(hint)}`;
     // A question floats above whatever is shown and gets the keys.
-    const page = this.#open;
-    const floats = this.#whole !== undefined && !page && !this.#card;
+    const steps = this.#card ? undefined : this.#steps;
+    const floats = this.#whole !== undefined && !this.#steps && !this.#card;
     if (this.#whole) {
       const { order } = this.#cards;
       this.#whole.place = `${order.indexOf(this.#whole.exchange.agent.task) + 1} of ${order.length}`;
     }
     // Before the keys are given to somebody: hiding and showing gives them away, too.
     this.#float?.setHidden(!floats);
-    this.#tui.setLayoutRoot(page ? this.#paged : keys && !split ? this.#agents : this.#main);
-    this.#tui.setFocus(this.#card ?? (page ? this.#page : floats ? this.#whole! : keys ? this.#cards : this.#editor));
+    // Hidden behind a question, too: a click beside the question must not press anything there.
+    this.#stepsFloat?.setHidden(!steps);
+    this.#tui.setLayoutRoot(keys && !split ? this.#agents : this.#main);
+    this.#tui.setFocus(this.#card ?? steps ?? (floats ? this.#whole! : keys ? this.#cards : this.#editor));
     this.#tui.requestRender();
   }
 
@@ -844,64 +876,123 @@ export class Screen {
   }
 
   /**
-   * Takes the list of models of pi for the models page.
+   * Takes the list of models of pi for the settings.
    *
    * @param models - as `provider/id`
    */
   setModels(models: string[]): void {
-    this.#page.setModels(models);
+    this.#settings.setModels(models);
     this.#tui.requestRender();
   }
 
   /**
-   * Shows a line on the models page.
+   * Shows a line in the settings.
    *
    * @param text - the line
    * @param tone - whether it tells of a mistake
    */
   tell(text: string, tone: NoticeTone): void {
-    this.#page.tell(text, tone);
+    this.#settings.tell(text, tone);
     this.#tui.requestRender();
   }
 
-  /** Opens one of the pages or goes back to the conversation. */
-  #showPage(part: Part | undefined): void {
-    this.#open = part;
-    if (part) this.#page.open(part);
-    if (part === "models") this.#actions.models();
-    this.update();
-  }
-
-  /** Whether a press of this kind waits for the second one. */
-  #pressed(what: "new" | "quit"): boolean {
-    return this.#armed?.what === what && Date.now() - this.#armed.at < PRESS_AGAIN;
-  }
-
-  /** Does at the second press what cannot be taken back. */
-  #again(what: "new" | "quit"): void {
-    if (this.#pressed(what)) {
-      this.#armed = undefined;
-      if (what === "new") {
-        this.#directed = this.#anyAtWork();
-        this.#actions.restart();
-      } else this.#actions.quit();
-      return;
+  /** Does what a command of the box says. */
+  // TEST:ui.test.ts[commands]
+  #run(command: Command): void {
+    const { busy, shortening } = this.#talk;
+    const working = this.#exchanges.filter(({ agent }) => agent.state === "working").map(({ agent }) => `${agent.role} ${agent.task}`);
+    if (command === "setting") return this.#showSettings();
+    if (command === "stop") {
+      if (!working.length) return busy ? this.#actions.stop() : this.#refuse("Nothing is at work.");
+      const all = [...(busy ? ["the commander"] : []), ...working].join(", ");
+      return this.#ask("Stop all work?", `This interrupts ${all}. Changes that were made stay, and everyone can go on later.`, "Stop all", () => this.#actions.stopAll());
     }
-    this.#armed = { what, at: Date.now() };
-    if (what === "quit") this.#talk.note("Press Ctrl+C again to close the commander.", "info");
+    if (shortening) return this.#refuse("Wait until the conversation is shortened.");
+    if (command === "compact") return busy ? this.#refuse("The commander is at work. Wait until it is done, or stop it with Escape.") : this.#actions.shorten();
+    /** Leaves this conversation, after a question when something is at work in it. */
+    const leave = (title: string, label: string, go: () => void) => {
+      const leaving = () => {
+        this.#directed = this.#anyAtWork();
+        go();
+      };
+      if (!this.#talk.busy && !working.length) return leaving();
+      const notes = [
+        ...(this.#talk.busy ? ["The commander is at work and will be interrupted."] : []),
+        ...(working.length ? [`These agents go on, and the commander will still direct them: ${working.join(", ")}.`] : []),
+      ];
+      this.#ask(title, notes.join("\n"), label, leaving);
+    };
+    if (command === "new") return leave("Start a new conversation?", "Start", () => this.#actions.restart());
+    const conversations = this.#actions.conversations();
+    if (!conversations.length) return this.#refuse("There is no earlier conversation in this space.");
+    this.#showSteps(
+      new SessionsWindow(conversations, {
+        take: (path) => leave("Go back to that conversation?", "Go back", () => this.#actions.resume(path)),
+        close: () => this.#closeSteps(),
+        height: this.#highest,
+      }),
+    );
+  }
+
+  /** Says why a command did nothing. */
+  #refuse(why: string): void {
+    this.#hint = why;
     this.update();
-    setTimeout(() => this.update(), PRESS_AGAIN).unref();
+  }
+
+  /** Has the user confirm something of the window itself. The harmless button is chosen at the start. */
+  #ask(title: string, message: string, label: string, go: () => void): void {
+    const choices = [label, "Cancel"].map((each) => ({ label: each, reply: {} }));
+    this.#own = { question: { id: "", title, message, choices }, presses: [go, () => {}] };
+    this.update();
+  }
+
+  /** Takes the answer to a question of pi or of the window itself. */
+  #answer(question: Question, choice: number): void {
+    const own = this.#own;
+    if (question !== own?.question) return this.#actions.answer(question, choice);
+    this.#own = undefined;
+    own.presses[choice]?.();
+    this.update();
+  }
+
+  #showSettings(): void {
+    this.#settings.open();
+    this.#showSteps(this.#settings);
+    this.#actions.models();
+  }
+
+  /** Opens the settings or the list of conversations. */
+  #showSteps(steps: Steps): void {
+    this.#stepsFloat?.hide();
+    this.#steps = steps;
+    this.#stepsFloat = this.#showFloat(steps, (most) => most);
+    this.update();
+  }
+
+  #closeSteps(): void {
+    this.#stepsFloat?.hide();
+    this.#stepsFloat = this.#steps = undefined;
+    this.update();
+  }
+
+  /** Closes the commander at the second press. */
+  #quit(): void {
+    if (Date.now() - this.#quitting < PRESS_AGAIN) return this.#actions.quit();
+    this.#quitting = Date.now();
+    this.#talk.note("Press Ctrl+C again to close the commander.", "info");
+    this.update();
   }
 
   /** The keys that work wherever the focus is. */
   #key(data: string): { consume: true } | undefined {
     if (isKeyRelease(data)) return undefined;
-    const part = matchesKey(data, Key.ctrl("o")) ? "models" : matchesKey(data, Key.ctrl("p")) ? "plugins" : undefined;
-    // On a page every other key belongs to the page: Ctrl+D or Ctrl+N must not act on what is not seen.
-    if (this.#open && !this.#card) {
-      if (!matchesKey(data, Key.ctrl("c")) && !part) return undefined;
-      this.#showPage(part === this.#open ? undefined : part);
-    } else if (part && !this.#card) this.#showPage(part);
+    const settings = matchesKey(data, Key.ctrl("o"));
+    // Every other key belongs to what floats: Ctrl+D must not act on what is behind it.
+    if (this.#steps && !this.#card) {
+      if (!matchesKey(data, Key.ctrl("c")) && !settings) return undefined;
+      this.#closeSteps();
+    } else if (settings && !this.#card) this.#showSettings();
     else if ((this.#atAgents || this.#whole) && !this.#card) {
       const line = this.#wasSplit && !this.#whole;
       // As on the pages: every other key belongs to what is shown.
@@ -917,9 +1008,8 @@ export class Screen {
       if (!this.#card && this.#editor.getText()) {
         this.#editor.setText("");
         this.#tui.requestRender();
-      } else this.#again("quit");
+      } else this.#quit();
     } else if (matchesKey(data, Key.ctrl("d")) && !this.#card && !this.#editor.getText()) this.#actions.quit();
-    else if (matchesKey(data, Key.ctrl("n"))) this.#again("new");
     else if (this.renewal && matchesKey(data, Key.ctrl("r"))) this.#actions.renew();
     // While a question is open Escape answers it.
     else if (matchesKey(data, Key.escape) && !this.#card && this.#talk.busy) this.#actions.stop();

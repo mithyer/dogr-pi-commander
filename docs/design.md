@@ -114,7 +114,7 @@ folder was put to the commander, which refused it. After the end no `agy` was le
 **The terms are not clear about this.** Section 6 of Antigravity's additional terms forbids to repurpose the harness as a raw model proxy
 for the agent loop of another program, and allows hooks, MCP servers and an agent client protocol around the unmodified one. The lock
 uses only what is allowed, but `agy` has none of its own tools left, and the extension calls its similar "lean agent" mode a grey area.
-So the switch is off at first, and the plugins page and the README say it.
+So the switch is off at first, and the settings and the README say it.
 
 Not covered: the lock relies on the form of the hooks and messages of `agy`. When a new version changes them, calls should fail and not
 get through, but only another check like the one above can say so.
@@ -151,7 +151,7 @@ work and can take over.
 
 ### The window (asked)
 
-The user asked for a box for plain text only, without pi's commands, and for the commander to say what it sees and who gets what.
+The user asked for a box for plain text, without pi's commands, and for the commander to say what it sees and who gets what.
 In a terminal, `dgrm` therefore runs pi with `--mode rpc` as its child and draws the window itself with `@earendil-works/pi-tui`
 (owner's decision of 2026-12-24). Without a terminal, pi is started as before.
 
@@ -164,12 +164,30 @@ In a terminal, `dgrm` therefore runs pi with `--mode rpc` as its child and draws
 | Agents | At the right of the conversation (asked, 2026-12-25), see below. |
 | See and plan | `agent_start` and `agent_send` require `saw` and `plan`, which are shown in a frame before the step. |
 | Questions | Every question of plain code (section 8) is a floating window in the middle with buttons, clicked or chosen with the arrows (asked, 2026-12-25: a long one used to push its buttons out of the window). A long text scrolls and the buttons stay. The harmless choice is last; Enter takes it at the start and Escape always does. It takes nothing for a moment after it appeared, and a click beside it is no answer; the wheel there still scrolls the conversation. The parameters of a plugin's call stand below each other, further lines of a text indented, so that no text can pass for another parameter. |
-| Box | Plain text, in a frame, with the buttons below it. A leading slash is sent with a space before it, so that no command of pi runs. |
-| Keys and buttons | Escape stops the run; Ctrl+T goes to the agents and back, and Shift with the arrows moves the line there; Ctrl+N starts a new conversation and Ctrl+C closes, both at the second press; Ctrl+D closes on an empty box. |
-| Models page | Button or Ctrl+O. Templates, the places of each role and the limits (section 7); a `?` beside each limit opens its explanation. |
-| Plugins page | Button or Ctrl+P. The switches of section 3. No line appears above a switch after it was pressed, so that the next click or key hits what the user sees. |
+| Box | Plain text, in a frame. A single word behind a slash is a command of the window (below); a text that only begins with one, such as a path, goes to the commander with a space before it, so that no command of pi runs. |
+| Keys and buttons | Below the box stand only the buttons that something can be done with right now. Escape stops the run; Ctrl+O opens the settings; Ctrl+T goes to the agents and back, and Shift with the arrows moves the line there; Ctrl+C closes at the second press and Ctrl+D on an empty box. |
+| Commands | Asked on 2026-12-25 in place of the buttons for a new conversation, the models and the plugins. A slash in the empty box lists them. `/new`, `/resume`, `/compact`, `/setting` and `/stop`; see below. |
+| Settings | A floating window (asked, 2026-12-25) with the pages Models (templates and the places of each role), Limits (a `?` beside each opens its explanation), Plugins (the switches of section 3) and About (the version and where things are kept). It keeps its size on every page. No line appears above a switch after it was pressed, so that the next click or key hits what the user sees. A click beside it does not close it: a form could be half filled in. |
 
 The window takes the mouse and the alternate screen, so the pane has no scrollback of its own; the window scrolls.
+
+**The commands** (owner's decision of 2026-12-25). They are carried out by the window (`src/ui/commands.ts`); neither pi nor the model sees
+what was typed.
+
+| Command | What it does |
+|---|---|
+| `/new` | A new conversation. Agents belong to the space, so they go on and the commander still directs them. |
+| `/resume` | Lists the newest 50 earlier conversations of this space, with a search. The model gets a note that agents, branches and files may have changed since; the model chosen in this window stays. |
+| `/compact` | pi shortens the older part. What the user says meanwhile is held back until it is done. |
+| `/setting` | The settings; `/settings` works, too. |
+| `/stop` | Interrupts the commander and all agents at work. News of agents then wakes nobody until the user writes, or the work would go on by itself. |
+
+- `/new`, `/resume` and `/stop` ask first when something is at work; the harmless button is the chosen one.
+- A word that is no command is named and stays in the box. It is not sent, because the model would only guess what was meant.
+- `/stop` is carried out by the extension (`dgrm-stop-all`), because only it can interrupt agents. A text of the user cannot run it.
+
+**Checked** on a scratch herdr-core with a real pi 1.11.0 and a made-up model: each command did what is said here, and in the 29 seconds
+after `/stop` no model was asked.
 
 **The agents beside the conversation** (owner's decision of 2026-12-25). The user asked for the conversation at the left and, at the
 right, a card for each agent with what the commander and it said to each other; a click opens a floating window.
@@ -216,7 +234,7 @@ agent. pi in `--mode rpc` reports nothing itself.
 | `working` | The commander works, or an agent it directs does: it ends its turn after it handed out work |
 | `done` | It and its agents rest after a run |
 | `error` | Its model failed and no other one went on |
-| `idle` | At the start, after the user interrupted it, and in a new conversation |
+| `idle` | At the start, after the user interrupted it, and in a new or an earlier conversation |
 
 - `done` and `error` are reported only after five seconds. The commander rests for a moment between the report of an agent and the turn
   that reads it, and between a model that failed and the next one.
@@ -231,7 +249,7 @@ and `done` five seconds after the answer.
 A space and its commander belong together: what is bound is the **conversation**, not a process that must always run.
 
 - `dgrm` goes on with the last conversation of the space. It keeps the path of pi's session file in `conversation.json`, next to the
-  tasks; the window asks pi for it at the start and after a new conversation. A file pi never wrote, or whose folder is gone, is
+  tasks; the window asks pi for it at the start and after `/new` and `/resume`. A file pi never wrote, or whose folder is gone, is
   not gone on with. `--new` begins another one.
 - The window tells the terminal to run `dgrm` again after a restart (the Program Resume Protocol, OSC 7577, with the token
   `OSC7577_TOKEN`). pi in `--mode rpc` reports nothing, so this is `dgrm`'s job. When the user closes the commander the report is taken
@@ -545,7 +563,7 @@ Asked to write a file, it said that it cannot, and no file appeared. The tests u
 - The start command finds its backend by the socket in its own terminal's environment (`HC_TERMINAL_SOCKET`,
   `DGRN_TERMINAL_SOCKET`), never by the connection `dgrs use` made current: ids like `t1` exist in every backend.
 - A claim counts as left behind when its start command or its terminal is gone.
-- The models page offers the models pi itself names. pi runs without the user's extensions (`-ne`), so a model that only an
+- The settings offer the models pi itself names. pi runs without the user's extensions (`-ne`), so a model that only an
   extension brings is not offered; the commander and its agents could not use it either. The models of Antigravity are the exception
   since 2026-12-24, and those of a plugin that is switched on for the commander since 2026-12-25 (section 3).
 - Program arguments are not shown to the model, because they can hold a password.

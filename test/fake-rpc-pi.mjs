@@ -1,6 +1,6 @@
 // Stand-in for `pi --mode rpc`: notes what it is told in FAKE_DIR/rpc.jsonl and answers in the same form. It calls no model.
 import { appendFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 
 const note = (record) => appendFileSync(join(process.env.FAKE_DIR, "rpc.jsonl"), `${JSON.stringify(record)}\n`);
 const send = (record) => process.stdout.write(`${JSON.stringify(record)}\n`);
@@ -19,6 +19,8 @@ note({ args: process.argv.slice(2), renewed: process.env.DOGR_COMMANDER_RENEWED 
 let rest = "";
 /** How many conversations there were. */
 let sessions = 1;
+/** The earlier conversation that was gone back to, if any. */
+let session;
 /** The model in use. A prompt "fail over" changes it without a word, as the commander's extension does in pi. */
 let model = { provider: "local", id: "first" };
 process.stdin.on("data", (piece) => {
@@ -27,12 +29,19 @@ process.stdin.on("data", (piece) => {
   for (const line of lines) {
     const record = JSON.parse(line);
     note(record);
-    if (record.type === "get_messages") send({ type: "response", command: "get_messages", success: true, data: { messages: [] } });
+    if (record.type === "get_messages") send({ type: "response", command: "get_messages", success: true, data: { messages: session ? [{ role: "user", content: `Said in ${basename(session)}` }] : [] } });
     else if (record.type === "get_state") {
-      send({ type: "response", command: "get_state", success: true, data: { sessionFile: join(process.env.FAKE_DIR, `session-${sessions}.jsonl`), model, thinkingLevel: "high" } });
+      send({ type: "response", command: "get_state", success: true, data: { sessionFile: session ?? join(process.env.FAKE_DIR, `session-${sessions}.jsonl`), model, thinkingLevel: "high" } });
     } else if (record.type === "new_session") {
       sessions++;
+      session = undefined;
       send({ type: "response", command: "new_session", success: true, data: { cancelled: false } });
+    } else if (record.type === "switch_session") {
+      session = record.sessionPath;
+      send({ type: "response", command: "switch_session", success: true, data: { cancelled: false } });
+    } else if (record.type === "compact") {
+      // Long enough to say something meanwhile.
+      setTimeout(() => send({ type: "response", command: "compact", success: true, data: { summary: "made up", tokensBefore: 120_000, estimatedTokensAfter: 20_000 } }), 300);
     } else if (record.type === "get_available_models") {
       const models = [{ provider: "local", id: "strong" }, { provider: "local", id: "fast" }];
       send({ type: "response", command: "get_available_models", success: true, data: { models } });
@@ -40,6 +49,9 @@ process.stdin.on("data", (piece) => {
     else if (record.type === "extension_ui_response") say("Thank you.");
     else if (record.type === "prompt" && record.message === "ask") {
       send({ type: "extension_ui_request", id: "q1", method: "confirm", title: "New branch", message: "Switch anyway?" });
+    } else if (record.type === "prompt" && record.message.startsWith("/")) {
+      // A command of an extension; it is no run.
+      send({ type: "response", command: "prompt", success: true });
     } else if (record.type === "prompt") {
       send({ type: "agent_start" });
       // Work that goes on until the next prompt.

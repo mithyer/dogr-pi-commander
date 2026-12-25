@@ -10,7 +10,7 @@ import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, u
 import { type AgentFacts, Crew, type News } from "../src/crew.ts";
 import type { Undecided } from "../src/review.ts";
 import { within } from "../src/guard.ts";
-import { RENEWED_VAR, takeOver } from "../src/launch.ts";
+import { RENEWED_VAR, STOP_ALL, takeOver } from "../src/launch.ts";
 import { type Near, around, nameSpace } from "../src/neighbors.ts";
 import { installedPlugins, judgePlugin, listCall, pluginOf } from "../src/plugins.ts";
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
@@ -53,6 +53,15 @@ const OPEN_AGAIN_AFTER = 5_000;
 
 /** What the model is told when a newer version took over before it could answer the last news. */
 const RENEWED = "[note of dgrm, not a message of the user] dgrm was restarted. Go on with the news above.";
+
+/** What the model is told when the user went back to an earlier conversation. */
+const WENT_BACK =
+  "[note of dgrm, not a message of the user] The user went back to this earlier conversation. Agents, branches and files may have changed " +
+  "since: look with space_status before you say or do anything about them.";
+
+/** What the model is told when the user stopped everything. */
+const STOPPED =
+  "[note of dgrm, not a message of the user] The user stopped all work. Do not go on by yourself: wait for what the user says next.";
 
 /** The time limit that counts while the settings cannot be read. */
 const LATE_WITHOUT_SETTINGS = { minutes: 30 };
@@ -224,6 +233,8 @@ export default function commander(pi: ExtensionAPI): void {
   const beside = new Set<string>();
   /** Whether the model failed in the last run, so that it could not decide anything. */
   let unanswered = false;
+  /** Whether the user stopped everything. Until they write again no news starts a turn, or the work would go on by itself. */
+  let halted = false;
 
   /** The file with the settings of the user. */
   const file = settingsFile(process.env);
@@ -367,7 +378,7 @@ export default function commander(pi: ExtensionAPI): void {
     ctx.ui.setStatus("commander", [`commander of ${name}`, ...agents].join(" · "));
   };
 
-  pi.on("session_start", async (_event, ctx) => {
+  pi.on("session_start", async (event, ctx) => {
     clearInterval(timer);
     /** The name of the space, once it was looked at for the first time. */
     let name: string | undefined;
@@ -399,7 +410,7 @@ export default function commander(pi: ExtensionAPI): void {
           name = found;
           nameSpace(process.env, scope.key, found);
         } else {
-          look(name, crew, ctx, true);
+          look(name, crew, ctx, !halted);
         }
         trouble = "";
       } catch (error) {
@@ -411,13 +422,35 @@ export default function commander(pi: ExtensionAPI): void {
       }
     };
     timer = setInterval(() => void watch(), LOOK_EVERY);
+    // TEST:extension.test.ts[went back]
+    // Agents belong to the space and not to a conversation, so what this one says about them may be long over.
+    if (event.reason === "resume") pi.sendMessage({ customType: "commander-went-back", content: WENT_BACK, display: false });
     await watch();
+  });
+
+  // The window sends this when the user confirmed `/stop`. A text of the user never runs it: the window puts a space before a slash.
+  // TEST:extension.test.ts[stop all]
+  pi.registerCommand(STOP_ALL, {
+    description: "Interrupts the commander and all of its agents",
+    handler: async (_args, ctx) => {
+      halted = true;
+      toDecide.clear();
+      // First the commander, so that it cannot start another agent behind this.
+      ctx.abort();
+      await ctx.waitForIdle();
+      const { crew } = await parts();
+      const working = crew.list().filter(({ state }) => state === "working").map(({ task }) => task);
+      for (const id of working) crew.interrupt(id);
+      const content = `${STOPPED}${working.length ? ` These agents were interrupted, too: ${working.join(", ")}.` : ""}`;
+      pi.sendMessage({ customType: "commander-stopped", content, display: false });
+    },
   });
 
   pi.on("session_shutdown", async () => clearInterval(timer));
 
   pi.on("input", async (event) => {
     if (event.source === "extension") return;
+    halted = false;
     userSpoke = Date.now();
     errands.push("other");
     hidden.clear();
