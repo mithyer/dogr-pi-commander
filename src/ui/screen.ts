@@ -186,7 +186,7 @@ export class Buttons implements Component {
   invalidate(): void {}
 }
 
-/** Says in one line that another version can take over, with the button for it right behind. It is news and no fault, so it is not red. */
+/** Says in one line that another version can take over, with the button for it right behind. Both are red, so that it is not overlooked. */
 // TEST:ui.test.ts[update line]
 export class UpdateLine implements Component {
   /** The version it tells about. Without one nothing is drawn. */
@@ -204,11 +204,11 @@ export class UpdateLine implements Component {
     if (!this.renewal) return [];
     this.#button.labels = [renewLabel(this.renewal)];
     // Once it was pressed there is nothing left to do, so the color goes.
-    this.#button.hues = [this.renewal.step === "offered" ? "blue" : "grey"];
+    this.#button.hues = [this.renewal.step === "offered" ? "red" : "grey"];
     const [button = ""] = this.#button.render(width);
     const whole = renewText(this.renewal);
     // The same version only starts again, for its plugins.
-    const word = pill("blue", this.renewal.version === VERSION ? "Plugins" : "Update");
+    const word = pill("red", this.renewal.version === VERSION ? "Plugins" : "Update");
     const line = (text: string) => `${word} ${text}`;
     const fits = (text: string) => visibleWidth(line(text)) + 2 + visibleWidth(button) <= width;
     // Where there is little room the version that runs is left out before the button gets a line of its own.

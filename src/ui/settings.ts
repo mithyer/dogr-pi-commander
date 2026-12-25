@@ -349,7 +349,7 @@ export class SettingsWindow extends Steps {
       "",
       {
         lead: `  dgrm ${VERSION}  `,
-        buttons: renewal ? [{ label: renewLabel(renewal), hue: "blue", press: () => this.#actions.renew() }] : [],
+        buttons: renewal ? [{ label: renewLabel(renewal), hue: "red", press: () => this.#actions.renew() }] : [],
       },
       grey(`  ${renewal ? renewText(renewal) : "No newer version is installed on this computer."}`),
       "",
