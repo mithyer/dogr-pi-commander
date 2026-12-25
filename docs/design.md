@@ -294,6 +294,7 @@ under it, and several commanders of different spaces can run at once. So nothing
 | Part | How |
 |---|---|
 | Files | `install.sh` gives every version a folder and points the link `current` at the newest; `dgrm` on the `PATH` leads through it. |
+| `dgrm update` | Finds the highest tag `vX.Y.Z` and, when that is newer than the installed version, runs the `install.sh` of the tag for the same places. `main` is not looked at: it can hold work that is not released (owner's decision of 2026-12-25). `install.sh` without a name takes the same tag. It needs no space and touches no commander that runs. A clone is refused. Dogr Desktop installs the commit it was made for and never an older version over a newer one. |
 | Who uses a version | `dgrm` and every agent leave a file named after their process id in `users` of the version they run from. Their names in `ps` do not tell: pi sets its own. An older version goes when none of these processes runs. |
 | Notice | The window reads the installed version every five seconds, without the network, and shows one line above the box, with the button "Restart dgrm (Ctrl+R)" in it, when it is newer. Its word and its button are red (asked, 2026-12-25: blue was tried and is too easy to overlook). An older installed version is no news. |
 | Restart | The new version is tried first (`dgrm --check` with the same Node.js); when it does not start, the old one stays and says why. While the commander works or a question is open the button waits, and a second press takes it back. |

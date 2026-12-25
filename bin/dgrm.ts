@@ -26,6 +26,7 @@ import { pluginsFor } from "../src/plugins.ts";
 import { openScope } from "../src/scope.ts";
 import { tasksPlace } from "../src/tasks.ts";
 import type { Resume, runUi } from "../src/ui/run.ts";
+import { update } from "../src/update.ts";
 import { newerInstalled, removeUnused, startProgram, useVersion } from "../src/version.ts";
 
 /** Holds what pi said when it did not start with the extensions of the user, for the start without them. */
@@ -36,6 +37,7 @@ const LONGEST_FAILURE = 600;
 
 /** Printed for `--help`. */
 const HELP = `Usage: dgrm [--provider NAME] [--model PATTERN] [--thinking LEVEL] [--new | --session ID | --continue]
+       dgrm update
        dgrm --version | --check
 
 Starts the commander of the space this terminal is in. A space has at most one. It goes on with the last conversation it had in this
@@ -46,6 +48,7 @@ In a terminal it shows a window of its own: the conversation, buttons and a box 
 models and the limits are set behind its "Models" button, and which plugins of your pi come along behind "Plugins". After an update a red
 button there goes on with the new version.
 
+update installs the newest version when there is one. A commander that runs is not touched and offers the restart itself.
 --version prints the version. --check says whether everything is there to start, and starts nothing.
 
 Environment:
@@ -127,6 +130,10 @@ async function main(extra: string[]): Promise<number> {
   if (extra.includes("--help") || extra.includes("-h")) {
     process.stdout.write(HELP);
     return 0;
+  }
+  if (extra[0] === "update") {
+    if (extra.length > 1) throw new Error("update takes no options.");
+    return update(process.env);
   }
   if (extra[0] === "--check") {
     supportedPi();

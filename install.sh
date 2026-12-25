@@ -3,7 +3,7 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/mithyer/dogr-pi-commander/main/install.sh | sh
 #
-# A commit, tag or branch can be named after `sh -s --`; Dogr Desktop names a commit. Every version gets a folder of its own, the link
+# It takes the newest version tag. Another tag, a commit or a branch can be named after `sh -s --`; Dogr Desktop names a commit. Every version gets a folder of its own, the link
 # `current` beside them names the newest, and `dgrm` leads through it. So an update does not touch the files of a commander that runs;
 # `dgrm` removes older versions once nobody uses them. Nothing else changes: no shell profile is edited, and a `dgrm` that somebody
 # else put there is left alone.
@@ -20,10 +20,9 @@ fail() {
 
 # Everything runs from here, so that a download of this script that breaks off does nothing.
 main() {
-  ref=${1:-main}
+  ref=${1:-}
   home=${DGRM_HOME:-"$HOME/.local/share/dogr-pi-commander"}
   bin=${DGRM_BIN:-"$HOME/.local/bin"}
-  archive=${DGRM_ARCHIVE:-"https://codeload.github.com/mithyer/dogr-pi-commander/tar.gz/$ref"}
   link=$bin/dgrm
   program=$home/current/bin/dgrm.js
 
@@ -33,6 +32,14 @@ main() {
   done
   node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 19) ? 0 : 1)' ||
     fail "Node.js 22.19.0 or newer is needed, but $(command -v node) is $(node --version)."
+  if [ -z "$ref" ]; then
+    # The list git itself asks for; src/update.ts reads it the same way. Only v1.2.3 counts.
+    refs=$(curl -fsSL "https://github.com/mithyer/dogr-pi-commander/info/refs?service=git-upload-pack" | tr -d '\000') || fail "the list of versions cannot be read."
+    ref=$(printf '%s\n' "$refs" | sed -n 's|.* refs/tags/v\([0-9]*\.[0-9]*\.[0-9]*\)$|\1|p' | sort -t. -k1,1n -k2,2n -k3,3n | tail -n 1)
+    [ -n "$ref" ] || fail "no published version was found."
+    ref=v$ref
+  fi
+  archive=${DGRM_ARCHIVE:-"https://codeload.github.com/mithyer/dogr-pi-commander/tar.gz/$ref"}
   # Version 0.1.0 lay in the folder itself. Its files stay, because a commander may still run from them.
   if [ -e "$link" ] || [ -L "$link" ]; then
     case $(readlink "$link" || true) in

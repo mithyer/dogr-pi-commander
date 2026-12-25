@@ -35,7 +35,7 @@ dgrm
 ```
 
 [install.sh](install.sh) puts the program into a folder of its version in `~/.local/share/dogr-pi-commander` and links
-`~/.local/bin/dgrm` to it; run it again to update. A commander that runs meanwhile keeps its old files and shows a line with the button
+`~/.local/bin/dgrm` to it; `dgrm update` brings the newest released version (the highest tag `vX.Y.Z`), or run the script again. A commander that runs meanwhile keeps its old files and shows a line with the button
 "Restart dgrm": it goes on with the new version in the same terminal, with the same conversation, the text you had not sent and its
 agents. Versions that nobody uses any more are removed. `dgrm --version` tells which one is installed. The script edits no shell
 profile. `~/.local/bin` has to be on the `PATH` of your login shell; Dogr Desktop looks for `dgrm`,

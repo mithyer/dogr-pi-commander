@@ -6,6 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
+import { newestTag } from "../src/update.ts";
 import { VERSION } from "../src/version.ts";
 
 /** The folder of the program. */
@@ -129,4 +130,62 @@ test("install: leaves a dgrm of somebody else and a folder with other things alo
   writeFileSync(join(r.home, "notes"), "mine");
   assert.match(r.install().stderr, /holds something else/);
   assert.ok(existsSync(join(r.home, "notes")));
+});
+
+test("update: brings a newer version to the same places, and nothing when there is none", (t) => {
+  const r = rig(t);
+  const [home, bin] = [join(r.dir, "other/program"), join(r.dir, "other/bin")];
+  assert.equal(r.install({ DGRM_HOME: home, DGRM_BIN: bin }).status, 0);
+  const tools = join(r.dir, "tools");
+  // Answers for the published files; the archive is a local file that the real curl reads.
+  const curl = (answers: string) =>
+    writeFileSync(join(tools, "curl"), `#!/bin/sh\ncase "$*" in\n${answers}\n*) exec /usr/bin/curl "$@" ;;\nesac\n`, { mode: 0o755 });
+  const tagged = (version: string) =>
+    curl(`*info/refs*) echo "0 refs/tags/v0.0.9"; echo "0 refs/tags/v${version}" ;;\n*/v${version}/install.sh) cat "${ROOT}/install.sh" ;;`);
+  tagged(VERSION);
+  const run = (...args: string[]) =>
+    spawnSync(join(bin, "dgrm"), ["update", ...args], {
+      encoding: "utf8",
+      env: { HOME: join(r.dir, "home"), PATH: [tools, dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter), DGRM_ARCHIVE: `file://${r.dir}/download.tar.gz` },
+    });
+  assert.equal(run().stdout, `dgrm ${VERSION} is up to date.\n`);
+  assert.match(run("now").stderr, /takes no options/);
+
+  r.pack("99.0.0");
+  tagged("99.0.0");
+  const done = run();
+  assert.equal(done.status, 0, done.stderr);
+  assert.match(done.stdout, /to 99\.0\.0[^]*is installed in[^]*Restart dgrm/);
+  assert.equal(readlinkSync(join(home, "current")), "99.0.0");
+  assert.deepEqual(readdirSync(home).sort(), ["99.0.0", VERSION, "current"].sort(), "a commander that runs keeps its files");
+  assert.ok(!existsSync(r.home) && !existsSync(r.link), "nothing went to the usual places");
+
+  curl("*info/refs*) echo 'no network' >&2; exit 6 ;;");
+  const failed = run();
+  assert.deepEqual([failed.status, readlinkSync(join(home, "current"))], [1, "99.0.0"]);
+  assert.match(failed.stderr, /failed: no network/);
+});
+
+test("newest tag: by number, and only of whole versions", () => {
+  const refs = ["0 refs/heads/v9.9.9", "0 refs/tags/v0.9.9", "0 refs/tags/v0.10.0", "0 refs/tags/v0.10.0^{}", "0 refs/tags/v1.0.0-trial", "0 refs/tags/2.0.0"];
+  assert.equal(newestTag(refs.join("\n")), "0.10.0");
+  assert.equal(newestTag("0 refs/heads/main"), undefined);
+});
+
+test("install: without a name it takes the newest tag", (t) => {
+  const r = rig(t);
+  const refs = "0 refs/tags/v0.9.9\\n0 refs/tags/v0.10.0\\n0 refs/tags/v1.0.0-trial\\n";
+  // The archive is noted and then refused: only its name matters here.
+  writeFileSync(join(r.dir, "tools/curl"), `#!/bin/sh\ncase "$*" in\n*info/refs*) printf '${refs}' ;;\n*) exit 22 ;;\nesac\n`, { mode: 0o755 });
+  const done = spawnSync("sh", [join(ROOT, "install.sh")], {
+    encoding: "utf8",
+    env: { HOME: join(r.dir, "home"), PATH: [join(r.dir, "tools"), dirname(process.execPath), "/usr/bin", "/bin"].join(delimiter) },
+  });
+  assert.match(done.stderr, /tar\.gz\/v0\.10\.0 failed/);
+});
+
+test("update: a clone is left alone", () => {
+  const refused = spawnSync(process.execPath, [join(ROOT, "bin/dgrm.js"), "update"], { encoding: "utf8" });
+  assert.equal(refused.status, 1);
+  assert.match(refused.stderr, /git pull/);
 });
