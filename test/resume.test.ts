@@ -1,10 +1,20 @@
 // What brings the commander of a space back: the conversation it remembers and the command the terminal runs.
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { conversationFile, lastConversation, rememberConversation, restartCommand, takeNew, withConversation } from "../src/resume.ts";
+import {
+  conversationFile,
+  handoverFile,
+  lastConversation,
+  leaveHandover,
+  rememberConversation,
+  restartCommand,
+  takeHandover,
+  takeNew,
+  withConversation,
+} from "../src/resume.ts";
 
 /** An empty folder that goes with the test. */
 function folder(t: TestContext): string {
@@ -61,4 +71,17 @@ test("withConversation: adds the last one, unless the person picked one", () => 
 test("restartCommand: repeats how the model was picked, not which conversation", () => {
   const options = ["--session", "x", "--model", "a/b", "--continue", "--thinking", "high", "--provider", "p"];
   assert.deepEqual(restartCommand("/opt/dgrm.js", options), ["/opt/dgrm.js", "--model", "a/b", "--thinking", "high", "--provider", "p"]);
+});
+
+test("takeHandover: counts once, and after a while only the text is still of use", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-handover-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const file = handoverFile({ XDG_STATE_HOME: dir }, "made-up");
+  assert.equal(takeHandover(file), undefined);
+  leaveHandover(file, "half a\ntext");
+  assert.deepEqual(takeHandover(file), { draft: "half a\ntext", renewed: true });
+  assert.equal(takeHandover(file), undefined);
+  leaveHandover(file, "half a\ntext");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), at: Date.now() - 3_600_000 }));
+  assert.deepEqual(takeHandover(file), { draft: "half a\ntext", renewed: false });
 });

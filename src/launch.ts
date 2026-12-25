@@ -17,6 +17,9 @@ const VARS = {
   token: "DOGR_COMMANDER_TOKEN",
 } as const;
 
+/** Set for a commander that took the place of an older version a moment ago: it goes on with what happened in between. */
+export const RENEWED_VAR = "DOGR_COMMANDER_RENEWED";
+
 /** The options of pi that a person may add, and whether a value follows. */
 const ALLOWED = new Map([
   ["--provider", true],

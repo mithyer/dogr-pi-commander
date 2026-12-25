@@ -50,6 +50,9 @@ class Memory implements Terminal {
   }
 }
 
+/** What the start command gives the window when no newer version is installed. */
+const ALONE: Resume = { argv: ["/opt/dgrm.js"], remember: () => {}, newer: () => undefined, tryNewer: async () => undefined, renew: () => {} };
+
 /** Waits until something is true. */
 async function until(true_: () => boolean, what: string): Promise<void> {
   for (let i = 0; i < 500 && !true_(); i++) await sleep(20);
@@ -180,7 +183,7 @@ test("window: a click on a button of the models page reaches the button under th
 test("window: the conversation is remembered and the terminal told how to come back, until the user quits", async (t) => {
   process.env.OSC7577_TOKEN = "made-up";
   const remembered: string[] = [];
-  const { terminal, ended } = open(t, { argv: ["/opt/dgrm.js"], remember: (session) => remembered.push(basename(session)) });
+  const { terminal, ended } = open(t, { ...ALONE, argv: ["/opt/dgrm.js"], remember: (session) => remembered.push(basename(session)) });
   /** The reports to the terminal so far, each without its signature. */
   const reports = () => [...terminal.written.matchAll(/\x1b\]7577;pid=\d+:time=\d+:(.*?):mac=/g)].map((report) => report[1]!);
   await until(() => remembered.length === 1, "the session is remembered");
@@ -196,6 +199,41 @@ test("window: the conversation is remembered and the terminal told how to come b
   terminal.press("\x04");
   await ended;
   assert.equal(reports().at(-1), "clear=1");
+});
+
+test("window: a newer version takes over when the work is done, unless the user takes it back", async (t) => {
+  const drafts: string[] = [];
+  let tried = 0;
+  const { terminal, ended, write, told } = open(t, {
+    ...ALONE,
+    newer: () => "99.0.0",
+    tryNewer: async () => (tried++ ? undefined : "It is made up."),
+    renew: (draft) => drafts.push(draft),
+  });
+  await until(() => terminal.text.includes("dgrm 99.0.0 is installed. This window still runs"), "the notice is there");
+  assert.ok(terminal.text.includes("[ Restart dgrm (Ctrl+R) ]"));
+  const press = async (label: string) => {
+    terminal.written = "";
+    terminal.press("\x12");
+    await until(() => terminal.text.includes(label), label);
+  };
+  await press("does not start, so");
+  assert.match(terminal.text, /It is made up\./);
+
+  await until(() => told().length > 1, "pi listens");
+  write("work");
+  await until(() => terminal.text.includes("Stop (Esc)"), "the commander works");
+  await press("Restarting when done (Ctrl+R to cancel)");
+  await press("Restart dgrm (Ctrl+R)");
+  await press("Restarting when done (Ctrl+R to cancel)");
+  assert.deepEqual(drafts, []);
+  write("finish");
+  for (const key of "half") terminal.press(key);
+  assert.equal(await ended, 0);
+  assert.deepEqual(drafts, ["half"]);
+  // The answer itself is drawn by the newer version, from the history of pi. What counts here: pi got the text before it was closed.
+  assert.deepEqual(told().filter((record) => record.type === "prompt").map((record) => record.message), ["work", "finish"]);
+  assert.equal(told().at(-1).type, "end");
 });
 
 test("window: the blocks have the colors of the terminal, also after its theme changed", async (t) => {

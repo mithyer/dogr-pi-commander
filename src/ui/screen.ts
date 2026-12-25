@@ -37,6 +37,7 @@ import {
   strikethrough,
   underline,
 } from "./colors.ts";
+import { VERSION } from "../version.ts";
 import { logo } from "./logo.ts";
 import { ModelsPage, type NoticeTone, type Store } from "./models.ts";
 import type { Entry, Question, Sense, Talk } from "./talk.ts";
@@ -95,8 +96,17 @@ const STATES: Record<string, Hue> = {
 const NAMES = /\b(?:(planner|coder|debugger)|([pcd])\d+)\b/g;
 const OWNERS: Record<string, keyof typeof SEAT_HUES> = { p: "planner", c: "coder", d: "debugger" };
 
+/** A newer version that is installed, and how far the change to it is. */
+export interface Renewal {
+  version: string;
+  /** Offered to the user, tried out, or waiting for the commander to finish what it is doing. */
+  step: "offered" | "trying" | "waiting";
+}
+
 /** What the buttons and keys do. */
 export interface ScreenActions {
+  /** Changes to the newer version, or gives that up while it waits. */
+  renew(): void;
   /** The user sent a text. */
   say(text: string): void;
   /** Stops the run of the commander. */
@@ -339,7 +349,13 @@ export class Screen {
   /** Whether the models page is open. A question of the program covers it until it is answered. */
   #open = false;
   readonly #status: Component;
+  /** Set while a newer version is installed than the one that runs. */
+  renewal?: Renewal;
+  /** Says so above the buttons. */
+  readonly #outdated: Component;
   readonly #buttons: Buttons;
+  /** What each of the buttons does. */
+  #presses: (() => void)[] = [];
   /** The question that is shown. */
   #card?: Card;
   /** Which button was pressed once and waits to be pressed again, and since when. */
@@ -357,17 +373,14 @@ export class Screen {
       this.#editor.addToHistory(text);
       this.#actions.say(text);
     };
-    // The buttons are Stop (only while the commander works), New and Models.
-    this.#buttons = new Buttons(
-      [],
-      (at) => {
-        const which = this.#talk.busy ? at : at + 1;
-        if (which === 0) this.#actions.stop();
-        else if (which === 1) this.#again("new");
-        else this.#showPage(true);
+    this.#buttons = new Buttons([], (at) => this.#presses[at]?.(), false);
+    this.#outdated = {
+      render: (width) => {
+        const text = `dgrm ${this.renewal?.version} is installed. This window still runs ${VERSION}.`;
+        return block("red", wrapTextWithAnsi(bold(ink("red")(text)), Math.max(1, width - BAR)), width);
       },
-      false,
-    );
+      invalidate: () => {},
+    };
     this.#page = new ModelsPage(store, {
       use: (choice) => this.#actions.use(choice),
       close: () => this.#showPage(false),
@@ -422,14 +435,25 @@ export class Screen {
     if (this.#card?.question !== question) {
       this.#card = question && new Card(question, (choice) => this.#actions.answer(question, choice));
     }
-    this.#buttons.labels = [
-      ...(this.#talk.busy ? ["Stop (Esc)"] : []),
-      this.#pressed("new") ? "Press again to start over" : "New conversation (Ctrl+N)",
-      "Models (Ctrl+O)",
+    const { step, version } = this.renewal ?? {};
+    const renew = {
+      offered: "Restart dgrm (Ctrl+R)",
+      trying: `Trying dgrm ${version}...`,
+      waiting: "Restarting when done (Ctrl+R to cancel)",
+    };
+    const again = this.#pressed("new");
+    const buttons: { label: string; hue?: Hue; press: () => void }[] = [
+      ...(step ? [{ label: renew[step], hue: "red" as const, press: () => this.#actions.renew() }] : []),
+      ...(this.#talk.busy ? [{ label: "Stop (Esc)", hue: "red" as const, press: () => this.#actions.stop() }] : []),
+      { label: again ? "Press again to start over" : "New conversation (Ctrl+N)", hue: again ? "yellow" : undefined, press: () => this.#again("new") },
+      { label: "Models (Ctrl+O)", press: () => this.#showPage(true) },
     ];
-    this.#buttons.hues = [...(this.#talk.busy ? ["red" as const] : []), this.#pressed("new") ? "yellow" : undefined];
+    this.#buttons.labels = buttons.map(({ label }) => label);
+    this.#buttons.hues = buttons.map(({ hue }) => hue);
+    this.#presses = buttons.map(({ press }) => press);
     this.#bottom.clear();
     this.#bottom.addChild(this.#status);
+    if (step) this.#bottom.addChild(this.#outdated);
     this.#bottom.addChild(this.#buttons);
     this.#bottom.addChild(this.#card ?? this.#editor);
     // A question has to be seen, so it covers the models page.
@@ -437,6 +461,15 @@ export class Screen {
     this.#tui.setLayoutRoot(page ? this.#paged : this.#main);
     this.#tui.setFocus(page ? this.#page : (this.#card ?? this.#editor));
     this.#tui.requestRender();
+  }
+
+  /** What stands in the box and was not sent. */
+  get draft(): string {
+    return this.#editor.getExpandedText();
+  }
+
+  set draft(text: string) {
+    this.#editor.setText(text);
   }
 
   /**
@@ -504,6 +537,7 @@ export class Screen {
       } else this.#again("quit");
     } else if (matchesKey(data, Key.ctrl("d")) && !this.#card && !this.#editor.getText()) this.#actions.quit();
     else if (matchesKey(data, Key.ctrl("n"))) this.#again("new");
+    else if (this.renewal && matchesKey(data, Key.ctrl("r"))) this.#actions.renew();
     // While a question is open Escape answers it.
     else if (matchesKey(data, Key.escape) && !this.#card && this.#talk.busy) this.#actions.stop();
     else return undefined;

@@ -1,0 +1,122 @@
+// Runs the real start command in a real terminal and changes it to a newer version that was installed beside it.
+
+import assert from "node:assert/strict";
+import { spawn } from "node:child_process";
+import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { setTimeout as sleep } from "node:timers/promises";
+import { fileURLToPath } from "node:url";
+import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { rig } from "./fixture.ts";
+
+/** The folder of the program. */
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+
+/** Runs a program in a terminal of its own and passes its keys and its output on. Node.js has no way to open a terminal. */
+const TERMINAL = `
+import fcntl, os, pty, select, struct, sys, termios
+pid, fd = pty.fork()
+if pid == 0:
+    os.execvp(sys.argv[1], sys.argv[1:])
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
+reading = [fd, 0]
+while True:
+    for one in select.select(reading, [], [])[0]:
+        try:
+            data = os.read(one, 65536)
+        except OSError:
+            data = b""
+        if one == 0 and not data:
+            reading.remove(0)
+        elif one == 0:
+            os.write(fd, data)
+        elif data:
+            os.write(1, data)
+        else:
+            sys.exit(os.waitstatus_to_exitcode(os.waitpid(pid, 0)[1]))
+`;
+
+/** Installs copies of this program under other versions, as install.sh lays them out, and points `current` at the first. */
+function install(t: TestContext, versions: string[]) {
+  const home = mkdtempSync(join(tmpdir(), "dgrm-renew-"));
+  t.after(() => rmSync(home, { recursive: true, force: true }));
+  for (const version of versions) {
+    for (const name of ["bin", "src", "extensions", "prompts"]) cpSync(join(ROOT, name), join(home, version, name), { recursive: true });
+    const about = JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8"));
+    writeFileSync(join(home, version, "package.json"), JSON.stringify({ ...about, version }));
+    symlinkSync(join(ROOT, "node_modules"), join(home, version, "node_modules"));
+  }
+  /** Makes one of them the installed version. */
+  const use = (version: string) => {
+    rmSync(join(home, "current"), { force: true });
+    symlinkSync(version, join(home, "current"));
+  };
+  use(versions[0]!);
+  return { home, use };
+}
+
+/** Waits until something is true. */
+async function until(true_: () => boolean, what: string, said: () => string): Promise<void> {
+  for (let i = 0; i < 1000 && !true_(); i++) await sleep(20);
+  assert.ok(true_(), `${what}\n${said().slice(-3000)}`);
+}
+
+test("renew: the newer version goes on in the same terminal, with the conversation and the text that was not sent", async (t) => {
+  const { home, use } = install(t, ["0.2.0", "0.2.1", "0.3.0"]);
+  const r = rig();
+  t.after(() => r.remove());
+  // It cannot start, as after a damaged download.
+  writeFileSync(join(home, "0.2.1", "src", "ui", "run.ts"), 'throw new Error("made-up damage");\n');
+  const pi = join(r.dir, "pi");
+  const fake = fileURLToPath(new URL("fake-rpc-pi.mjs", import.meta.url));
+  writeFileSync(pi, `#!/bin/sh\n[ "$1" = --version ] && echo 1.11.0 && exit\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o755 });
+  writeFileSync(join(r.dir, "session-1.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "made-up", cwd: r.dir })}\n`);
+
+  const env = { ...r.env, DOGR_PI: pi, DOGR_COMMANDER_CONFIG: "/nowhere/settings.json", XDG_STATE_HOME: join(r.dir, "state"), TERM: "xterm-256color" };
+  const child = spawn("python3", ["-c", TERMINAL, process.execPath, join(home, "current/bin/dgrm.js"), "--thinking", "low"], { env: env as NodeJS.ProcessEnv });
+  t.after(() => child.kill());
+  let written = "";
+  child.stdout.on("data", (data) => (written += data));
+  child.stderr.on("data", (data) => (written += data));
+  const ended = new Promise((resolve) => child.on("close", resolve));
+  const text = () => stripTerminalSequences(written);
+  const holder = () => JSON.parse(readFileSync(join(r.dir, "doc-dogr-pi-commander.json"), "utf8")).value.spaces["sp-home"];
+  /** How pi was started each time. */
+  const starts = () =>
+    readFileSync(join(r.dir, "rpc.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((record) => record.args);
+
+  await until(() => text().includes("dgrm 0.2.0 · first"), "the older version runs", text);
+  const { pid } = holder();
+  assert.deepEqual(readdirSync(join(home, "0.2.0", "users")), [String(pid)]);
+  assert.ok(!text().includes("is installed"));
+  child.stdin.write("half a text");
+
+  use("0.2.1");
+  await until(() => text().includes("dgrm 0.2.1 is installed. This window still runs 0.2.0."), "the update is seen", text);
+  child.stdin.write("\x12");
+  await until(() => text().includes("dgrm 0.2.1 does not start, so 0.2.0 goes on here."), "a version that cannot start is not taken", text);
+  assert.match(text(), /made-up damage/);
+  assert.equal(starts().length, 1);
+
+  use("0.3.0");
+  await until(() => text().includes("dgrm 0.3.0 is installed. This window still runs 0.2.0."), "the next update is seen", text);
+  written = "";
+  child.stdin.write("\x12");
+  await until(() => text().includes("dgrm 0.3.0 · first"), "the newer version runs", text);
+  await until(() => text().includes("half a text"), "the text is in the box again", text);
+  assert.equal(holder().pid, pid, "it is the same process");
+  const [before, after] = starts();
+  assert.deepEqual([before.renewed, after.renewed], [undefined, "1"]);
+  assert.ok(!before.args.includes("--session"));
+  assert.equal(after.args[after.args.indexOf("--session") + 1], join(r.dir, "session-1.jsonl"));
+  assert.equal(after.args[after.args.indexOf("--thinking") + 1], "low");
+  // Nobody uses the older ones any more.
+  assert.deepEqual(readdirSync(home).sort(), ["0.3.0", "current"]);
+
+  child.stdin.write("\x03\x04");
+  assert.equal(await ended, 0, text());
+  assert.equal(holder() ?? null, null);
+  assert.deepEqual(readdirSync(join(home, "0.3.0", "users")), []);
+});

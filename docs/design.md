@@ -161,6 +161,27 @@ A space and its commander belong together: what is bound is the **conversation**
 `dgrm` again, which took the space over and passed `--session`; after Ctrl+D a restart left a plain shell. The real pi 1.11.0 accepts
 the session file in `--mode rpc` and works in the folder of the session. Not checked: a real reboot of the computer, herdr-core.
 
+### Updates (owner's decision of 2026-12-25)
+
+A commander loads files long after its start: the worker extension and the prompts of every new agent. An update must not change them
+under it, and several commanders of different spaces can run at once. So nothing is replaced in place.
+
+| Part | How |
+|---|---|
+| Files | `install.sh` gives every version a folder and points the link `current` at the newest; `dgrm` on the `PATH` leads through it. |
+| Who uses a version | `dgrm` and every agent leave a file named after their process id in `users` of the version they run from. Their names in `ps` do not tell: pi sets its own. An older version goes when none of these processes runs. |
+| Notice | The window reads the installed version every five seconds, without the network, and shows a red line and the button "Restart dgrm (Ctrl+R)" when it is newer. An older installed version is no news. |
+| Restart | The new version is tried first (`dgrm --check` with the same Node.js); when it does not start, the old one stays and says why. While the commander works or a question is open the button waits, and a second press takes it back. |
+| The change | The window closes pi, gives the space back and becomes the new version (`execve`): the same process in the same terminal. `handover.json`, next to the tasks, carries the text that was not sent. |
+| After it | The agents never stopped. News that came during the change wakes the commander, other than after an ordinary start, which only shows it. |
+
+Version 0.1.0 has no button and lay in the folder itself; its files stay there. Every change that users get raises the version in
+`package.json`, because the version is all that Dogr Desktop and a running commander compare.
+
+**Checked** on 2026-12-25 by `test/renew.test.ts` with the real start command in a real terminal and stand-ins for pi and `dgrs`: a
+damaged version is refused, a good one takes over with the same process id, and the old folders are gone. Not checked: the change with
+a real model and real agents.
+
 ## 4. Scope (proposed)
 
 In Dogr a worktree is a space of its own. "Only its space" and "works with worktrees" therefore need one definition:

@@ -1,6 +1,6 @@
 // What brings the commander of a space back after it was ended: the conversation it had there, and the command to start it with.
 
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, rmSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Env } from "./backend.ts";
 import { folderOf } from "./conversation.ts";
@@ -11,6 +11,9 @@ export const NEW = "--new";
 
 /** Marks the file as ours and names its form. */
 const SCHEMA = "dogr-pi-commander.conversation/1";
+
+/** How long a newer version may take to come up and still count as the same commander, in milliseconds. */
+const RENEWED_WITHIN = 60_000;
 
 /** The options of pi that say which conversation is opened. */
 const CHOOSES = ["--session", "--continue"];
@@ -110,4 +113,45 @@ export function withConversation(options: string[], last?: string): string[] {
 // TEST:resume.test.ts[restartCommand]
 export function restartCommand(program: string, options: string[]): string[] {
   return [program, ...options.flatMap((option, at) => (REPEATED.includes(option) ? [option, options[at + 1]!] : []))];
+}
+
+/**
+ * Names the file that a commander leaves for the newer version that takes its place.
+ *
+ * @param env - the environment
+ * @param key - the key of the space
+ * @returns the path
+ */
+export function handoverFile(env: Env, key: string): string {
+  return join(tasksPlace(env, key), "handover.json");
+}
+
+/**
+ * Leaves for the newer version what only this process knows.
+ *
+ * @param file - the file of {@link handoverFile}
+ * @param draft - what the user typed and did not send
+ */
+// TEST:resume.test.ts[takeHandover]
+export function leaveHandover(file: string, draft: string): void {
+  mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+  replaceFile(file, { at: Date.now(), draft });
+}
+
+/**
+ * Takes what the version before left. It is gone then, so that it counts once.
+ *
+ * @param file - the file of {@link handoverFile}
+ * @returns the text the user did not send, and whether the change was just now; undefined when nothing was left
+ */
+// TEST:resume.test.ts[takeHandover]
+export function takeHandover(file: string): { draft: string; renewed: boolean } | undefined {
+  try {
+    const { at, draft } = JSON.parse(readFileSync(file, "utf8"));
+    rmSync(file);
+    // The new version may not have started, and this is a start by hand on another day. The text is still the user's.
+    return { draft: String(draft), renewed: Date.now() - at < RENEWED_WITHIN };
+  } catch {
+    return undefined;
+  }
 }

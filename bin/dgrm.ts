@@ -1,6 +1,6 @@
 // The start command, loaded by dgrm.js: claims the space of this terminal, runs pi as its commander, and gives the space back afterwards.
 
-import { spawn, spawnSync } from "node:child_process";
+import { execFile, spawn, spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
@@ -8,21 +8,36 @@ import { fileURLToPath } from "node:url";
 import { findBridge, isAntigravity } from "../src/antigravity.ts";
 import { type Claim, claimSpace, releaseSpace } from "../src/claim.ts";
 import { processRuns } from "../src/crew.ts";
-import { OLDEST_PI, handOver, isSupportedPi, piArguments, withPreferred } from "../src/launch.ts";
-import { conversationFile, conversationsPlace, lastConversation, rememberConversation, restartCommand, takeNew, withConversation } from "../src/resume.ts";
+import { OLDEST_PI, RENEWED_VAR, handOver, isSupportedPi, piArguments, withPreferred } from "../src/launch.ts";
+import {
+  conversationFile,
+  conversationsPlace,
+  handoverFile,
+  lastConversation,
+  leaveHandover,
+  rememberConversation,
+  restartCommand,
+  takeHandover,
+  takeNew,
+  withConversation,
+} from "../src/resume.ts";
 import { readSettings, settingsFile } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
-import type { runUi } from "../src/ui/run.ts";
+import type { Resume, runUi } from "../src/ui/run.ts";
+import { newerInstalled, removeUnused, startProgram, useVersion } from "../src/version.ts";
 
 /** Printed for `--help`. */
 const HELP = `Usage: dgrm [--provider NAME] [--model PATTERN] [--thinking LEVEL] [--new | --session ID | --continue]
+       dgrm --version | --check
 
 Starts the commander of the space this terminal is in. A space has at most one. It goes on with the last conversation it had in this
 space; --new begins another one. Without a model, --session or --continue among the options it takes the first model that was set for
 the commander.
 
 In a terminal it shows a window of its own: the conversation, buttons and a box for plain text. There are no commands in it. The
-models and the limits are set behind its "Models" button.
+models and the limits are set behind its "Models" button. After an update a red button there goes on with the new version.
+
+--version prints the version. --check says whether everything is there to start, and starts nothing.
 
 Environment:
   DOGR_DGRS               path of dgrs, when it is not found by itself
@@ -66,6 +81,34 @@ async function ownWindow(): Promise<typeof runUi> {
 }
 
 /**
+ * Makes sure that pi can be started and is new enough.
+ *
+ * @returns the program
+ * @throws Error when it is not
+ */
+function supportedPi(): string {
+  const program = process.env.DOGR_PI || "pi";
+  const asked = spawnSync(program, ["--version"], { encoding: "utf8", timeout: 20_000 });
+  if (asked.error) throw new Error(`pi cannot be started: ${asked.error.message}`);
+  if (!isSupportedPi(`${asked.stdout}${asked.stderr}`)) throw new Error(`pi ${OLDEST_PI} or newer is needed.`);
+  return program;
+}
+
+/**
+ * Finds out whether the installed version would start here, with this very Node.js.
+ *
+ * @returns what stands against it, or undefined
+ */
+// TEST:renew.test.ts
+function tryInstalled(): Promise<string | undefined> {
+  return new Promise((resolve) =>
+    execFile(process.execPath, [startProgram(), "--check"], { timeout: 30_000 }, (error, _stdout, stderr) =>
+      resolve(error ? stderr.trim() || error.message : undefined),
+    ),
+  );
+}
+
+/**
  * Does the whole job.
  *
  * @param extra - the options from the command line
@@ -76,6 +119,13 @@ async function main(extra: string[]): Promise<number> {
     process.stdout.write(HELP);
     return 0;
   }
+  if (extra[0] === "--check") {
+    supportedPi();
+    await ownWindow();
+    return 0;
+  }
+  // The window takes the token of the terminal out of the environment. A newer version that takes over needs it again.
+  const environment = { ...process.env };
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
   const settings = readSettings(settingsFile(process.env));
   // Without the extension the commander starts all the same: the switch is on the models page of its window.
@@ -90,10 +140,7 @@ async function main(extra: string[]): Promise<number> {
   build("", chosen);
 
   // Everything that can be refused is checked before the claim, so that a refusal leaves nothing behind.
-  const program = process.env.DOGR_PI || "pi";
-  const asked = spawnSync(program, ["--version"], { encoding: "utf8", timeout: 20_000 });
-  if (asked.error) throw new Error(`pi cannot be started: ${asked.error.message}`);
-  if (!isSupportedPi(`${asked.stdout}${asked.stderr}`)) throw new Error(`pi ${OLDEST_PI} or newer is needed.`);
+  const program = supportedPi();
   // Without a terminal pi runs with its own streams: there is nothing to tell the terminal and no way to ask pi for its session.
   const run: typeof runUi = process.stdin.isTTY && process.stdout.isTTY ? await ownWindow() : runPi;
 
@@ -106,23 +153,41 @@ async function main(extra: string[]): Promise<number> {
     // The time tells a commander from a later program with the same process id, as after a restart of the computer.
     async (holder) => processRuns(holder.pid, holder.since) && (await scope.terminalExists(holder.terminal)),
   );
+  const leave = useVersion();
+  let renewing = false;
+  let status: number;
   try {
+    removeUnused(processRuns);
     const file = conversationFile(process.env, scope.key);
+    const handover = handoverFile(process.env, scope.key);
+    const left = takeHandover(handover);
     const sessions = conversationsPlace(process.env, scope.key);
     // Made here, because what was said is for this user alone and pi would make the folder readable for everybody.
     mkdirSync(sessions, { recursive: true, mode: 0o700 });
     const args = build(sessions, withConversation(chosen, fresh ? undefined : lastConversation(file)));
-    const resume = {
-      argv: restartCommand(at("./dgrm.js"), options),
-      remember: (session: string) => rememberConversation(file, session),
+    const resume: Resume = {
+      argv: restartCommand(startProgram(), options),
+      remember: (session) => rememberConversation(file, session),
+      draft: left?.draft,
+      newer: newerInstalled,
+      tryNewer: tryInstalled,
+      renew: (draft) => {
+        leaveHandover(handover, draft);
+        renewing = true;
+      },
     };
-    return await run(program, args, { ...handOver(scope.home, mine.token), ...bridge?.env }, undefined, resume);
+    const env = { ...handOver(scope.home, mine.token), ...bridge?.env, ...(left?.renewed ? { [RENEWED_VAR]: "1" } : {}) };
+    status = await run(program, args, env, undefined, resume);
   } finally {
+    leave();
     await releaseSpace(scope.claimDoc(), mine.token).catch((error: Error) => {
       // Not fatal: the next commander sees that this process is gone and takes the space over.
       process.stderr.write(`dgrm: the space was not given back: ${error.message}\n`);
     });
   }
+  // The process stays and becomes the newer version, so the terminal and whoever started this command notice nothing.
+  if (renewing) process.execve!(process.execPath, [process.execPath, ...restartCommand(startProgram(), options)], environment);
+  return status;
 }
 
 main(process.argv.slice(2)).then(

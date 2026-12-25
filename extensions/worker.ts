@@ -8,6 +8,7 @@ import { judge } from "../src/guard.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { type Answer, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder } from "../src/tasks.ts";
+import { useVersion } from "../src/version.ts";
 import { oneLine } from "../src/world.ts";
 
 /** How often the agent looks for new orders, in milliseconds. */
@@ -274,6 +275,9 @@ export default function worker(pi: ExtensionAPI): void {
       }
     }
   };
+
+  // The files of this version stay while the agent runs, whatever version the commander changes to.
+  useVersion();
 
   pi.on("session_start", async (event, ctx) => {
     const session = ctx.sessionManager.getSessionFile();

@@ -11,6 +11,7 @@ import { fileURLToPath } from "node:url";
 import type { Env } from "../src/backend.ts";
 import { conversationFile, conversationsPlace, rememberConversation } from "../src/resume.ts";
 import { openScope } from "../src/scope.ts";
+import { VERSION } from "../src/version.ts";
 import { type Rig, rig } from "./fixture.ts";
 
 /** Starts dgrm and collects what it says until it ends. */
@@ -87,6 +88,8 @@ test("dgrm: a refusal leaves no claim behind", async () => {
   try {
     const old = await start({ ...r.env, FAKE_PI_VERSION: "1.10.0" }).ended;
     assert.match(old.said, /1\.11\.0 or newer/);
+    assert.match((await start({ ...r.env, FAKE_PI_VERSION: "1.10.0" }, ["--check"]).ended).said, /1\.11\.0 or newer/);
+    assert.deepEqual(await start(r.env, ["--check"]).ended, { code: 0, said: "" });
     assert.match((await start(r.env, ["--tools", "bash"]).ended).said, /not allowed/);
     assert.match((await start({ ...r.env, HC_TERMINAL_ID: "t5" }).ended).said, /no space/);
     assert.equal(existsSync(join(r.dir, "doc-dogr-pi-commander.json")), false);
@@ -101,6 +104,9 @@ test("old Node.js: one line says what is needed and which program was found", ()
     const pretend = `data:text/javascript,Object.defineProperty(process, "version", { value: "${version}" })`;
     const { status, stdout, stderr } = spawnSync(process.execPath, ["--import", pretend, program, "--help"], { encoding: "utf8" });
     assert.equal(status, works ? 0 : 1, version);
+    // The version is told in any case: Dogr Desktop compares it.
+    const asked = spawnSync(process.execPath, ["--import", pretend, program, "--version"], { encoding: "utf8" });
+    assert.deepEqual([asked.status, asked.stdout], [0, `dgrm ${VERSION}\n`]);
     if (works) assert.match(stdout, /^Usage: dgrm/);
     else assert.equal(stderr, `dgrm: Node.js 22.19.0 or newer is needed, but ${process.execPath} is ${version}.\n`);
   }

@@ -3,9 +3,10 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/mithyer/dogr-pi-commander/main/install.sh | sh
 #
-# A commit, tag or branch can be named after `sh -s --`; Dogr Desktop names a commit. The program goes into a folder of its own and
-# `dgrm` becomes a link to it. Nothing else changes: no shell profile is edited, and a `dgrm` that somebody else put there is left
-# alone.
+# A commit, tag or branch can be named after `sh -s --`; Dogr Desktop names a commit. Every version gets a folder of its own, the link
+# `current` beside them names the newest, and `dgrm` leads through it. So an update does not touch the files of a commander that runs;
+# `dgrm` removes older versions once nobody uses them. Nothing else changes: no shell profile is edited, and a `dgrm` that somebody
+# else put there is left alone.
 #
 # DGRM_HOME, DGRM_BIN and DGRM_ARCHIVE name other places for the program, the link and the download.
 # TEST:install.test.ts
@@ -24,6 +25,7 @@ main() {
   bin=${DGRM_BIN:-"$HOME/.local/bin"}
   archive=${DGRM_ARCHIVE:-"https://codeload.github.com/mithyer/dogr-pi-commander/tar.gz/$ref"}
   link=$bin/dgrm
+  program=$home/current/bin/dgrm.js
 
   case $ref in *[!A-Za-z0-9._-]*) fail "\"$ref\" is not the name of a commit, tag or branch." ;; esac
   for tool in node npm curl tar; do
@@ -31,28 +33,42 @@ main() {
   done
   node -e 'const [major, minor] = process.versions.node.split(".").map(Number); process.exit(major > 22 || (major === 22 && minor >= 19) ? 0 : 1)' ||
     fail "Node.js 22.19.0 or newer is needed, but $(command -v node) is $(node --version)."
+  # Version 0.1.0 lay in the folder itself. Its files stay, because a commander may still run from them.
   if [ -e "$link" ] || [ -L "$link" ]; then
-    [ "$(readlink "$link" || true)" = "$home/bin/dgrm.js" ] || fail "$link is something else. Move it away first."
+    case $(readlink "$link" || true) in
+      "$program" | "$home/bin/dgrm.js") ;;
+      *) fail "$link is something else. Move it away first." ;;
+    esac
   fi
-  if [ -e "$home" ] && [ ! -f "$home/bin/dgrm.js" ]; then fail "$home exists and holds something else."; fi
+  if [ -e "$home" ] && [ ! -L "$home/current" ] && [ ! -f "$home/bin/dgrm.js" ]; then fail "$home exists and holds something else."; fi
 
-  mkdir -p "$(dirname "$home")" "$bin"
-  # Built beside the present installation, which stays until the new one is complete.
-  new=$(mktemp -d "$home.new.XXXXXX")
-  old=$home.old.$$
-  trap 'rm -rf "$new" "$new.tar.gz"' EXIT
+  mkdir -p "$home" "$bin"
+  # Built beside the present versions, which stay as they are until the new one is complete.
+  new=$(mktemp -d "$home/new.XXXXXX")
+  old=$new.old
+  # The folder itself goes again when the first installation fails; rmdir leaves one that holds something.
+  trap 'rm -rf "$new" "$new.tar.gz"; rmdir "$home" 2>/dev/null || true' EXIT
   curl -fsSL "$archive" -o "$new.tar.gz" || fail "the download of $archive failed."
   tar -xzf "$new.tar.gz" -C "$new" --strip-components 1
   (cd "$new" && npm ci --omit=dev --ignore-scripts --no-audit --no-fund) || fail "npm could not install the packages."
   chmod 755 "$new" "$new/bin/dgrm.js" "$new/bin/dgrm-agy.ts"
   node "$new/bin/dgrm.js" --help >/dev/null || fail "the downloaded program does not start."
+  version=$(node "$new/bin/dgrm.js" --version) || fail "the downloaded program does not tell its version."
+  version=${version#dgrm }
+  # It becomes the name of a folder.
+  case $version in "" | .* | *[!0-9.]*) fail "\"$version\" is not a version." ;; esac
 
-  if [ -e "$home" ]; then mv "$home" "$old"; fi
-  mv "$new" "$home"
+  if [ -e "$home/$version" ]; then
+    # The same version once more, for example to repair it. Who uses it has to stay known.
+    mv "$home/$version" "$old"
+    if [ -d "$old/users" ]; then mv "$old/users" "$new/users"; fi
+  fi
+  mv "$new" "$home/$version"
   rm -rf "$old"
-  ln -sfn "$home/bin/dgrm.js" "$link"
+  ln -sfn "$version" "$home/current"
+  ln -sfn "$program" "$link"
 
-  echo "dgrm is installed in $home, as $link."
+  echo "dgrm $version is installed in $home, as $link."
   case ":$PATH:" in
     *":$bin:"*) ;;
     *) echo "$bin is not on the PATH. Add it in the profile of your login shell, for example ~/.zprofile." ;;

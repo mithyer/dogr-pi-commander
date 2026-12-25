@@ -10,7 +10,7 @@ const say = (text) => {
   send({ type: "agent_settled" });
 };
 
-note({ args: process.argv.slice(2) });
+note({ args: process.argv.slice(2), renewed: process.env.DOGR_COMMANDER_RENEWED });
 let rest = "";
 /** How many conversations there were. */
 let sessions = 1;
@@ -37,6 +37,8 @@ process.stdin.on("data", (piece) => {
       send({ type: "extension_ui_request", id: "q1", method: "confirm", title: "New branch", message: "Switch anyway?" });
     } else if (record.type === "prompt") {
       send({ type: "agent_start" });
+      // Work that goes on until the next prompt.
+      if (record.message === "work") continue;
       if (record.message === "fail over") model = { provider: "local", id: "second" };
       say(`Heard ${record.message.trim()}.`);
     }

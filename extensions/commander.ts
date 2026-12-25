@@ -10,7 +10,7 @@ import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, u
 import { type AgentFacts, Crew, type News } from "../src/crew.ts";
 import type { Undecided } from "../src/review.ts";
 import { within } from "../src/guard.ts";
-import { takeOver } from "../src/launch.ts";
+import { RENEWED_VAR, takeOver } from "../src/launch.ts";
 import { type Near, around, nameSpace } from "../src/neighbors.ts";
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
 import { type Choice, ROLES, type Role, debuggerIncomplete, distinct, isModelName, orderFor, readSettings, settingsFile, settingsText } from "../src/roles.ts";
@@ -45,6 +45,9 @@ const LOOK_EVERY = 1_000;
 
 /** How long the watch waits before it tries again to open a space that could not be opened, in milliseconds. */
 const OPEN_AGAIN_AFTER = 5_000;
+
+/** What the model is told when a newer version took over before it could answer the last news. */
+const RENEWED = "[note of dgrm, not a message of the user] dgrm was restarted to update it. Go on with the news above.";
 
 /** The time limit that counts while the settings cannot be read. */
 const LATE_WITHOUT_SETTINGS = { minutes: 30 };
@@ -333,7 +336,7 @@ export default function commander(pi: ExtensionAPI): void {
       if (wake && news.undecided) toDecide.add(news.agent.task);
       const { agent, outcome, late, question } = news;
       // The content is written for the model; the window of the commander words these facts for the user.
-      const details = { task: agent.task, role: agent.role, title: agent.title, state: agent.state, outcome, late, question };
+      const details = { task: agent.task, role: agent.role, title: agent.title, state: agent.state, outcome, late, question, wake };
       pi.sendMessage(
         { customType: "agent-news", content: tell(news), display: true, details },
         wake ? { triggerTurn: true, deliverAs: "followUp" } : {},
@@ -361,8 +364,17 @@ export default function commander(pi: ExtensionAPI): void {
         if (name === undefined) {
           const found = (await scope.status()).name;
           crew.prune();
-          // What happened while no commander ran is only shown: opening one must not start work, or cost, by itself.
-          look(found, crew, ctx, false);
+          // TEST:extension.test.ts[renewed]
+          // What happened while no commander ran is only shown: opening one must not start work, or cost, by itself. After the change to
+          // a newer version the commander never stopped working, so it goes on with it.
+          const renewed = process.env[RENEWED_VAR] !== undefined;
+          delete process.env[RENEWED_VAR];
+          // News that came while the older version closed may stand in the conversation without an answer.
+          const last = renewed ? ctx.sessionManager.getBranch().findLast(({ type }) => type === "message" || type === "custom_message") : undefined;
+          look(found, crew, ctx, renewed);
+          if (last?.type === "custom_message" && (last.details as { wake?: boolean } | undefined)?.wake) {
+            pi.sendMessage({ customType: "commander-renewed", content: RENEWED, display: false }, { triggerTurn: true, deliverAs: "followUp" });
+          }
           name = found;
           nameSpace(process.env, scope.key, found);
         } else {

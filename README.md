@@ -34,8 +34,11 @@ curl -fsSL https://raw.githubusercontent.com/mithyer/dogr-pi-commander/main/inst
 dgrm
 ```
 
-[install.sh](install.sh) puts the program into `~/.local/share/dogr-pi-commander` and links `~/.local/bin/dgrm` to it; run it again
-to update. It edits no shell profile. `~/.local/bin` has to be on the `PATH` of your login shell; Dogr Desktop looks for `dgrm`,
+[install.sh](install.sh) puts the program into a folder of its version in `~/.local/share/dogr-pi-commander` and links
+`~/.local/bin/dgrm` to it; run it again to update. A commander that runs meanwhile keeps its old files and shows a red button,
+"Restart dgrm": it goes on with the new version in the same terminal, with the same conversation, the text you had not sent and its
+agents. Versions that nobody uses any more are removed. `dgrm --version` tells which one is installed. The script edits no shell
+profile. `~/.local/bin` has to be on the `PATH` of your login shell; Dogr Desktop looks for `dgrm`,
 `node` and `pi` there, too. From a clone instead: `npm install --omit=dev --ignore-scripts` and link `bin/dgrm.js` yourself.
 
 `dgrm --help` lists the options. Close the commander with Ctrl+D (or Ctrl+C twice) and the space is free again. The start command

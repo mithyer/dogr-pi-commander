@@ -5,7 +5,7 @@ import { type TestContext, test } from "node:test";
 import commander, { describe, tell } from "../extensions/commander.ts";
 import { claimSpace } from "../src/claim.ts";
 import { type AgentFacts, Crew } from "../src/crew.ts";
-import { handOver } from "../src/launch.ts";
+import { RENEWED_VAR, handOver } from "../src/launch.ts";
 import { nameSpace } from "../src/neighbors.ts";
 import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
@@ -172,6 +172,38 @@ async function inSpace(t: TestContext, settings: { roles?: Record<string, { mode
   const start = (role: string, instruction: string, more: object = {}) => call("agent_start", { role, title: "made-up", instruction, ...more });
   return { ...pi, r, scope, file, ctx, user, asked, menus, notified, statuses, show, call, start };
 }
+
+test("renewed: a commander that took over from an older version goes on; one that was opened only shows", async (t) => {
+  const { start, handlers, ctx, sent, details, r, scope } = await inSpace(t, {});
+  /** Opens the space again, with this at the end of the conversation. */
+  const again = async (renewed: boolean, ...branch: object[]) => {
+    await handlers.get("session_shutdown")!({});
+    sent.length = details.length = 0;
+    if (renewed) process.env[RENEWED_VAR] = "1";
+    await handlers.get("session_start")!({}, { ...ctx, sessionManager: { getBranch: () => branch } });
+    // What this process starts later is not told.
+    assert.equal(process.env[RENEWED_VAR], undefined);
+  };
+  await handlers.get("session_shutdown")!({});
+  for (const [id, renewed] of [["c1", false], ["c2", true]] as const) {
+    await start("coder", "report");
+    const task = new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+    await until(() => task.notes().some((note) => note.kind === "rest"));
+    await again(renewed);
+    await until(() => sent.length);
+    assert.match(sent[0]!, /handed in/);
+    assert.equal(details[0].wake, renewed);
+  }
+
+  const news = { type: "custom_message", details: { wake: true } };
+  await again(true, { type: "message" }, news, { type: "model_change" });
+  await until(() => sent.length);
+  assert.match(sent[0]!, /Go on with the news above/);
+  for (const [renewed, ...branch] of [[true, news, { type: "message" }], [true, { ...news, details: { wake: false } }], [false, news]] as const) {
+    await again(renewed, ...branch);
+    assert.deepEqual(sent, []);
+  }
+});
 
 test("dogr-backend: an agent is started, read and ended, and every command names that backend", async (t) => {
   const { start, call, r, sent } = await inSpace(t, {}, { backend: "dogr-backend" });

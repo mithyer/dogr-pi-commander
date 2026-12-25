@@ -1,14 +1,14 @@
 // Runs the commander in its own window: pi works as a child without a screen (`--mode rpc`), and this program draws.
 
 import { spawn } from "node:child_process";
-import { readFileSync } from "node:fs";
 import { constants, homedir } from "node:os";
 import { StringDecoder } from "node:string_decoder";
 import { type Terminal, formatProgramResume, formatProgramResumeClear, takeProgramResumeToken } from "@earendil-works/pi-tui";
 import { findBridge } from "../antigravity.ts";
 import { folderOf } from "../conversation.ts";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
-import { Screen } from "./screen.ts";
+import { VERSION } from "../version.ts";
+import { type Renewal, Screen } from "./screen.ts";
 import { type PiRecord, Talk, clean } from "./talk.ts";
 
 /** How long pi gets to end by itself before it is ended, in milliseconds. */
@@ -17,15 +17,23 @@ const END_WITHIN = 5000;
 /** How much of what pi writes beside its records is kept, to say why it ended. */
 const KEPT = 2000;
 
-/** The version of this program. */
-const VERSION: string = JSON.parse(readFileSync(new URL("../../package.json", import.meta.url), "utf8")).version;
+/** The time between two looks for a newer version, in milliseconds. */
+const LOOK_EVERY = 5000;
 
-/** What lets the commander come back as it was after its terminal restarted. */
+/** What lets the commander come back as it was, after its terminal restarted or as a newer version. */
 export interface Resume {
   /** The command that starts this commander again. */
   argv: string[];
   /** Keeps the session file of the conversation that runs now. */
   remember(session: string): void;
+  /** What the user had typed when this version took over from the one before. */
+  draft?: string;
+  /** Names the installed version when it is newer than this one. */
+  newer(): string | undefined;
+  /** Finds out whether that version would start; gives what stands against it. */
+  tryNewer(): Promise<string | undefined>;
+  /** Has that version take over once this window is closed. It gets what the user typed and did not send. */
+  renew(draft: string): void;
 }
 
 /**
@@ -145,11 +153,50 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
       talk.answered(question, choice.label);
       screen.update();
     };
-    const screen = new Screen(
+    /** Whether the user said something that pi has not begun to work on. */
+    let asked = false;
+    /** How far the change to a newer version is. */
+    let renewal: Renewal | undefined;
+    const showRenewal = (next?: Renewal) => {
+      renewal = next;
+      screen.renewal = next;
+      screen.update();
+    };
+    /** Looks whether a newer version was installed. While the user waits for one, that one stays named. */
+    const look = () => {
+      if (renewal && renewal.step !== "offered") return;
+      const version = resume?.newer();
+      if (version !== renewal?.version) showRenewal(version ? { version, step: "offered" } : undefined);
+    };
+    /** Gives the place to the newer version as soon as nothing is under way. */
+    const renewWhenIdle = () => {
+      if (renewal?.step !== "waiting" || talk.busy || asked || talk.questions.length || ending) return;
+      try {
+        resume!.renew(screen.draft);
+      } catch (error) {
+        talk.note(`dgrm could not restart: ${clean((error as Error).message)}`, "error");
+        return showRenewal({ ...renewal, step: "offered" });
+      }
+      // The terminal keeps its command: should the change fail, a restart of the terminal still brings the commander back.
+      quit();
+    };
+    const screen: Screen = new Screen(
       talk,
       {
+        renew: async () => {
+          if (!renewal || renewal.step === "trying") return;
+          if (renewal.step === "waiting") return showRenewal({ ...renewal, step: "offered" });
+          const { version } = renewal;
+          showRenewal({ version, step: "trying" });
+          const problem = await resume!.tryNewer();
+          if (ending) return;
+          if (problem) talk.note(`dgrm ${version} does not start, so ${VERSION} goes on here. ${clean(problem)}`, "error");
+          showRenewal({ version, step: problem ? "offered" : "waiting" });
+          renewWhenIdle();
+        },
         say: (text) => {
           talk.said(text);
+          asked = !talk.busy;
           // While the commander works the text steers it; otherwise it starts a run.
           send({ id: "say", type: "prompt", message: asText(text), streamingBehavior: "steer" });
           screen.update();
@@ -216,6 +263,7 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
     child.stdout.on(
       "data",
       records((record) => {
+        if (record.type === "agent_start" || (record.command === "prompt" && !record.success)) asked = false;
         if (record.type === "response") {
           if (forModels(record)) {
             // Shown on the page already.
@@ -232,6 +280,7 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
           if (reply) send(reply);
         }
         screen.update();
+        renewWhenIdle();
       }),
     );
     child.stderr.on("data", (piece) => (said = (said + piece).slice(-KEPT)));
@@ -243,11 +292,14 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
     // The terminal is raw, so Ctrl-C arrives as a key. A signal from outside closes the window and ends pi.
     for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"] as const) process.on(signal, quit);
 
+    const looking = setInterval(look, LOOK_EVERY);
     child.on("error", (error) => {
+      clearInterval(looking);
       close();
       reject(error);
     });
     child.on("close", (code, signal) => {
+      clearInterval(looking);
       close();
       const status = code ?? 128 + (signal ? constants.signals[signal] : 0);
       if (!ending && status !== 0 && said) process.stderr.write(`${clean(said)}\n`);
@@ -256,7 +308,9 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
 
     tellTerminal(resume?.argv);
     describe();
+    if (resume?.draft) screen.draft = resume.draft;
     screen.start();
+    look();
     // What an earlier conversation held, when pi goes on with one.
     send({ id: "history", type: "get_messages" });
     askState();
