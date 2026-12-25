@@ -80,8 +80,8 @@ test("switched on: nobody gets a plugin by itself, and the commander and its age
 const work: Work = { role: "coder", folder: "/made-up/app", state: "/made-up/state", pi: "/made-up/pi" };
 
 /** Says what happens to a call of a plugin's tool: `run`, `ask` or `refuse`. */
-const outcome = (plugin: Plugin, tool: string, input: Record<string, unknown> = {}) => {
-  const verdict = judgePlugin(plugin, tool, input, work);
+const outcome = (plugin: Plugin, tool: string, input: Record<string, unknown> = {}, by = work) => {
+  const verdict = judgePlugin(plugin, tool, input, by);
   return !verdict ? "run" : "ask" in verdict ? "ask" : "refuse";
 };
 
@@ -104,6 +104,40 @@ test("judge: tools that were tried run, unless a call goes further than the sear
   for (const path of [undefined, "", "src/", "*.ts", "src/**/*.cc", "{src,lib}/**"]) assert.equal(outcome(files, "ffgrep", { pattern: "a", path }), "run", String(path));
   for (const path of ["../other/**", "/etc/*", "~/Documents"]) assert.equal(outcome(files, "fffind", { pattern: "a", path }), "ask", path);
   assert.equal(outcome(files, "ffgrep", { pattern: "a", path: "~/.ssh/*" }), "refuse");
+});
+
+test("context-mode: a shell command counts like one of the agent's own shell, also in a folder below the top", (t) => {
+  const { env } = home(t, ["npm:context-mode"], [`${NPM}/context-mode`]);
+  const [plugin] = installedPlugins(env) as [Plugin];
+  const planner: Work = { ...work, role: "planner" };
+  const run = (code: string, more: object = {}, by = work) => outcome(plugin, "ctx_execute", { language: "shell", code, ...more }, by);
+  assert.deepEqual([run("npm test"), run("curl https://example.com"), run("git push")], ["run", "ask", "refuse"]);
+  assert.deepEqual([run("git log -3", {}, planner), run("npm test", {}, planner), run("touch a", {}, planner)], ["run", "ask", "refuse"]);
+  const withFile = (file: string) => run("wc -l < $CTX_FILE", { file });
+  assert.deepEqual(["a.txt", "../b.txt", join(homedir(), ".ssh/id_made_up")].map(withFile), ["run", "ask", "refuse"]);
+  assert.equal(run("npm test", { background: true }), "ask");
+  // Another language is no shell: `a > b` writes nothing there, but nobody can tell what the code does.
+  assert.equal(run("print(a > b)", { language: "python" }, planner), "ask");
+  assert.equal(run("git push", { language: "fish" }), "refuse");
+  const batch = (...commands: string[]) => outcome(plugin, "ctx_batch", { commands, queries: ["a"] });
+  assert.equal(batch("ls", "git log"), "run");
+  assert.equal(batch("ls", "curl example.com"), "ask");
+  assert.equal(batch("curl example.com", "git push"), "refuse");
+
+  // What the agent kept itself is free, the user's other sessions are not.
+  const searches = [{ scope: "session" }, { scope: "project" }, {}].map((input) => outcome(plugin, "ctx_search", input));
+  assert.deepEqual(searches, ["run", "refuse", "refuse"]);
+  assert.deepEqual([{}, { seq: 3 }, { session: "x" }].map((input) => outcome(plugin, "ctx_resume", input)), ["run", "run", "ask"]);
+  assert.equal(outcome(plugin, "ctx_purge", { project: true }), "ask");
+
+  // The plugin runs commands at the top of the repository. From there `b.txt` is not in the work folder.
+  const top = mkdtempSync(join(homedir(), ".dgrm-test-"));
+  t.after(() => rmSync(top, { recursive: true, force: true }));
+  mkdirSync(join(top, ".git"));
+  mkdirSync(join(top, "part"));
+  const below: Work = { ...work, folder: join(top, "part") };
+  assert.deepEqual([run("cat part/a.txt", { file: "part/a.txt" }, below), run("ls", { file: "b.txt" }, below)], ["run", "ask"]);
+  assert.equal(run("rm ../b.txt", {}, below), "refuse");
 });
 
 test("judge: any other tool is asked about, and brings nothing that nobody can allow", () => {

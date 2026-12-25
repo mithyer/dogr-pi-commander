@@ -154,6 +154,8 @@ first; each plugin has one switch for the commander and one for its agents.
 - These tools were tried with the rules of `dgrm` and run without a question: searching the web and reading pages (`pi-web-access`), and
   finding files and text in the project (`@ff-labs/pi-fff`). A page behind your login, a file of this computer that would be handed to a
   service, or a search outside the project is asked about.
+- A shell command that goes through `context-mode` follows the same rules as one in the agent's own shell. For the commander itself that
+  means it may read, and you are asked about the rest. Code in another language is always asked about.
 - Every call of any other tool is asked about first, however harmless it is. What nobody may allow, such as `git push`, is also refused
   in the text of a command that such a tool would run.
 - The rules look at what a tool is called with, not at what the plugin does. A plugin is a program with your rights: switch on only what

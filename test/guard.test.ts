@@ -180,7 +180,8 @@ test("commands: those that leave the task are refused", () => {
 test("rtk: the command behind it counts, however it is started", () => {
   for (const command of [
     ...["rtk git push", "rtk -v git push origin main", "rtk run git push", "rtk proxy git push", "rtk proxy dgrs shell ls"],
-    ...["rtk err git push", "rtk err 'git push'", "rtk test bash -c 'git push'", "rtk summary \"npm test && git push\"", "npm test && rtk git push"],
+    ...["rtk err git push", "rtk err 'git push'", "rtk test bash -c 'git push'", "rtk summary \"npm test && git push\""],
+    "npm test && rtk git push",
   ]) {
     assert.equal(outcome("bash", { command }), "refuse", command);
   }
@@ -304,14 +305,66 @@ test("split: quotes, escapes and brackets", () => {
   assert.deepEqual(splitCommands("a 'open"), [["a", "open"]]);
 });
 
-test("planner: writes its plan and nothing else, and has no shell", () => {
+test("planner: writes its plan and nothing else", () => {
   const task = { role: "planner", folder: WORK, plan: "/made-up/state/p1/plan.md" } as const;
   assert.equal(outcome("write", { path: task.plan }, task), "run");
   assert.equal(outcome("read", { path: "src/a.ts" }, task), "run");
   for (const path of ["src/a.ts", "plan.md", "/made-up/state/p1/task.json"]) assert.ok(refuse("edit", { path }, task), path);
-  assert.ok(refuse("bash", { command: "ls" }, task));
   assert.ok(refuse("write", { path: "a" }, { role: "planner", folder: WORK }), "without a plan file nothing can be written");
-  assert.ok(!agentTools("planner").includes("bash") && agentTools("debugger").includes("bash"));
+});
+
+/** What a planner may run by itself, what somebody has to allow, and what is refused. */
+const LOOKS: Record<"run" | "ask" | "refuse", string[]> = {
+  run: [
+    ...["git log --oneline -5", "git diff main...HEAD --stat", "git show HEAD:src/a.ts | head -50", "git branch -a"],
+    "git merge-tree main other",
+    ...["git grep -n 'a > b' other -- src", "git -c color.ui=never log -1", "git --no-pager log -1", "GIT_PAGER=cat git log -1"],
+    "git stash list",
+    "B=$(git merge-base main HEAD); git diff $B --stat",
+    'echo "changed: $(git diff --name-only "$(git merge-base main HEAD)" | wc -l)"',
+    'for f in a.ts b.ts; do echo "== $f"; git show "other:$f" 2>/dev/null | wc -l; done',
+    'n(){ git grep -c "$1" other -- src | wc -l; }; n foo; n bar',
+    "git log --format='%h|%s' | while IFS='|' read -r h s; do echo ${h%%|*} $s; done",
+    ...["ls -la src; cat a.txt 2>/dev/null", "grep -rn x src 2>&1 | head", "wc -l < a.txt", "echo $((1 + 2))", "[ -f a.txt ] && cat a.txt"],
+    ...["sed -n '1,20p' src/a.ts", "sed -E 's/(a|w)+/e/g; /^$/d' a.txt", "sed -n -e '/from/,/to/p' a.txt", "sed y/ab/cd/ a.txt"],
+    ...["awk -F: '$2 > 3 {print $1}' a.txt", `awk '{print $1 " -> " $2}' a.txt`, "sort -u a.txt | uniq -c | sort -rn"],
+    ...["find . -name '*.ts' | xargs grep -l x", "find . -name x -exec grep -l y {} +", "xargs -n 1 git show < list", "timeout 5 git log"],
+    ...["wc -l src/{a,b}.ts", "git show other:src/{SendCmd,ReceiveCmd}.java", "for i in {1..3}; do echo $i; done", "echo '{a,b}'"],
+    ...["A=main B=other; git diff $A $B", "f(){ local a=1 b; echo $a; }; f x", "gh pr view 3", "gh api repos/x/y/pulls"],
+    ...["rtk git log -3", "rtk grep x src", "bash -c 'git log | head'", "set -euo pipefail; git status", "command -v node"],
+    "cat /tmp/made-up-note",
+  ],
+  ask: [
+    ...["npm test", "node a.js", "python3 -c 'print(1)'", "make", "bash scripts/a.sh", "./a.sh", "$X a", "made-up-program"],
+    ...[`awk '{print > "b"}' a.txt`, `awk '{print | "sh"}' a.txt`, `awk 'BEGIN{system("touch b")}'`, "awk -f a.awk b"],
+    `awk '/"/{print > "b"}' a.txt`,
+    ...["sed -n 'w b' a.txt", "sed 's/a/b/w c' a.txt", "sed 's/a/touch b/e' a.txt", "sed -f a.sed b"],
+    ...["sort -o a.txt a.txt", "rg --pre ./a.sh x", "uniq a.txt b.txt", "find . -exec ./a.sh {} ';'", "xargs ./a.sh"],
+    ...["git -c core.fsmonitor=./a.sh status", "GIT_EXTERNAL_DIFF=./a.sh git diff", "PATH=.:$PATH ls", "export PATH=."],
+    ...["declare -x PAGER=./a.sh", "git grep -O./a.sh x"],
+    ...["git fetch", "git gc", "curl https://example.com", "cat ../other/a.txt", "cd .. && ls other"],
+  ],
+  refuse: [
+    ...["echo x > a.txt", "git log >> a.txt", "echo x > /tmp/made-up-note", "cat a | tee b", "rm a.txt", "rm -rf /tmp/made-up-scratch"],
+    ...["mkdir x", "mv a b"],
+    ...["git add .", "git commit -m x", "git checkout main", "git switch main", "git reset", "git stash", "git branch new", "git pull"],
+    "git push",
+    ...["git diff --output=a.txt", "git archive -o a.zip HEAD", "git config a.b c", "git worktree add ../x"],
+    ...["sed -i '' s/a/b/ a.txt", "sed -Ei s/a/b/ a.txt", "find . -name x -delete", "find . -exec rm {} +"],
+    "find . -exec ls {} ';' -exec rm {} ';'",
+    ...["n(){ rm a.txt; }; n", "function n { rm a.txt; }; n", "echo $(touch a)", 'echo "$(touch a)"', "x=$(rm a.txt)", "xargs rm"],
+    ...["xargs -n 1 touch", "env touch a"],
+    ...["npm install", "npm ci", "brew install x", "pip install x", "rtk rm a.txt", "bash -c 'touch a'", "eval 'touch a'"],
+    "if true; then touch a; fi",
+    ...["cat ~/.ssh/id_rsa", "cat ~/{.ssh/id_rsa,a.txt}", "{git,push}", "sudo ls", "dgrs shell ls"],
+  ],
+};
+
+test("planner's shell: what only reads runs, what changes something is refused, and the rest is asked about", () => {
+  const task = { role: "planner", folder: WORK, plan: "/made-up/state/p1/plan.md" } as const;
+  for (const [wanted, commands] of Object.entries(LOOKS)) {
+    for (const command of commands) assert.equal(outcome("bash", { command }, task), wanted, command);
+  }
 });
 
 test("git data: neither another spelling nor a link reaches it, in a folder that exists", (t) => {

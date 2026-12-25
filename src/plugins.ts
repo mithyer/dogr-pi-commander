@@ -3,9 +3,9 @@
 
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
-import { isAbsolute, join, resolve } from "node:path";
+import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { Env } from "./backend.ts";
-import { type Verdict, type Work, judge, judgeRead, refusedCommand, within } from "./guard.ts";
+import { type Verdict, type Work, judge, judgeRead, judgeShell, refusedCommand, within } from "./guard.ts";
 import { type PluginUser, readSettings, settingsFile } from "./roles.ts";
 
 /** Says what stands against one call of a tool that was tried; nothing when it may run. */
@@ -52,6 +52,46 @@ const search: Check = ({ workflow }) =>
 /** A search among files may begin where the agent may read. A pattern counts up to its first special character. */
 const files: Check = ({ path }, work) => judgeRead(String(path ?? "").split(/[*?[{]/)[0]!.trim() || ".", work);
 
+/** What context-mode calls the languages that are a shell. */
+const SHELLS = new Set(["shell", "sh", "bash", "zsh", "dash", "ksh"]);
+
+/** Finds the folder in which context-mode runs commands: the top of the repository, also for an agent that works further down. */
+function top(folder: string): string {
+  for (let at = folder; ; at = dirname(at)) {
+    if (existsSync(join(at, ".git"))) return at;
+    if (dirname(at) === at) return folder;
+  }
+}
+
+/** Picks the verdict that counts for several parts of one call: a refusal before a question. */
+const strictest = (verdicts: (Verdict | undefined)[]) => verdicts.find((each) => each && "refuse" in each) ?? verdicts.find(Boolean);
+
+/** A command counts like one of the agent's own shell. What code in another language does cannot be told. */
+const execute: Check = ({ language, code, file, background }, work) => {
+  const start = top(work.folder);
+  const text = String(code ?? "");
+  if (!SHELLS.has(String(language))) {
+    const refuse = refusedCommand(text, work);
+    return refuse ? { refuse } : { ask: `Nobody can tell what this code in ${String(language).slice(0, 20)} does.` };
+  }
+  return strictest([
+    judgeShell(text, work, start),
+    file === undefined ? undefined : judgeRead(resolve(start, String(file)), work),
+    background ? { ask: "It would go on running after the call." } : undefined,
+  ]);
+};
+
+/** Several commands, each like one of the agent's own shell. */
+const batch: Check = ({ commands }, work) =>
+  strictest((Array.isArray(commands) ? commands : [commands]).map((each) => judgeShell(String(each ?? ""), work, top(work.folder))));
+
+/** What the agent kept itself is free. Every wider search also finds what the user said and did in other sessions. */
+const kept: Check = ({ scope }) =>
+  scope === "session" ? undefined : { refuse: 'This also searches other sessions of the user. Call it with scope "session".' };
+
+/** Without a name it is about the agent's own session. */
+const resume: Check = ({ session }) => (session ? { ask: "It reads another session of the user." } : undefined);
+
 /** What is known about some plugins. A tool belongs into `free` only after it was tried, see docs/design.md. */
 const KNOWN: Record<string, { note: string; free?: Record<string, Check> }> = {
   "pi-web-access": {
@@ -59,7 +99,10 @@ const KNOWN: Record<string, { note: string; free?: Record<string, Check> }> = {
     free: { web_search: search, source_check: () => undefined, fetch_content: pages, get_search_content: () => undefined },
   },
   "@ff-labs/pi-fff": { note: "Finds files and text in the project, without asking.", free: { ffgrep: files, fffind: files } },
-  "context-mode": { note: "Can run any command, so every call of its tools is asked about first." },
+  "context-mode": {
+    note: "Keeps long output out of the conversation. Its shell commands follow the rules of an agent's own shell; other code is asked.",
+    free: { ctx_execute: execute, ctx_batch: batch, ctx_search: kept, ctx_resume: resume },
+  },
   "pi-mcp-adapter": { note: "Brings the tools of your MCP servers. Every call is asked about first." },
   "@narumitw/pi-lsp": { note: "Asks language servers about mistakes and can repair them. Every call is asked about first." },
   "@juicesharp/rpiv-ask-user-question": { note: "Lets a model ask you a question; an agent waits in its pane for your answer. Every call is asked about first." },

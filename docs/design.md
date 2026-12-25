@@ -57,11 +57,22 @@ with an `-e` of its own.
 | Question | Answer |
 |---|---|
 | Whose tool is it? | pi names the file a tool comes from. A tool from the folder of a plugin is judged as that plugin's, whatever it is called, also when it takes the place of a tool of pi. |
-| Which tools run without a question? | Those in the table `KNOWN`, each with a check of its parameters. A tool belongs there only after it was read and tried: it must not write, run commands or hand over files. |
+| Which tools run without a question? | Those in the table `KNOWN`, each with a check of its parameters. A tool belongs there only after it was read and tried: it must not write or hand over files, and a command it runs is judged like one of the agent's own shell. |
 | Everything else | Asked about at every call: the commander decides for its agents, the user for the commander. Texts under a name such as `command` or `code` are judged as commands before that, so that nobody is asked about something that is refused anyway. |
 | Which tools of pi does an agent have then? | The same as before. `--tools` would need the names of the plugin's tools, so with plugins the worker extension switches the others off when the session starts, and the guard refuses them as well. |
 | Order | Plugins are loaded before ours, which therefore sees a call as a plugin changed it. |
 | A plugin that does not load | pi ends before it answers. The start command then becomes a start without plugins, once, and the window says why; the switches stay as they are. An agent that does not start is reported with its screen. |
+
+**`context-mode`** (owner's decision of 2026-12-25). A planner asked 21 times in one task, and 20 of them were commands such as `git log`
+through `ctx_execute`. These calls count like the same command in the agent's own shell now:
+
+| Call | Verdict |
+|---|---|
+| `ctx_execute` with a shell, `ctx_batch` | The rules for `bash` of the role. They begin at the top of the repository, where the plugin runs commands, not in the folder of the agent. A `file` counts as read. |
+| `ctx_execute` with another language, or in the background | Asked about |
+| `ctx_search` | Runs with the scope `session`. Any other is refused and names the right one: it finds what the user said in other sessions. |
+| `ctx_resume` | Runs for the agent's own session, asked about for another one |
+| Its other tools | Asked about |
 
 - pi loads extensions only when it starts, so the page offers to restart the commander. This takes the way of an update (below): it waits
   until nothing is under way, and the same process goes on with the same conversation.
@@ -71,7 +82,9 @@ with an `-e` of its own.
 
 **Checked** with the real pi 1.11.0, a made-up model and the real plugins `pi-web-access`, `@ff-labs/pi-fff`, `context-mode`,
 `@narumitw/pi-lsp` and `pi-rtk-optimizer`: `ffgrep` ran, `ctx_execute` waited for the commander and ran after it was allowed, and a
-`git push` was refused through `ctx_execute` and through `bash`. No page was read from the internet in this check.
+`git push` was refused through `ctx_execute` and through `bash`. No page was read from the internet in this check. Later a planner ran
+the same way with `context-mode`: `git log` ran through `bash` and `ctx_execute`, `echo x > b.txt` and `touch c.txt` were refused and left
+no file, `ctx_batch`, `ctx_resume` and a search in its own session ran, and Python waited for an answer.
 
 **The models of Antigravity** (owner's decision of 2026-12-24) come from the user's extension `pi-antigravity-bridge`. It runs `agy`, a
 harness of its own: `agy` has tools that write and run commands without pi seeing them, and it runs hooks and servers that a
@@ -427,7 +440,7 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 
 | Risk | Rule |
 |---|---|
-| An agent reads or writes outside its folder | The commander is asked (below). The folders for temporary files are free. The planner may write only the plan file. |
+| An agent reads or writes outside its folder | The commander is asked (below). The folders for temporary files are free. The planner may write only the plan file, and its shell only reads. |
 | An agent or the commander calls a tool that a plugin brought | Asked about, unless the tool was tried (section 3). |
 | An agent uses the network or changes the programs of the computer | The commander is asked. |
 | An agent runs a git command beyond the usual work | The commander is asked (below). |
@@ -446,7 +459,7 @@ under the first version. Git is therefore judged the other way round.
 
 | Verdict | Commands |
 |---|---|
-| Runs | What only reads; for a coder also `add`, `commit`, `mv`, `rm`, `revert`, `apply`, `init`, unstaging, stashing and applying a stash, a new branch, a setting of the repository |
+| Runs | What only reads, and for a planner nothing else; for a coder also `add`, `commit`, `mv`, `rm`, `revert`, `apply`, `init`, unstaging, stashing and applying a stash, a new branch, a setting of the repository |
 | Refused | Push, forms that throw uncommitted changes away, forced changes of branches and tags, `update-ref`, a written `symbolic-ref`, `filter-branch`, `filter-repo`, `replace`, `prune`, expiring the reflog, settings of the user, aliases, worktrees |
 | Allowed first | Every other command, also one nobody thought of: amend, rebase, a reset that moves the branch, switch and checkout, merge, cherry-pick, renaming or deleting a branch, a new tag, remotes, `gc` |
 
@@ -541,8 +554,10 @@ The limits were checked with stand-ins only, not with real models. How it works:
 
 - **The settings are read for every start**, so a change counts at once. A mistake in the file stops the start and is named, because a wrong
   model costs the user money.
-- **The plan lies with the task**, not in the project, so it cannot end up in a commit. A planner has no shell; otherwise "changes nothing"
-  would only be a request.
+- **The plan lies with the task**, not in the project, so it cannot end up in a commit. The shell of a planner only
+  reads: what is known to read runs, what changes something is refused, and everything else is asked about. At first it had none, but a
+  plan often needs the history and the differences between branches. A list of what changes something is never complete, so the list
+  names what reads. Two parts are left open: a variable among the parameters can hide an option, and a pattern can hide a mark of `awk`.
 - **Rounds** are the reports that say `failed`, and the runs without a report, since the last message of the user. A passed check
   clears those of its own folder. They are counted over the whole space: a count per task or per folder would start again with every
   new task or worktree, which the commander can make itself. The question comes from plain code before the next start or instruction.
