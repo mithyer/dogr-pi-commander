@@ -112,8 +112,9 @@ When none of the commander's own models answers, it tries all of them again afte
 you. After the commander went on with another of its models, your next message goes to the model from before again. `dgrm` starts with
 its first model, also when it goes on with a conversation, unless you name a model or pick a session with `--session` or `--continue`.
 
-The limits are on the same page. Only your clicks and keys change these settings: the commander has no tool for it. All commanders of a
-computer share them. An agent takes them when it starts; the commander itself moves to its new first model at once.
+The limits are on the same page, each with a `[ ? ]` that explains it. Only your clicks and keys change these settings: the commander
+has no tool for it. All commanders of a computer share them. An agent takes them when it starts; the commander itself moves to its new
+first model at once.
 
 They are kept in `~/.config/dogr-pi-commander/settings.json`, which you can also edit, for example when `dgrm` runs without a terminal:
 

@@ -4,7 +4,7 @@ import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { stripTerminalSequences, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import { stripTerminalSequences, type TuiMouseEvent, visibleWidth } from "@earendil-works/pi-tui";
 import type { Plugin } from "../src/plugins.ts";
 import { type Choice, readSettings, writeSettings } from "../src/roles.ts";
 import { ModelsPage } from "../src/ui/models.ts";
@@ -121,6 +121,39 @@ test("limits: they go up and down, and not below one", (t) => {
   assert.equal(saved().limits.agents, 2);
 });
 
+test("limits: the question mark shows what one means, one at a time", (t) => {
+  const { page, lines, text, click, press } = open(t);
+  assert.ok(!text().includes("The agent is not stopped"));
+  click("?", "Tell me when one instruction takes longer than (min)");
+  assert.match(text(), /The agent is not stopped/);
+  click("?", "Ask me after failed reports");
+  assert.match(text(), /After this many failures/);
+  assert.ok(!text().includes("The agent is not stopped"));
+  // The keys are still on it, and a second press closes it.
+  press(ENTER);
+  assert.ok(!text().includes("After this many failures"));
+  click("?", "Agents at once");
+  // Every line of the explanation stays in its column.
+  const at = lines().findIndex((line) => line.includes("How many agents"));
+  for (const line of lines().slice(at, at + 2)) assert.match(line, /^ {4}\S/);
+  page.open();
+  assert.ok(!text().includes("How many agents"));
+});
+
+test("limits: in a low window the explanation moves into view, and in a narrow one the numbers stay", (t) => {
+  const { page, lines, press } = open(t, undefined, 8);
+  // Up from the first row goes to the last one, then twice to the right.
+  press("\x1b[A", RIGHT, RIGHT, ENTER);
+  const all = lines();
+  assert.equal(all.length, 8);
+  assert.match(all.join("\n"), /longer than \(min\)[^]*The agent is not stopped[^]*up to you\./);
+  for (const width of [30, 50, 75, 76, 77]) {
+    const drawn = page.render(width).map(stripTerminalSequences);
+    for (const line of drawn) assert.ok(visibleWidth(line) <= width, `${width}: ${line}`);
+    assert.match(drawn.join("\n"), / 30  \[ - \] \[ \+ \] \[ \? \]/, String(width));
+  }
+});
+
 test("plugins: each has a switch for the agents and one for the commander", (t) => {
   const { page, text, click, saved, state } = open(t);
   page.open("plugins");
@@ -178,7 +211,7 @@ test("window: a settings file with a mistake is named, and a low window follows 
   assert.match(low.text(), /Done/);
   // Up from the first button is the last one, the limit of the minutes.
   low.press("\x1b[A");
-  assert.match(low.text(), /Minutes per instruction/);
+  assert.match(low.text(), /longer than \(min\)/);
   low.page.handleMouse({ type: "wheel", button: "wheelUp", wheelDelta: -100 } as unknown as TuiMouseEvent);
   assert.match(low.text(), /Done/);
 });

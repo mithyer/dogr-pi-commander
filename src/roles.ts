@@ -62,7 +62,7 @@ export interface Limits {
   agents: number;
   /** How many reports may say `failed`, without a passed check in between, before the user has to be asked. */
   rounds: number;
-  /** How long an agent may work on one instruction before the user is asked, in minutes. */
+  /** How long an agent may work on one instruction before the user is told, in minutes. It is not stopped. */
   minutes: number;
 }
 

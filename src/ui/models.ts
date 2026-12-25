@@ -55,8 +55,8 @@ interface Button {
   plain?: boolean;
 }
 
-/** One line of the page: a plain text, or a text with buttons behind it. */
-type Row = string | { lead?: string; buttons: Button[] };
+/** One line of the page: a plain text, or a text with buttons behind it and perhaps an explanation below, which moves into view with it. */
+type Row = string | { lead?: string; buttons: Button[]; below?: string };
 
 /** One step of the page: the overview, the form of a template or a list to choose from. */
 interface View {
@@ -87,12 +87,32 @@ const heading = (text: string) => bold(ink("blue")(text));
 const PLACE_NAMES: Record<Slot, string> = { main: "Main", backup: "Backup", main2: "B", backup2: "B backup" };
 const DEBUGGER_NAMES: Partial<Record<Slot, string>> = { main: "A", backup: "A backup" };
 
-/** What the limits are called. */
-const LIMIT_NAMES: [keyof Limits, string][] = [
-  ["agents", "Agents at once"],
-  ["rounds", "Failed reports before you are asked"],
-  ["minutes", "Minutes per instruction"],
-];
+/** What the limits are called, and what the "?" beside each one shows. */
+const LIMIT_TEXTS: Record<keyof Limits, { name: string; about: string }> = {
+  agents: {
+    name: "Agents at once",
+    about:
+      "How many agents the commander may have open in its space, those that rest included. Then it has to close one before it starts another. " +
+      "More agents do more at the same time, and use up your models faster.",
+  },
+  rounds: {
+    name: "Ask me after failed reports",
+    about:
+      "After this many failures in the space you are asked before an agent starts or gets a new instruction. An agent that stops without a " +
+      "report counts as well. A check that passes clears the failures of its folder; a message from you, or your yes, clears all. " +
+      "So the commander cannot use up your models on the same problem over and over.",
+  },
+  minutes: {
+    name: "Tell me when one instruction takes longer than (min)",
+    about: "The agent is not stopped: it goes on, and you are told once for each instruction. Whether to wait or to interrupt it is up to you.",
+  },
+};
+
+/** The room for the name of a limit: the longest one and a gap. */
+const LIMIT_WIDTH = Math.max(...Object.values(LIMIT_TEXTS).map(({ name }) => name.length)) + 1;
+
+/** What stands behind the name of a limit: the number, a gap and the three buttons. */
+const LIMIT_REST = 4 + 2 + 17;
 
 /** Which page is shown first: the one of the models and limits, or the one of the plugins. */
 export type Part = "models" | "plugins";
@@ -110,6 +130,8 @@ export class ModelsPage implements Component, Focusable {
   #notice?: { text: string; tone: NoticeTone };
   /** The template whose removal waits for the second press. */
   #removing?: string;
+  /** The limit whose explanation is open. */
+  #explained?: keyof Limits;
   /** The first line that is shown. */
   #top = 0;
   /** Whether the view moves with the keys. The wheel turns this off until the next key. */
@@ -134,9 +156,10 @@ export class ModelsPage implements Component, Focusable {
    * @param part - which page
    */
   open(part: Part = "models"): void {
-    this.#views = [{ row: 0, button: 0, rows: () => (part === "plugins" ? this.#plugins() : this.#overview()) }];
+    this.#views = [{ row: 0, button: 0, rows: (width) => (part === "plugins" ? this.#plugins() : this.#overview(width)) }];
     this.#notice = undefined;
     this.#removing = undefined;
+    this.#explained = undefined;
     this.#top = 0;
     this.#follow = true;
   }
@@ -173,11 +196,16 @@ export class ModelsPage implements Component, Focusable {
     let pressable = -1;
     /** The line of the button the keys are on. */
     let focus = 0;
+    /** The last line that belongs to that button. */
+    let end = 0;
+    const write = (text: string) => {
+      // What goes on in the next line stays under the first.
+      const indent = visibleWidth(text) > width ? /^ */.exec(text)![0] : "";
+      lines.push(...(visibleWidth(text) > width ? wrapTextWithAnsi(text.slice(indent.length), Math.max(1, width - indent.length)).map((line) => indent + line) : [text]));
+    };
     for (const row of rows) {
       if (typeof row === "string") {
-        // What goes on in the next line stays under the first.
-        const indent = visibleWidth(row) > width ? /^ */.exec(row)![0] : "";
-        lines.push(...(visibleWidth(row) > width ? wrapTextWithAnsi(row.slice(indent.length), Math.max(1, width - indent.length)).map((line) => indent + line) : [row]));
+        write(row);
         continue;
       }
       pressable++;
@@ -205,6 +233,11 @@ export class ModelsPage implements Component, Focusable {
         column += size;
       });
       lines.push(truncateToWidth(line, width));
+      if (selected) end = focus;
+      if (row.below) {
+        write(row.below);
+        if (selected) end = lines.length - 1;
+      }
     }
 
     const height = Math.max(1, this.#actions.height());
@@ -212,7 +245,8 @@ export class ModelsPage implements Component, Focusable {
       // The first buttons come with the head of the page.
       if (focus < height && view.row === 0) this.#top = 0;
       else if (focus < this.#top) this.#top = focus;
-      else if (focus >= this.#top + height) this.#top = focus - height + 1;
+      // In a window that is too low for the whole explanation the button stays in sight.
+      else if (end >= this.#top + height) this.#top = Math.min(focus, end - height + 1);
     }
     this.#top = Math.max(0, Math.min(this.#top, lines.length - height));
     return lines.slice(this.#top, this.#top + height);
@@ -316,7 +350,7 @@ export class ModelsPage implements Component, Focusable {
   }
 
   /** The templates, the places of each role and the limits. */
-  #overview(): Row[] {
+  #overview(width: number): Row[] {
     const settings = this.#store.read();
     const { templates, slots, limits } = settings;
     const named = (id: string | undefined) => {
@@ -363,14 +397,20 @@ export class ModelsPage implements Component, Focusable {
     }
     if (debuggerIncomplete(settings)) rows.push(yellow("  Set both debugger A and B, or neither: until then no debugger can be started."));
     rows.push("", heading("Limits"));
-    for (const [name, text] of LIMIT_NAMES) {
-      const value = limits[name];
+    // In a narrow window the name gets a line of its own, or it would push the number out of sight.
+    const narrow = width < 2 + LIMIT_WIDTH + LIMIT_REST;
+    for (const limit of Object.keys(LIMIT_TEXTS) as (keyof Limits)[]) {
+      const { name, about } = LIMIT_TEXTS[limit];
+      const value = limits[limit];
+      if (narrow) rows.push(`  ${name}`);
       rows.push({
-        lead: `  ${text.padEnd(36)}${String(value).padStart(4)}  `,
+        lead: `  ${narrow ? "" : name.padEnd(LIMIT_WIDTH)}${String(value).padStart(4)}  `,
         buttons: [
-          { label: "-", press: () => this.#write({ limits: { [name]: Math.max(1, value - 1) } }) },
-          { label: "+", press: () => this.#write({ limits: { [name]: value + 1 } }) },
+          { label: "-", press: () => this.#write({ limits: { [limit]: Math.max(1, value - 1) } }) },
+          { label: "+", press: () => this.#write({ limits: { [limit]: value + 1 } }) },
+          { label: "?", press: () => (this.#explained = this.#explained === limit ? undefined : limit) },
         ],
+        below: this.#explained === limit ? `    ${grey(about)}` : undefined,
       });
     }
     return rows;
