@@ -89,6 +89,8 @@ export interface News {
   touched?: boolean;
   /** Set when it is a coder that finished a change whose check the commander has not decided about. */
   undecided?: Undecided;
+  /** Set when it is a planner that was allowed to change files and did: all that it changed so far. */
+  wrote?: Undecided;
 }
 
 /** What plain code saw of the files an agent changed, as far as somebody has to act on it. */
@@ -101,6 +103,23 @@ export interface Changes {
   touched?: string[];
   /** What a coder changed whose check the commander has not decided about. */
   undecided?: Undecided;
+  /** What a planner changed with calls that were allowed. */
+  wrote?: Undecided;
+}
+
+/**
+ * Tells whether a planner changes files at this moment, or is about to: from the answer that allows a call to the end of that call.
+ *
+ * @param folder - the folder of its task
+ * @returns whether it does
+ */
+// TEST:crew.test.ts[planner writes]
+function changesNow(folder: TaskFolder): boolean {
+  const notes = folder.notes();
+  const last = (kind: Note["kind"]) => notes.findLastIndex((note) => note.kind === kind);
+  if (last("before") > last("after")) return true;
+  const open = openQuestion(notes);
+  return open?.writes === true && folder.answers().some(({ id, allow }) => id === open.id && allow);
 }
 
 /** How much later than a note a process may seem to have started and still be its writer, in milliseconds: the clock may move. */
@@ -386,14 +405,17 @@ export class Crew {
    * @param question - the number of the question
    * @param allow - whether this one call may run
    * @param reason - why not, for the agent
-   * @throws Error when the agent is gone or does not wait for this question
+   * @throws Error when the agent is gone or does not wait for this question, or when it is a planner that would change files beside
+   *   another agent
    */
   // TEST:crew.test.ts[question]
   answer(id: string, question: number, allow: boolean, reason?: string): void {
     const folder = this.#here(id);
-    if (openQuestion(folder.notes())?.id !== question) {
+    const open = openQuestion(folder.notes());
+    if (open?.id !== question) {
       throw new Error(`${id} does not wait for an answer to question ${question}. Look with task_report.`);
     }
+    if (allow && open.writes) this.oneWriter(folder.task().folder, id);
     folder.answer({ id: question, allow, ...(reason ? { reason } : {}) });
   }
 
@@ -526,7 +548,7 @@ export class Crew {
     const report = fresh.findLast((note) => note.kind === "report")?.report;
     // The news tells how the commander's own work ended, not what the user did there afterwards.
     const ended = gone || !rest ? agent : { ...agent, state: rest.why, ...(rest.error ? { error: rest.error } : {}) };
-    const { unchecked, discarded, touched, undecided } = this.#told(folder.task());
+    const { unchecked, discarded, touched, undecided, wrote } = this.#told(folder.task());
     // A run that failed or was interrupted left no finished change to decide about.
     const finished = rest?.why === "report" || rest?.why === "silent";
     const seenBy = {
@@ -534,6 +556,7 @@ export class Crew {
       ...(discarded ? { discarded } : {}),
       ...(touched ? { touched: true } : {}),
       ...(undecided && finished ? { undecided } : {}),
+      ...(wrote && fresh.some((note) => note.kind === "after") ? { wrote } : {}),
     };
     return [{ agent: ended, ...(report ? { outcome: report.outcome } : {}), ...seenBy }];
   }
@@ -587,7 +610,8 @@ export class Crew {
 
   /**
    * Makes sure that only one agent at a time changes a folder, whatever the model decided. One that rests is not in the way: a debugger
-   * checks the work of a coder in the same folder while the coder waits. A planner never is, because it changes nothing.
+   * checks the work of a coder in the same folder while the coder waits. A planner is only while a call runs that was allowed to change
+   * files.
    *
    * @param folder - the folder
    * @param self - the id of a task that does not count
@@ -596,7 +620,8 @@ export class Crew {
   // TEST:crew.test.ts[one writer]
   oneWriter(folder: string, self?: string): void {
     const other = this.list().find(
-      (agent) => agent.role !== "planner" && agent.folder === folder && agent.state === "working" && agent.task !== self,
+      ({ task, role, folder: place, state }) =>
+        place === folder && state === "working" && task !== self && (role !== "planner" || changesNow(this.#find(task))),
     );
     if (other) throw new Error(`${other.task} (${other.title}) is working in ${folder}. Wait for its report, or interrupt it first.`);
   }
@@ -605,7 +630,7 @@ export class Crew {
   #worksIn(folder: string): Work[] {
     return TaskFolder.all(this.#place).flatMap((each) => {
       const task = each.task();
-      // A planner changes nothing, so its files are not read: a broken one of them is not in the way.
+      // What a planner was allowed to change is no work to check, so its files are not read: a broken one of them is not in the way.
       if (task.folder !== folder || task.role === "planner") return [];
       return [{ task, runs: runsOf(each.notes(), each.orders()), gone: factsOfTask(each).state === "gone" }];
     });
@@ -648,7 +673,11 @@ export class Crew {
   /** Finds what plain code saw of the changes of a task that somebody has to act on. */
   #changes(task: Task): Changes {
     const { id, role, folder, reviewer } = task;
-    if (role === "planner") return {};
+    if (role === "planner") {
+      const kept = this.#find(id);
+      const wrote = undecidedOf({ task, runs: runsOf(kept.notes(), kept.orders()), gone: factsOfTask(kept).state === "gone" }, [], 0);
+      return wrote ? { wrote } : {};
+    }
     const all = this.#worksIn(folder);
     const runs = all.find(({ task }) => task.id === id)?.runs ?? [];
     if (role === "coder") {

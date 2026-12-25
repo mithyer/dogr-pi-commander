@@ -112,7 +112,12 @@ test("context-mode: a shell command counts like one of the agent's own shell, al
   const planner: Work = { ...work, role: "planner" };
   const run = (code: string, more: object = {}, by = work) => outcome(plugin, "ctx_execute", { language: "shell", code, ...more }, by);
   assert.deepEqual([run("npm test"), run("curl https://example.com"), run("git push")], ["run", "ask", "refuse"]);
-  assert.deepEqual([run("git log -3", {}, planner), run("npm test", {}, planner), run("touch a", {}, planner)], ["run", "ask", "refuse"]);
+  assert.deepEqual([run("git log -3", {}, planner), run("npm test", {}, planner), run("git push", {}, planner)], ["run", "ask", "refuse"]);
+  // Whoever decides hears that a planner would change files, or that nobody can tell.
+  for (const [language, code] of [["shell", "touch a"], ["shell", "npm test"], ["python", "print(1)"]]) {
+    const verdict = judgePlugin(plugin, "ctx_execute", { language, code }, { ...planner, plan: "/made-up/state/p1/plan.md" });
+    assert.ok(verdict && "ask" in verdict && verdict.writes, code);
+  }
   const withFile = (file: string) => run("wc -l < $CTX_FILE", { file });
   assert.deepEqual(["a.txt", "../b.txt", join(homedir(), ".ssh/id_made_up")].map(withFile), ["run", "ask", "refuse"]);
   assert.equal(run("npm test", { background: true }), "ask");

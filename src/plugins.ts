@@ -63,8 +63,12 @@ function top(folder: string): string {
   }
 }
 
-/** Picks the verdict that counts for several parts of one call: a refusal before a question. */
-const strictest = (verdicts: (Verdict | undefined)[]) => verdicts.find((each) => each && "refuse" in each) ?? verdicts.find(Boolean);
+/** Picks the verdict that counts for several parts of one call: a refusal, then a question about a change, then any other. */
+const strictest = (verdicts: (Verdict | undefined)[]) =>
+  verdicts.find((each) => each && "refuse" in each) ?? verdicts.find((each) => each && "writes" in each) ?? verdicts.find(Boolean);
+
+/** Asks about a call of which nobody can tell what it does. A planner changes nothing by itself, so for it that is said as well. */
+const unclear = (ask: string, { role }: Work): Verdict => ({ ask, ...(role === "planner" ? { writes: true as const } : {}) });
 
 /** A command counts like one of the agent's own shell. What code in another language does cannot be told. */
 const execute: Check = ({ language, code, file, background }, work) => {
@@ -72,7 +76,7 @@ const execute: Check = ({ language, code, file, background }, work) => {
   const text = String(code ?? "");
   if (!SHELLS.has(String(language))) {
     const refuse = refusedCommand(text, work);
-    return refuse ? { refuse } : { ask: `Nobody can tell what this code in ${String(language).slice(0, 20)} does.` };
+    return refuse ? { refuse } : unclear(`Nobody can tell what this code in ${String(language).slice(0, 20)} does.`, work);
   }
   return strictest([
     judgeShell(text, work, start),
@@ -220,5 +224,5 @@ export function judgePlugin(plugin: Plugin, tool: string, input: Record<string, 
     const refuse = refusedCommand(text, work);
     if (refuse) return { refuse };
   }
-  return { ask: `${tool} belongs to the plugin ${plugin.name}, and nobody tried it with these rules.` };
+  return unclear(`${tool} belongs to the plugin ${plugin.name}, and nobody tried it with these rules.`, work);
 }

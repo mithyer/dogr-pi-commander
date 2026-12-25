@@ -102,6 +102,8 @@ export default function worker(pi: ExtensionAPI): void {
   let settling = false;
   /** The files of the folder as they were before the run on an instruction, until that run is over. */
   let before: { tree?: string } | undefined;
+  /** The calls of a planner that were allowed to change files and are not over yet. */
+  const changing = new Set<string>();
   /** Ends a wait for an answer without one. */
   let giveUp: (() => void) | undefined;
 
@@ -184,7 +186,7 @@ export default function worker(pi: ExtensionAPI): void {
 
   /** Notes what the folder holds before a run on an instruction, so that nobody has to take the agent's word for what it changed. */
   const lookBefore = () => {
-    // A planner writes only its plan, which lies outside of the project.
+    // A planner writes only its plan, which lies outside of the project. What it is allowed to change is noted call by call.
     before = task.role === "planner" ? undefined : snapshot(task.folder);
     if (before) folder.note({ kind: "before", ...before, at: Date.now() });
   };
@@ -204,10 +206,26 @@ export default function worker(pi: ExtensionAPI): void {
     folder.note({ kind: "after", ...(files ? { tree: after!, files } : {}), ...(lines ? { lines } : {}), at: Date.now() });
   };
 
+  /**
+   * Notes what the folder of a planner holds before a call that was allowed to change files. The commander starts nobody else there
+   * until the end of the call is noted.
+   *
+   * @param call - the id of the call
+   */
+  // TEST:worker.test.ts[planner]
+  const beginChange = (call: string) => {
+    if (!changing.size) {
+      before = snapshot(task.folder) ?? {};
+      folder.note({ kind: "before", ...before, at: Date.now() });
+    }
+    changing.add(call);
+  };
+
   /** Writes down that the agent came to rest. */
   const rest = (why: Rest, reason?: string, ran = true) => {
     // Before the note of the rest: it is what wakes the commander.
     lookAfter(ran);
+    changing.clear();
     busy = false;
     folder.note({ kind: "rest", why, ...(reason ? { error: reason } : {}), at: Date.now() });
   };
@@ -398,16 +416,25 @@ export default function worker(pi: ExtensionAPI): void {
     // In a run the user began, the user is at this pane and decides here.
     if (by === "user") {
       const allow = await ctx.ui.confirm(verdict.ask, what, { signal: ctx.signal, timeout: ANSWER_WAIT });
+      if (allow && verdict.writes) beginChange(event.toolCallId);
       folder.note({ kind: "answered", id: 0, allow, by: "user" });
       return allow ? undefined : block(`${verdict.ask} The user did not allow it.`);
     }
     const id = folder.notes().filter((note) => note.kind === "ask").length + 1;
-    folder.note({ kind: "ask", question: { id, tool: event.toolName, what, reason: verdict.ask }, at: Date.now() });
+    const question = { id, tool: event.toolName, what, reason: verdict.ask, ...(verdict.writes ? { writes: true as const } : {}) };
+    folder.note({ kind: "ask", question, at: Date.now() });
     const answer = await answerTo(id, ctx.signal);
+    // Before the note of the answer, so that there is no moment at which the change to come cannot be seen.
+    if (answer?.allow && verdict.writes) beginChange(event.toolCallId);
     folder.note({ kind: "answered", id, allow: answer?.allow ?? false, by: answer ? "commander" : "nobody" });
     if (answer?.allow) return undefined;
     const why = answer ? `The commander did not allow it${answer.reason ? `: ${answer.reason}` : ""}.` : "Nobody allowed it.";
     return block(`${verdict.ask} ${why}`);
+  });
+
+  // It comes for every call, also for one that something else refused after it was allowed here.
+  pi.on("tool_execution_end", async (event) => {
+    if (changing.delete(event.toolCallId) && !changing.size) lookAfter();
   });
 
   pi.registerTool({

@@ -83,8 +83,8 @@ through `ctx_execute`. These calls count like the same command in the agent's ow
 **Checked** with the real pi 1.11.0, a made-up model and the real plugins `pi-web-access`, `@ff-labs/pi-fff`, `context-mode`,
 `@narumitw/pi-lsp` and `pi-rtk-optimizer`: `ffgrep` ran, `ctx_execute` waited for the commander and ran after it was allowed, and a
 `git push` was refused through `ctx_execute` and through `bash`. No page was read from the internet in this check. Later a planner ran
-the same way with `context-mode`: `git log` ran through `bash` and `ctx_execute`, `echo x > b.txt` and `touch c.txt` were refused and left
-no file, `ctx_batch`, `ctx_resume` and a search in its own session ran, and Python waited for an answer.
+the same way with `context-mode`: `git log` ran through `bash` and `ctx_execute`, `ctx_batch`, `ctx_resume` and a search in its own
+session ran, and Python waited for an answer. (Then `echo x > b.txt` and `touch c.txt` were refused; since version 0.3.3 they wait, too.)
 
 **The models of Antigravity** (owner's decision of 2026-12-24) come from the user's extension `pi-antigravity-bridge`. It runs `agy`, a
 harness of its own: `agy` has tools that write and run commands without pi seeing them, and it runs hooks and servers that a
@@ -256,7 +256,7 @@ same files, so it reads what the other ones keep about their tasks (the owner's 
   such an agent there ask the user first; the model is told to use a worktree instead. A yes holds for those tasks and is not kept
   across a restart. `branch_add` asks every time, because the branch changes for the other ones too. A worktree and a planner are
   not asked about.
-- **Questions of agents:** `agent_answer` is not held; `task_report` says `shared` beside a question, so that the commander knows that
+- **Questions of agents:** `agent_answer` is held only for a planner that would change files; `task_report` says `shared` beside a question, so that the commander knows that
   a command on the branch or the commit reaches further.
 - Agents the user started by hand count as before: warned about, never blocked; now also those in other spaces.
 - **Limit:** two commanders that start a writer within the same seconds can both pass the check.
@@ -271,7 +271,7 @@ kept outside the repository.
 | `space_status` | Lists the panes, agents, roles, states and tasks in scope, and the tasks of other commanders in the repository (section 4) | `shell world`, the workers' logs | yes |
 | `agent_read` | Reads an agent's screen | `shell read` | yes |
 | `pane_read` | Reads the last questions and answers of a pi in a pane of the user, after the user agreed | `shell resume-args`, pi's session file | yes |
-| `task_report` | Reads the last report of a task, the plan of a planner and the refused tool calls | the worker's log and the plan file | yes |
+| `task_report` | Reads the last report of a task, the plan of a planner, what it changed with permission, and the refused tool calls | the worker's log and the plan file | yes |
 | `review_skip` | Leaves out the check of a coder's change and shows the user why (section 4) | the task files | yes |
 | `agent_start` | Starts the pi of a role with a task and the models of that role | `shell run`; before it a fixed `git status` through `shell exec` | yes |
 | `agent_send` | Gives an instruction to one of its agents | the worker extension | yes |
@@ -292,7 +292,7 @@ user agreed.
 
 | Role | Gets | Gives back | May change |
 |---|---|---|---|
-| planner | The clarified goal and its limits | A plan file: steps, files touched, how to check each step | Only the plan file |
+| planner | The clarified goal and its limits | A plan file: steps, files touched, how to check each step | The plan file; anything else in the project only when it was allowed |
 | coder | One step and the path of the plan | Commits and a report | Its work folder |
 | debugger | The commits and the way to check them, or a failure | The result of the checks; the cause when they fail, and maybe a check that shows it | Checks only, never how the program behaves |
 
@@ -400,7 +400,8 @@ talk -> goal and acceptance -> user agrees -> plan -> code -> check -> report
 
 The commander decides which tasks run at the same time. Plain code then holds one rule whatever the model decided: **one agent at a time
 changes a folder**. `agent_start` and `agent_send` refuse a second one. A coder that rests is not in the way of the debugger that checks
-its work, and a planner never is, because it cannot change the project.
+its work. A planner is in the way only while a call runs that it was allowed to change files with, and such a call cannot be allowed while
+another agent works in that folder (section 8).
 
 | Situation | Where the task works |
 |---|---|
@@ -440,7 +441,7 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 
 | Risk | Rule |
 |---|---|
-| An agent reads or writes outside its folder | The commander is asked (below). The folders for temporary files are free. The planner may write only the plan file, and its shell only reads. |
+| An agent reads or writes outside its folder | The commander is asked (below). The folders for temporary files are free. The planner writes its plan file and temporary files; any other change is asked about (below). |
 | An agent or the commander calls a tool that a plugin brought | Asked about, unless the tool was tried (section 3). |
 | An agent uses the network or changes the programs of the computer | The commander is asked. |
 | An agent runs a git command beyond the usual work | The commander is asked (below). |
@@ -459,7 +460,7 @@ under the first version. Git is therefore judged the other way round.
 
 | Verdict | Commands |
 |---|---|
-| Runs | What only reads, and for a planner nothing else; for a coder also `add`, `commit`, `mv`, `rm`, `revert`, `apply`, `init`, unstaging, stashing and applying a stash, a new branch, a setting of the repository |
+| Runs | What only reads, and for a planner nothing else, the rest of this row is asked about; for a coder also `add`, `commit`, `mv`, `rm`, `revert`, `apply`, `init`, unstaging, stashing and applying a stash, a new branch, a setting of the repository |
 | Refused | Push, forms that throw uncommitted changes away, forced changes of branches and tags, `update-ref`, a written `symbolic-ref`, `filter-branch`, `filter-repo`, `replace`, `prune`, expiring the reflog, settings of the user, aliases, worktrees |
 | Allowed first | Every other command, also one nobody thought of: amend, rebase, a reset that moves the branch, switch and checkout, merge, cherry-pick, renaming or deleting a branch, a new tag, remotes, `gc` |
 
@@ -554,10 +555,19 @@ The limits were checked with stand-ins only, not with real models. How it works:
 
 - **The settings are read for every start**, so a change counts at once. A mistake in the file stops the start and is named, because a wrong
   model costs the user money.
-- **The plan lies with the task**, not in the project, so it cannot end up in a commit. The shell of a planner only
-  reads: what is known to read runs, what changes something is refused, and everything else is asked about. At first it had none, but a
-  plan often needs the history and the differences between branches. A list of what changes something is never complete, so the list
-  names what reads. Two parts are left open: a variable among the parameters can hide an option, and a pattern can hide a mark of `awk`.
+- **The plan lies with the task**, not in the project, so it cannot end up in a commit.
+- **The shell of a planner** runs what is known to read. At first it had none, but a plan often needs the history and the differences
+  between branches. A list of what changes something is never complete, so the list names what reads. Two parts are left open: a variable
+  among the parameters can hide an option, and a pattern can hide a mark of `awk`.
+- **A planner that has to change something** asks (owner's decision of 2026-12-25). Before, it was refused and could only stop and report.
+  The price: "a planner changes nothing" is the judgement of the commander now, no longer held by plain code. What holds it:
+  - What no agent may do stays refused, and files below the folder for temporary files are free.
+  - The question is marked `writes` when the call changes files or nobody can tell, as with tests and scripts. The commander is told that
+    a planner seldom needs it, and both prompts say so. There is no limit on the number of questions; one can follow when it is needed.
+  - It cannot be allowed while another agent works in the folder, and from the permission to the end of the call nobody else is started
+    there. The agents of other commanders are asked about, as for a coder.
+  - The folder is compared before and after the call. The commander gets the files and lines and is told to pass them on to the user;
+    `task_report` keeps them. Without git it only says that something may have changed.
 - **Rounds** are the reports that say `failed`, and the runs without a report, since the last message of the user. A passed check
   clears those of its own folder. They are counted over the whole space: a count per task or per folder would start again with every
   new task or worktree, which the commander can make itself. The question comes from plain code before the next start or instruction.

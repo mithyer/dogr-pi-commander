@@ -70,6 +70,8 @@ export interface Question {
   what: string;
   /** Why the guard does not let it run by itself. */
   reason: string;
+  /** Set for a planner when the call changes files or may do so. */
+  writes?: true;
 }
 
 /** What the commander decided about a question. */
@@ -112,7 +114,10 @@ export type Note =
   | { kind: "took"; order: number; at: number }
   /** This model is used in place of the one before: that one failed, or with `back` the agent returned to a model it prefers. */
   | { kind: "model"; model: string; after: string; back?: boolean }
-  /** The files of the folder before a run on an instruction, as a git tree; without it git could not tell. */
+  /**
+   * The files of the folder before a run on an instruction, as a git tree; without it git could not tell. A planner changes nothing by
+   * itself, so for it this stands before a call that was allowed to change files, and the next one after that call.
+   */
   | { kind: "before"; tree?: string; at: number }
   /** The same after it, with the files that differ and the lines added and removed; without them git could not tell. */
   | { kind: "after"; tree?: string; files?: string[]; lines?: [number, number]; at: number }

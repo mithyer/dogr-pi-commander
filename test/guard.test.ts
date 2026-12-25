@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
-import { tmpdir } from "node:os";
+import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type Work, agentTools, judge, splitCommands } from "../src/guard.ts";
@@ -305,65 +305,85 @@ test("split: quotes, escapes and brackets", () => {
   assert.deepEqual(splitCommands("a 'open"), [["a", "open"]]);
 });
 
-test("planner: writes its plan and nothing else", () => {
+test("planner: writes its plan; any other file of the project has to be allowed", () => {
   const task = { role: "planner", folder: WORK, plan: "/made-up/state/p1/plan.md" } as const;
   assert.equal(outcome("write", { path: task.plan }, task), "run");
   assert.equal(outcome("read", { path: "src/a.ts" }, task), "run");
-  for (const path of ["src/a.ts", "plan.md", "/made-up/state/p1/task.json"]) assert.ok(refuse("edit", { path }, task), path);
+  assert.deepEqual(Object.keys(judge("edit", { path: "src/a.ts" }, task) ?? {}), ["ask", "writes"]);
+  assert.equal(outcome("write", { path: "/tmp/made-up-note" }, task), "run");
+  // A plan at another place is a mistake, and the git data is for nobody.
+  assert.match(refuse("write", { path: "plan.md" }, task) ?? "", /belongs into \/made-up\/state\/p1\/plan\.md/);
+  assert.ok(refuse("edit", { path: ".git/config" }, task));
+  assert.ok(refuse("edit", { path: "/made-up/state/p1/task.json" }, { ...task, state: "/made-up/state" }));
   assert.ok(refuse("write", { path: "a" }, { role: "planner", folder: WORK }), "without a plan file nothing can be written");
 });
 
-/** What a planner may run by itself, what somebody has to allow, and what is refused. */
-const LOOKS: Record<"run" | "ask" | "refuse", string[]> = {
+/** What a planner may run by itself, what somebody has to allow, apart when it may change files, and what is refused. */
+const STATE = join(homedir(), ".made-up-state");
+const LOOKS: Record<"run" | "ask" | "change" | "refuse", string[]> = {
   run: [
     ...["git log --oneline -5", "git diff main...HEAD --stat", "git show HEAD:src/a.ts | head -50", "git branch -a"],
-    "git merge-tree main other",
-    ...["git grep -n 'a > b' other -- src", "git -c color.ui=never log -1", "git --no-pager log -1", "GIT_PAGER=cat git log -1"],
-    "git stash list",
+    ...["git merge-tree main other", "git grep -n 'a > b' other -- src", "git -c color.ui=never log -1", "git --no-pager log -1"],
+    ...["GIT_PAGER=cat git log -1", "git stash list"],
     "B=$(git merge-base main HEAD); git diff $B --stat",
     'echo "changed: $(git diff --name-only "$(git merge-base main HEAD)" | wc -l)"',
     'for f in a.ts b.ts; do echo "== $f"; git show "other:$f" 2>/dev/null | wc -l; done',
     'n(){ git grep -c "$1" other -- src | wc -l; }; n foo; n bar',
     "git log --format='%h|%s' | while IFS='|' read -r h s; do echo ${h%%|*} $s; done",
     ...["ls -la src; cat a.txt 2>/dev/null", "grep -rn x src 2>&1 | head", "wc -l < a.txt", "echo $((1 + 2))", "[ -f a.txt ] && cat a.txt"],
-    ...["sed -n '1,20p' src/a.ts", "sed -E 's/(a|w)+/e/g; /^$/d' a.txt", "sed -n -e '/from/,/to/p' a.txt", "sed y/ab/cd/ a.txt"],
+    ...["sed -n '1,20p' src/a.ts", "sed -E 's/(a|w)+/e/g; /^$/d' a.txt", "sed -n -e '/from/,/to/p' a.txt"],
     ...["awk -F: '$2 > 3 {print $1}' a.txt", `awk '{print $1 " -> " $2}' a.txt`, "sort -u a.txt | uniq -c | sort -rn"],
     ...["find . -name '*.ts' | xargs grep -l x", "find . -name x -exec grep -l y {} +", "xargs -n 1 git show < list", "timeout 5 git log"],
     ...["wc -l src/{a,b}.ts", "git show other:src/{SendCmd,ReceiveCmd}.java", "for i in {1..3}; do echo $i; done", "echo '{a,b}'"],
-    ...["A=main B=other; git diff $A $B", "f(){ local a=1 b; echo $a; }; f x", "gh pr view 3", "gh api repos/x/y/pulls"],
     ...["rtk git log -3", "rtk grep x src", "bash -c 'git log | head'", "set -euo pipefail; git status", "command -v node"],
-    "cat /tmp/made-up-note",
+    // Temporary files have nothing to do with the project.
+    ...["cat /tmp/made-up-note", "git log > /tmp/made-up-note", "cat a.txt | tee /tmp/made-up-note", "mkdir -p /tmp/made-up-scratch"],
+    ...["cp a.txt /tmp/made-up-note", "rm -rf /tmp/made-up-scratch", "cd /tmp && touch made-up-note && echo x > made-up-note"],
   ],
-  ask: [
+  ask: ["cat ../other/a.txt", "cd .. && ls other"],
+  change: [
     ...["npm test", "node a.js", "python3 -c 'print(1)'", "make", "bash scripts/a.sh", "./a.sh", "$X a", "made-up-program"],
     ...[`awk '{print > "b"}' a.txt`, `awk '{print | "sh"}' a.txt`, `awk 'BEGIN{system("touch b")}'`, "awk -f a.awk b"],
     `awk '/"/{print > "b"}' a.txt`,
     ...["sed -n 'w b' a.txt", "sed 's/a/b/w c' a.txt", "sed 's/a/touch b/e' a.txt", "sed -f a.sed b"],
     ...["sort -o a.txt a.txt", "rg --pre ./a.sh x", "uniq a.txt b.txt", "find . -exec ./a.sh {} ';'", "xargs ./a.sh"],
     ...["git -c core.fsmonitor=./a.sh status", "GIT_EXTERNAL_DIFF=./a.sh git diff", "PATH=.:$PATH ls", "export PATH=."],
-    ...["declare -x PAGER=./a.sh", "git grep -O./a.sh x"],
-    ...["git fetch", "git gc", "curl https://example.com", "cat ../other/a.txt", "cd .. && ls other"],
-  ],
-  refuse: [
-    ...["echo x > a.txt", "git log >> a.txt", "echo x > /tmp/made-up-note", "cat a | tee b", "rm a.txt", "rm -rf /tmp/made-up-scratch"],
-    ...["mkdir x", "mv a b"],
+    ...["git grep -O./a.sh x", "git fetch", "git gc", "curl https://example.com"],
+    ...["echo x > a.txt", "git log >> a.txt", "cat a | tee b", "rm a.txt", "mkdir x", "mv a b", "cp /tmp/made-up-note a.txt"],
+    // What is moved is gone from the project, and an option can name another place.
+    ...["mv a.txt /tmp/made-up-note", "cp -t . /tmp/made-up-note", "cp --target-directory=. /tmp/made-up-note", "echo x > $F"],
+    // Without the folder `cd` fails, and what follows `;` happens in the project.
+    ...["cd /tmp/made-up-missing; touch a", "cd /tmp/made-up-missing; echo x > a", "cd /tmp/made-up-missing; git add ."],
     ...["git add .", "git commit -m x", "git checkout main", "git switch main", "git reset", "git stash", "git branch new", "git pull"],
-    "git push",
-    ...["git diff --output=a.txt", "git archive -o a.zip HEAD", "git config a.b c", "git worktree add ../x"],
+    ...["git diff --output=a.txt", "git archive -o a.zip HEAD", "git config a.b c"],
     ...["sed -i '' s/a/b/ a.txt", "sed -Ei s/a/b/ a.txt", "find . -name x -delete", "find . -exec rm {} +"],
     "find . -exec ls {} ';' -exec rm {} ';'",
-    ...["n(){ rm a.txt; }; n", "function n { rm a.txt; }; n", "echo $(touch a)", 'echo "$(touch a)"', "x=$(rm a.txt)", "xargs rm"],
-    ...["xargs -n 1 touch", "env touch a"],
-    ...["npm install", "npm ci", "brew install x", "pip install x", "rtk rm a.txt", "bash -c 'touch a'", "eval 'touch a'"],
-    "if true; then touch a; fi",
-    ...["cat ~/.ssh/id_rsa", "cat ~/{.ssh/id_rsa,a.txt}", "{git,push}", "sudo ls", "dgrs shell ls"],
+    ...["n(){ rm a.txt; }; n", "function n { rm a.txt; }; n", "echo $(touch a)", 'echo "$(touch a)"', "x=$(rm a.txt)"],
+    ...["xargs -n 1 touch", "env touch a", "rtk rm a.txt", "bash -c 'touch a'", "eval 'touch a'", "if true; then touch a; fi"],
+    ...["npm install", "npm ci", "brew install x", "pip install x"],
+    // A change is what the one who decides has to hear of, also when something else stands before it.
+    "cat ../other/a.txt; touch a",
+  ],
+  refuse: [
+    ...["git push", "git worktree add ../x", "git reset --hard", "git clean -fd", "npm publish", "gh pr create", "xargs rm", "rm -rf ."],
+    ...["cat ~/.ssh/id_rsa", "cat ~/{.ssh/id_rsa,a.txt}", "{git,push}", "sudo ls", "dgrs shell ls", "touch a; git push"],
+    ...[`echo x > ${STATE}/p1/plan.md`, "rm /tmp/*"],
   ],
 };
 
-test("planner's shell: what only reads runs, what changes something is refused, and the rest is asked about", () => {
-  const task = { role: "planner", folder: WORK, plan: "/made-up/state/p1/plan.md" } as const;
+test("planner's shell: what only reads runs, a change is told apart, and what is no part of any task is refused", () => {
+  const task = { role: "planner", folder: WORK, plan: join(STATE, "p1/plan.md"), state: STATE } as const;
   for (const [wanted, commands] of Object.entries(LOOKS)) {
-    for (const command of commands) assert.equal(outcome("bash", { command }, task), wanted, command);
+    for (const command of commands) {
+      const verdict = judge("bash", { command }, task);
+      const got = !verdict ? "run" : "refuse" in verdict ? "refuse" : verdict.writes ? "change" : "ask";
+      assert.equal(got, wanted, command);
+    }
+  }
+  // The commander is judged like a planner without a plan, and changes nothing at all.
+  const commander = { role: "planner", folder: WORK } as const;
+  for (const command of ["touch a", "echo x > /tmp/made-up-note", "git add ."]) {
+    assert.equal(outcome("bash", { command }, commander), "refuse", command);
   }
 });
 

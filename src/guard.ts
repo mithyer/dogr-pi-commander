@@ -12,7 +12,7 @@ import type { Task } from "./tasks.ts";
 const TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls", "report"];
 
 /**
- * Names the tools of a role. The shell of a planner only reads, see {@link judgeLook}.
+ * Names the tools of a role. What a planner may do with its shell is decided command by command, see {@link judgeLook}.
  *
  * @param role - the role
  * @param readOnly - whether the agent may not edit files
@@ -59,8 +59,8 @@ const LOCAL = /^(https?:\/\/)?(localhost|127\.0\.0\.1|\[::1\])(:\d+)?([/?]|$)/;
 /** Commands of git that talk to another computer. */
 const REMOTE = new Set(["fetch", "pull", "clone", "ls-remote"]);
 
-/** What a planner is told about a command that changes something. */
-const ONLY_READS = "This shell is only for reading; a plan is written with write or edit.";
+/** Programs with which a planner may make and remove temporary files. */
+const SCRATCH_TOOLS = new Set(["mkdir", "touch", "tee", "cp", "mv", "rm", "rmdir"]);
 
 /** Programs that only read, whatever their options are, and words of the shell that do no harm. A planner runs them. */
 const READERS = new Set([
@@ -150,8 +150,22 @@ export interface Work extends Pick<Task, "role" | "folder" | "plan" | "readOnly"
   pi?: string;
 }
 
+/** Something that somebody has to allow first. */
+export interface Ask {
+  /** Why. */
+  ask: string;
+  /** Set for a planner when the call changes files or may do so. Everybody else changes files anyway. */
+  writes?: true;
+}
+
 /** Why a tool call does not simply run: it is refused for good, or somebody has to allow it first. */
-export type Verdict = { refuse: string } | { ask: string };
+export type Verdict = { refuse: string } | Ask;
+
+/** Why a command of a planner is not known to only read; `changes` is set when it is known to change something. */
+interface Look {
+  reason: string;
+  changes?: true;
+}
 
 /** One command of a shell text. */
 interface Command {
@@ -533,26 +547,49 @@ function askGit(name: string, rest: string[], place: string): string | undefined
 }
 
 /**
- * Checks a git command of a planner, which only reads.
+ * Tells whether a path lies in a folder for temporary files and has nothing to do with the work folder.
+ *
+ * @param path - an absolute path
+ * @param folder - the work folder
+ * @returns true when nothing of the project is there
+ */
+function inScratch(path: string, folder: string): boolean {
+  return (within(path, tmpdir()) || within(path, "/tmp")) && !within(path, folder) && !within(folder, path);
+}
+
+/**
+ * Looks at a git command of a planner.
  *
  * @param name - the command
  * @param rest - its words
+ * @returns what it may do beside reading, or undefined when it only reads
+ */
+// TEST:guard.test.ts[planner's shell]
+function gitLook(name: string, rest: string[]): Look | undefined {
+  if (!gitReads(name, rest)) {
+    const changes = USUAL.has(name) || COMMITTING.has(name) || ["checkout", "switch", "reset"].includes(name);
+    if (changes) return { reason: `git ${name} changes the repository.`, changes };
+    return { reason: `git ${name} is not among the git commands that only read.` };
+  }
+  const writes = rest.some((word) => /^--output(=|$)/.test(word) || (name === "archive" && /^-o/.test(word)));
+  if (writes) return { reason: "This writes a file.", changes: true };
+  const starts = rest.some((word) => word === "--ext-diff" || (name === "grep" && /^(-O|--open-files-in-pager)/.test(word)));
+  return starts ? { reason: "git would start another program." } : undefined;
+}
+
+/**
+ * Puts what a command of a planner may do beside reading before somebody who decides. The commander itself is judged like a planner
+ * without a plan file, and what is known to change something is not for it.
+ *
+ * @param look - what was found
+ * @param work - the work
  * @param asks - takes what somebody has to allow first
  * @returns why it is refused, or undefined
  */
-// TEST:guard.test.ts[planner's shell]
-function refuseGitLook(name: string, rest: string[], asks: string[]): string | undefined {
-  if (!gitReads(name, rest)) {
-    const changes = USUAL.has(name) || COMMITTING.has(name) || ["checkout", "switch", "reset"].includes(name);
-    if (changes) return `git ${name} changes the repository. ${ONLY_READS}`;
-    asks.push(`git ${name} is not among the git commands that only read.`);
-    return undefined;
-  }
-  const writes = rest.some((word) => /^--output(=|$)/.test(word) || (name === "archive" && /^-o/.test(word)));
-  if (writes) return `This writes a file. ${ONLY_READS}`;
-  if (rest.some((word) => /^--ext-diff$/.test(word) || (name === "grep" && /^(-O|--open-files-in-pager)/.test(word)))) {
-    asks.push("git would start another program.");
-  }
+function takeLook(look: Look | undefined, work: Work, asks: Ask[]): string | undefined {
+  if (!look) return undefined;
+  if (look.changes && !work.plan) return `${look.reason} The commander changes nothing itself.`;
+  asks.push({ ask: look.reason, writes: true });
   return undefined;
 }
 
@@ -567,7 +604,7 @@ function refuseGitLook(name: string, rest: string[], asks: string[]): string | u
  * @returns why it is refused, or undefined
  */
 // TEST:guard.test.ts[git]
-function refuseGit(words: string[], work: Work, at: string | undefined, asks: string[]): string | undefined {
+function refuseGit(words: string[], work: Work, at: string | undefined, asks: Ask[]): string | undefined {
   const { folder } = work;
   let i = 0;
   /** The folder git works in, when it is known. */
@@ -582,7 +619,9 @@ function refuseGit(words: string[], work: Work, at: string | undefined, asks: st
     if ((option === "-c" || option === "--config-env") && value.startsWith("alias.")) return "An alias on the command line hides what git does.";
     // A setting can name a program, for example the one that shows differences.
     const setting = ["-c", "--config-env", "--exec-path"].includes(option) && !(option === "-c" && PLAIN_SETTINGS.test(value));
-    if (work.role === "planner" && setting && value) asks.push(`The setting ${value} can change what git does.`);
+    if (work.role === "planner" && setting && value) {
+      asks.push({ ask: `The setting ${value} can change what git does.`, writes: true });
+    }
     if (option === "-C" || option === "--git-dir" || option === "--work-tree") {
       named.push(value);
       if (option === "-C") place = value.includes("$") || place === undefined ? undefined : absolute(value, place);
@@ -633,19 +672,22 @@ function refuseGit(words: string[], work: Work, at: string | undefined, asks: st
   if (name === "branch" && has("--force", /^-[a-zA-Z]*[DfMC]/)) return "Forced changes of a branch are not part of a task.";
   if (name === "worktree" && sub !== "list") return "Only the commander makes and removes worktrees.";
   if (name === "stash" && ["drop", "clear", "pop"].includes(sub)) return "A stash may hold work of the user. Use git stash apply.";
-  if (REMOTE.has(name) || (name === "remote" && ["prune", "show", "update"].includes(sub))) asks.push(`git ${name} goes over the network.`);
-  if (work.role === "planner") return refuseGitLook(name, rest, asks);
+  if (REMOTE.has(name) || (name === "remote" && ["prune", "show", "update"].includes(sub))) asks.push({ ask: `git ${name} goes over the network.` });
   // In a repository of its own below the folder for temporary files an agent may do what is not refused above.
-  const scratch = (path: string) => (within(path, tmpdir()) || within(path, "/tmp")) && !within(path, folder) && !within(folder, path);
-  const own = place !== undefined && scratch(place) && named.every((value) => !value.includes("$") && scratch(absolute(value, at ?? folder)));
+  const scratch = (value: string) => !value.includes("$") && inScratch(absolute(value, at ?? folder), folder);
+  const own = place !== undefined && inScratch(place, folder) && named.every(scratch);
+  if (work.role === "planner") {
+    // Without the folder the text would stay where it is, in the project.
+    return own && work.plan && existsSync(place!) ? undefined : takeLook(gitLook(name, rest), work, asks);
+  }
   if (own || gitReads(name, rest)) return undefined;
   if (work.role === "debugger") {
     if (COMMITTING.has(name)) return "A debugger does not commit or join branches: the coder commits what it added.";
-    asks.push(`git ${name} changes the repository, which a debugger only looks at.`);
+    asks.push({ ask: `git ${name} changes the repository, which a debugger only looks at.` });
     return undefined;
   }
   const why = askGit(name, rest, place ?? folder);
-  if (why) asks.push(why);
+  if (why) asks.push({ ask: why });
   return undefined;
 }
 
@@ -793,15 +835,15 @@ function awkGoesFurther(text: string): boolean {
 }
 
 /**
- * Judges one command of a planner. Only what is known to read runs: a list of what changes something is never complete. A variable
+ * Looks at one command of a planner. Only what is known to read runs: a list of what changes something is never complete. A variable
  * among the parameters can hide an option; that is a mistake nobody makes by accident, so it is not asked about.
  *
  * @param words - the words of the command; shells and git behind them are judged by their own rules
  * @param defined - the functions that the same text defines, whose bodies are judged like everything else
- * @returns why it is refused or has to be allowed first, or undefined when it only reads
+ * @returns what it may do beside reading, or undefined when it only reads
  */
 // TEST:guard.test.ts[planner's shell]
-function judgeLook(words: string[], defined: Set<string>): Verdict | undefined {
+function judgeLook(words: string[], defined: Set<string>): Look | undefined {
   let from = 0;
   for (; from < words.length; from++) {
     const word = words[from]!;
@@ -810,12 +852,12 @@ function judgeLook(words: string[], defined: Set<string>): Verdict | undefined {
     if (variable === undefined) break;
     // A program gets a variable that stands before it, and one that it had already.
     const handed = words.slice(from + 1).some((each) => !/^\w+\+?=/.test(each)) || process.env[variable] !== undefined;
-    if (handed && !PLAIN_VARIABLES.test(word)) return { ask: `The variable ${variable} can change what a program does.` };
+    if (handed && !PLAIN_VARIABLES.test(word)) return { reason: `The variable ${variable} can change what a program does.` };
   }
   if (from >= words.length) return undefined;
   const name = basename(words[from]!);
   const rest = words.slice(from + 1);
-  if (words[from]!.includes("$")) return { ask: `It is not clear what ${words[from]} runs.` };
+  if (words[from]!.includes("$")) return { reason: `It is not clear what ${words[from]} runs.` };
   if (name === "rtk") {
     const { at, text } = behindRtk(words, from + 1);
     return text === undefined ? judgeLook(words.slice(at), defined) : undefined;
@@ -832,33 +874,33 @@ function judgeLook(words: string[], defined: Set<string>): Verdict | undefined {
     // `export X` hands on what X got before, and `declare -x` does the same as `export`.
     const exports = name === "export" || rest.some((word) => /^-\w*x/.test(word));
     const named = rest.filter((word) => !word.startsWith("-")).map((word) => (word.includes("=") ? word : `${word}=`));
-    return named.map((word) => judgeLook(exports ? [word, ":"] : [word], defined)).find((verdict) => verdict !== undefined);
+    return named.map((word) => judgeLook(exports ? [word, ":"] : [word], defined)).find((look) => look !== undefined);
   }
   if (Object.hasOwn(READERS_BUT, name)) {
-    return rest.some((word) => READERS_BUT[name]!.test(word)) ? { ask: `This option of ${name} can do more than read.` } : undefined;
+    return rest.some((word) => READERS_BUT[name]!.test(word)) ? { reason: `This option of ${name} can do more than read.` } : undefined;
   }
   const plain = rest.filter((word) => !word.startsWith("-"));
-  if (SECOND_WRITES.has(name)) return plain.length > 1 ? { ask: `${name} writes to a second file.` } : undefined;
+  if (SECOND_WRITES.has(name)) return plain.length > 1 ? { reason: `${name} writes to a second file.` } : undefined;
   const installs = (MANAGERS.has(name) || /^(pip3?|brew|gem|go)$/.test(name)) && rest.some((word) => INSTALLS.has(word));
-  if (CHANGERS.has(name) || installs) return { refuse: `${name} changes something. ${ONLY_READS}` };
+  if (CHANGERS.has(name) || installs) return { reason: `${name} changes something.`, changes: true };
   if (name === "find") {
-    return rest.some((word) => /^-(delete|fprint.*|fls)$/.test(word)) ? { refuse: `This changes files. ${ONLY_READS}` } : undefined;
+    return rest.some((word) => /^-(delete|fprint.*|fls)$/.test(word)) ? { reason: "This changes files.", changes: true } : undefined;
   }
   if (name === "sed") {
-    if (rest.some((word) => /^(-[a-zE]*i|--in-place)/.test(word))) return { refuse: `sed -i changes files. ${ONLY_READS}` };
+    if (rest.some((word) => /^(-[a-zE]*i|--in-place)/.test(word))) return { reason: "sed -i changes files.", changes: true };
     const known = rest.every((word) => !word.startsWith("-") || /^(-[nErsu]*e?|--quiet|--silent|--regexp-extended)$/.test(word));
     // Without `-e` the first word is the script.
     const named = rest.filter((_word, i) => /^-[a-zE]*e$/.test(rest[i - 1] ?? ""));
     const scripts = named.length ? named : plain.slice(0, 1);
-    return known && scripts.every(sedReads) ? undefined : { ask: "This form of sed can write a file or run a command." };
+    return known && scripts.every(sedReads) ? undefined : { reason: "This form of sed can write a file or run a command." };
   }
   if (/^[gmn]?awk$/.test(name)) {
     const known = rest.every((word) => !word.startsWith("-") || /^(-[Fv].*|--)$/s.test(word));
-    return known && !rest.some(awkGoesFurther) ? undefined : { ask: "This form of awk can write a file or run a command." };
+    return known && !rest.some(awkGoesFurther) ? undefined : { reason: "This form of awk can write a file or run a command." };
   }
   if (name === "gh" && (rest.includes("api") || rest.some((word) => /^(view|list|diff|checks|status)$/.test(word)))) return undefined;
   if (SHELLS.has(name) && rest.some((word) => /^-[a-z]*c[a-z]*$/.test(word))) return undefined;
-  return { ask: `${name} is not among the programs that only read.` };
+  return { reason: `${name} is not among the programs that only read.` };
 }
 
 /**
@@ -875,7 +917,8 @@ function judgePath(path: string, work: Work, writes: boolean): Verdict | undefin
   if (among(SECRETS) || login) return { refuse: `${path} holds passwords or keys.` };
   if (work.state && within(path, work.state)) {
     // The plan of a planner lies there and the others have to read it. Everything else could be used to forge an answer or a claim.
-    return basename(path) === "plan.md" && !writes ? undefined : { refuse: "The files of the commander are not for agents." };
+    if (basename(path) !== "plan.md") return { refuse: "The files of the commander are not for agents." };
+    return writes ? { refuse: "A plan is written by its planner alone, with write or edit." } : undefined;
   }
   if (DEVICES.test(path) || [work.folder, tmpdir(), "/tmp"].some((root) => within(path, root))) return undefined;
   if (writes && (among(STARTUP) || (work.pi && within(path, work.pi)))) return { refuse: `${path} decides what runs later.` };
@@ -953,7 +996,7 @@ function written(name: string, words: string[], index: number): boolean {
  * @returns why it is refused, or undefined
  */
 // TEST:guard.test.ts[commands, asked]
-function refuseShell(text: string, work: Work, asks: string[], start: string | undefined = work.folder): string | undefined {
+function refuseShell(text: string, work: Work, asks: Ask[], start: string | undefined = work.folder): string | undefined {
   const { folder } = work;
   let at: string | undefined = start;
   /** The folders that `pushd` remembered. */
@@ -1011,13 +1054,23 @@ function refuseShell(text: string, work: Work, asks: string[], start: string | u
     }
     if (reason) return reason;
     if (work.role === "planner") {
-      if (targets.some(({ word, writes }) => writes && !DEVICES.test(word))) return `This writes a file. ${ONLY_READS}`;
-      const verdict = judgeLook(words, defined);
-      if (verdict && "refuse" in verdict) return verdict.refuse;
-      if (verdict) asks.push(verdict.ask);
+      // A relative word counts from a folder for temporary files only when that is there: else `cd` fails and it lands in the project.
+      const free = (word: string) =>
+        work.plan !== undefined && !word.includes("$") && (isAbsolute(word) || (here !== undefined && existsSync(here))) &&
+        inScratch(absolute(word, here ?? folder), folder);
+      const file = targets.some(({ word, writes }) => writes && !DEVICES.test(word) && !free(word));
+      // Of `cp` only the destination is written. An option that is not a plain letter can name another one.
+      const plain = rest.filter((word) => !word.startsWith("-"));
+      const changed = name === "cp" ? plain.slice(-1) : plain;
+      const plainOptions = rest.every((word) => !word.startsWith("-") || /^-[a-sA-Zu-z]+$/.test(word));
+      const temporary = !piped && SCRATCH_TOOLS.has(name) && plainOptions && changed.length > 0 && changed.every(free);
+      const refuse =
+        takeLook(file ? { reason: "This writes a file.", changes: true } : undefined, work, asks) ??
+        takeLook(temporary ? undefined : judgeLook(words, defined), work, asks);
+      if (refuse) return refuse;
     }
     const needs = askProgram(name, rest);
-    if (needs) asks.push(needs);
+    if (needs) asks.push({ ask: needs });
     // Outside the work folder every plain word can name a file, so each of them is looked at.
     const away = here !== undefined && ![folder, tmpdir(), "/tmp"].some((root) => within(here, root));
     const own = words.map((word, i) => ({ word, writes: i > from && written(name, rest, i - from - 1) }));
@@ -1027,7 +1080,7 @@ function refuseShell(text: string, work: Work, asks: string[], start: string | u
       if (path === undefined) continue;
       const verdict = judgePath(absolute(path, here ?? folder), work, writes);
       if (verdict && "refuse" in verdict) return verdict.refuse;
-      if (verdict) asks.push(verdict.ask);
+      if (verdict) asks.push(verdict);
     }
   }
   return undefined;
@@ -1054,10 +1107,11 @@ export function refusedCommand(text: string, work: Work): string | undefined {
  * @returns why it is refused or has to be allowed first, or undefined when it may run
  */
 export function judgeShell(text: string, work: Work, start?: string): Verdict | undefined {
-  const asks: string[] = [];
+  const asks: Ask[] = [];
   const refuse = refuseShell(text, work, asks, start);
   if (refuse) return { refuse };
-  return asks.length ? { ask: asks[0]! } : undefined;
+  // Who decides has to hear of a change before anything else.
+  return asks.find(({ writes }) => writes) ?? asks[0];
 }
 
 /**
@@ -1089,7 +1143,10 @@ export function judge(tool: string, input: Record<string, unknown>, work: Work):
   const path = absolute(String(input.path ?? (writes ? "" : ".")), folder);
   if (!writes) return judgePath(path, work, false);
   if (role === "planner") {
-    return plan && real(path) === real(plan) ? undefined : { refuse: `A planner writes only its plan file, ${plan}.` };
+    if (!plan) return { refuse: "The commander changes nothing itself." };
+    if (real(path) === real(plan)) return undefined;
+    // This is a mistake and no wish, so nobody is asked about it.
+    if (basename(path) === basename(plan)) return { refuse: `The plan belongs into ${plan}.` };
   }
   if (within(path, folder) && !below(path, folder)) return { refuse: "That is the work folder itself, not a file." };
   // In a worktree .git is a file that names the place of the git data.
@@ -1097,5 +1154,7 @@ export function judge(tool: string, input: Record<string, unknown>, work: Work):
     return { refuse: "The git data may only be changed by git itself." };
   }
   // What a debugger changes here is judged by a second one afterwards, see review.ts.
-  return judgePath(path, work, true);
+  const verdict = judgePath(path, work, true);
+  if (role !== "planner" || inScratch(path, folder) || (verdict && "refuse" in verdict)) return verdict;
+  return { ask: `A planner writes only its plan file, ${plan}, and ${path} is another one.`, writes: true };
 }

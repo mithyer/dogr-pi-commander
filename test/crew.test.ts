@@ -74,6 +74,34 @@ test("question: a waiting call is told once, shown as the agent wrote it, and an
   assert.throws(() => crew.answer("c1", 1, true), /does not wait/);
 });
 
+test("planner writes: only while nobody else changes the folder, and nobody begins there until it is over", async (t) => {
+  const r = crewRig(t);
+  const { scope, crew } = await crewOf(r);
+  await crew.start(wanted(r, "work", "planner"));
+  await crew.start(wanted(r, "work"));
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "p1"));
+  const ask = (id: number, writes?: true) =>
+    folder.note({ kind: "ask", question: { id, tool: "bash", what: "touch a", reason: "made-up", ...(writes ? { writes } : {}) }, at: 1 });
+  ask(1);
+  crew.answer("p1", 1, true);
+  folder.note({ kind: "answered", id: 1, allow: true, by: "commander" });
+  ask(2, true);
+  assert.throws(() => crew.answer("p1", 2, true), /c1 .* is working in/);
+  await crew.send("c1", "report");
+  await until(() => crew.list().find(({ task }) => task === "c1")?.state === "report");
+  // It waits for the answer, which is not in the way yet.
+  crew.oneWriter(r.dir);
+  crew.answer("p1", 2, true);
+  await assert.rejects(crew.send("c1", "more"), /p1 .* is working in/);
+  folder.note({ kind: "before", at: 2 });
+  folder.note({ kind: "answered", id: 2, allow: true, by: "commander" });
+  await assert.rejects(crew.send("c1", "more"), /p1 .* is working in/);
+  folder.note({ kind: "after", at: 3 });
+  await crew.send("c1", "report");
+  // Git could not tell what it was.
+  assert.deepEqual(crew.report("p1").wrote, { task: "p1", files: [], added: 0, removed: 0, unknown: true });
+});
+
 test("limit: no more agents than the user allows", async (t) => {
   const r = crewRig(t);
   const { crew } = await crewOf(r);

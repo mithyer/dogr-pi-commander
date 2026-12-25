@@ -41,6 +41,7 @@ async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ mo
   // The place where a commander of the space "x" would keep it, so that its Crew can read what the real worker wrote.
   const state = { XDG_STATE_HOME: dir };
   const folder = TaskFolder.create(tasksPlace(state, "x"), { role, title: "made-up task", folder: work, models, since: 1 });
+  if (role === "planner") folder.save({ ...folder.task(), plan: join(folder.path, "plan.md") });
   const crew = new Crew({ key: "x" } as SpaceScope, { pi: "/made-up/pi", extension: "/made-up/worker.ts", prompts: "/made-up", env: state });
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
   const [program, ...args] = agentCommand(
@@ -281,6 +282,26 @@ test("question: the call waits for the commander and runs once it is allowed", a
   assert.equal(readFileSync(join(dir, "outside.txt"), "utf8"), "x");
   assert.equal(crew.list()[0]!.asks, undefined);
   assert.deepEqual(crew.news(30).map((each) => each.outcome), ["done"]);
+});
+
+test("planner: a call that changes files waits, and what it changed is noted and told", async (t) => {
+  const write = { tool: "write", args: { path: "a.txt", content: "x\n" } };
+  const { crew, folder, work, rest } = await agent(t, [write, write, DONE], undefined, "planner");
+  execFileSync("git", ["init", "-q"], { cwd: work });
+  folder.order({ kind: "instruction", text: "Plan it." });
+  await until(() => crew.list()[0]?.asks);
+  assert.equal(crew.list()[0]!.asks!.writes, true);
+  crew.answer("p1", 1, false);
+  await until(() => crew.list()[0]?.asks?.id === 2);
+  assert.equal(existsSync(join(work, "a.txt")), false);
+  crew.answer("p1", 2, true);
+  const kinds = (await rest()).map((note) => note.kind);
+  // The first call left no trace but its question; the look around the second one encloses it.
+  assert.deepEqual(kinds, ["took", "busy", "ask", "answered", "refused", "ask", "before", "answered", "after", "report", "rest"]);
+  assert.equal(readFileSync(join(work, "a.txt"), "utf8"), "x\n");
+  const wrote = { task: "p1", files: ["a.txt"], added: 1, removed: 0 };
+  assert.deepEqual(crew.news(30).map((news) => news.wrote), [wrote]);
+  assert.deepEqual(crew.report("p1").wrote, wrote);
 });
 
 test("question: a refusal reaches the agent with its reason, and the next call is asked again", async (t) => {

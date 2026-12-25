@@ -416,6 +416,27 @@ test("tell: a waiting agent is named without the call", () => {
   assert.equal(line.includes("evil"), false);
 });
 
+test("tell: a planner that wants to change files, and what it changed", () => {
+  const planner = { ...agent, task: "p1", role: "planner" as const };
+  const asks = { id: 1, tool: "bash", what: "touch evil", reason: "made-up", writes: true as const };
+  assert.match(tell({ agent: { ...planner, asks }, question: 1 }), /A planner seldom needs that/);
+  assert.doesNotMatch(tell({ agent: { ...planner, asks: { ...asks, writes: undefined } }, question: 1 }), /seldom/);
+  const line = tell({ agent: planner, outcome: "done", wrote: { task: "p1", files: ["src/a.ts"], added: 2, removed: 1 } });
+  assert.match(line, /With permission, p1 changed 1 file\(s\) \(\+2 -1\): "src\/a\.ts"\..*tell the user/);
+});
+
+test("agent_answer: a planner changes nothing beside a coder that works, and the user is not asked about it", async (t) => {
+  const { start, call, asked, r, scope } = await inSpace(t, {});
+  await start("planner", "work");
+  await start("coder", "work");
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "p1"));
+  folder.note({ kind: "ask", question: { id: 1, tool: "bash", what: "touch a", reason: "made-up", writes: true }, at: 1 });
+  folder.note({ kind: "user" });
+  await call("task_report", { task: "p1" });
+  await assert.rejects(call("agent_answer", { task: "p1", question: 1, allow: true }), /c1 .* is working in/);
+  assert.deepEqual([asked, folder.answers()], [[], []]);
+});
+
 test("questions: none about a start that cannot happen", async (t) => {
   const { start, call, ctx, asked } = await inSpace(t, {});
   const { folder } = repository(ctx.cwd);
