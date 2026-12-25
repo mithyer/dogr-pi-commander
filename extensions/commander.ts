@@ -12,7 +12,7 @@ import type { Undecided } from "../src/review.ts";
 import { within } from "../src/guard.ts";
 import { RENEWED_VAR, takeOver } from "../src/launch.ts";
 import { type Near, around, nameSpace } from "../src/neighbors.ts";
-import { installedPlugins, judgePlugin, pluginOf } from "../src/plugins.ts";
+import { installedPlugins, judgePlugin, listCall, pluginOf } from "../src/plugins.ts";
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
 import { type Choice, ROLES, type Role, debuggerIncomplete, distinct, isModelName, orderFor, readSettings, settingsFile, settingsText } from "../src/roles.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
@@ -473,9 +473,8 @@ export default function commander(pi: ExtensionAPI): void {
     const verdict = judgePlugin(plugin, name, input, { role: "planner", folder: ctx.cwd, state, pi: process.env.PI_CODING_AGENT_DIR });
     if (!verdict) return undefined;
     if ("refuse" in verdict) return block(`Refused: ${verdict.refuse} Do not work around this.`);
-    const what = JSON.stringify(input);
-    if (what.length > LONGEST_CALL) return block("Refused: the call is too long to be judged by the user. Make it shorter.");
-    const allow = await ctx.ui.confirm(`${plugin.name}: ${name}`, `${verdict.ask} May the commander call it with this?\n${what}`);
+    if (JSON.stringify(input).length > LONGEST_CALL) return block("Refused: the call is too long to be judged by the user. Make it shorter.");
+    const allow = await ctx.ui.confirm(`${plugin.name}: ${name}`, `${verdict.ask} May the commander call it with this?\n\n${listCall(input)}`);
     return allow ? undefined : block("The user did not allow this call. Do not try it another way.");
   });
 

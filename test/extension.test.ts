@@ -75,7 +75,7 @@ test("plugins: the user allows what a plugin of the commander does, and nobody a
   const ctx = { cwd: "/made-up/app", ui: { confirm: async (title: string, text: string) => (asked.push(`${title}\n${text}`), allowed) } };
   const call = (toolName: string, input: object) => handlers.get("tool_call")!({ toolName, input }, ctx);
   assert.equal(await call("run", { command: "ls" }), undefined);
-  assert.match(asked[0]!, /made-up: run[^]*"command":"ls"/);
+  assert.match(asked[0]!, /made-up: run[^]*\ncommand: ls$/);
   allowed = false;
   assert.match((await call("run", { command: "ls" })).reason, /user did not allow/);
   assert.match((await call("run", { command: "git push" })).reason, /^Refused/);

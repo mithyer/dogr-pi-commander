@@ -13,6 +13,7 @@ import { ExchangeReader } from "./exchange.ts";
 import { type Renewal, Screen } from "./screen.ts";
 import { StatusReporter } from "./status.ts";
 import { type PiRecord, Talk, clean } from "./talk.ts";
+import { shareStore } from "./view.ts";
 
 /** How long pi gets to end by itself before it is ended, in milliseconds. */
 const END_WITHIN = 5000;
@@ -283,6 +284,7 @@ export function runUi(
         outdated,
       },
       terminal,
+      shareStore(environment),
     );
 
     const status = new StatusReporter((now) => screen.report(now));

@@ -203,6 +203,23 @@ function commandsIn(value: unknown, named = false): string[] {
 }
 
 /**
+ * Writes the parameters of a call for the user, who has to judge them.
+ *
+ * @param input - the parameters
+ * @returns each under its name. Further lines of a text are indented, so that none of them can pass for another parameter.
+ */
+// TEST:plugins.test.ts[listCall]
+export function listCall(input: Record<string, unknown>): string {
+  return Object.entries(input)
+    .map(([name, value]) => {
+      const lines = (typeof value === "string" ? value : (JSON.stringify(value) ?? "")).split(/\r\n?|\n/);
+      const text = lines.length > 1 ? `\n${lines.map((line) => `  ${line}`).join("\n")}` : ` ${lines[0]}`;
+      return `${/^[\w.-]+$/.test(name) ? name : JSON.stringify(name)}:${text}`;
+    })
+    .join("\n");
+}
+
+/**
  * Judges a call of a tool that a plugin brought.
  *
  * @param plugin - the plugin

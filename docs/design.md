@@ -159,31 +159,37 @@ In a terminal, `dgrm` therefore runs pi with `--mode rpc` as its child and draws
 |---|---|
 | Logo | The head of the conversation (owner's decision of 2026-12-24), so it scrolls away with it: the stick that marks the commander in Dogr Desktop, the name in large letters, and the version, the model in use and the folder. A narrow window shows the stick without the name; a very narrow or low one, and the terminal of macOS, which draws half blocks with gaps, one line. |
 | Colors | Each kind of text has its own (owner's decision of 2026-12-24): blue is the user, violet the commander and its plan, green, red and yellow how something went or that somebody waits, grey the steps. The name of an agent has the color of its role everywhere. The colors are made from those the terminal tells (its background, text and palette), so they fit every theme; a block gets paler until the text on it has a contrast of 4.5, or nine tenths of what the theme itself gives it when that is less. The window asks again when the terminal says that its theme changed, and at a key press after two seconds, because not every terminal says so. A terminal that tells nothing gets colored text and a bar at the left, but no blocks: a dark block in a light theme could not be read. |
+| Spacing | As in pi (asked, 2026-12-25). Every text begins in the same column, whether it stands on a block, in a frame or on nothing; only marks stand before it. An empty line stands before everything except between the short grey steps, and a block has one of its own above and below its text. Blocks say who speaks, so there are no headings with names, and a warning is colored text without a block. An empty line stands between two rows of buttons on the pages. The size of the letters and the height of a line belong to the terminal; a program cannot change them. |
 | Conversation | What the user and the commander wrote; each tool call is one short line. The model's thinking is not shown. |
 | Agents | At the right of the conversation (asked, 2026-12-25), see below. |
-| See and plan | `agent_start` and `agent_send` require `saw` and `plan`, which are shown as a card before the step. |
-| Questions | Every question of plain code (section 8) is a card with buttons, clicked or chosen with the arrows. The harmless choice is last; Enter takes it at the start and Escape always does. A card takes nothing for a moment after it appeared. |
-| Box | Plain text. A leading slash is sent with a space before it, so that no command of pi runs. |
-| Keys and buttons | Escape stops the run; Ctrl+T goes to the agents and back; Ctrl+N starts a new conversation and Ctrl+C closes, both at the second press; Ctrl+D closes on an empty box. |
-| Models page | Button or Ctrl+O. Templates, the places of each role and the limits (section 7); a `[ ? ]` beside each limit opens its explanation. A question covers it until it is answered. |
+| See and plan | `agent_start` and `agent_send` require `saw` and `plan`, which are shown in a frame before the step. |
+| Questions | Every question of plain code (section 8) is a floating window in the middle with buttons, clicked or chosen with the arrows (asked, 2026-12-25: a long one used to push its buttons out of the window). A long text scrolls and the buttons stay. The harmless choice is last; Enter takes it at the start and Escape always does. It takes nothing for a moment after it appeared, and a click beside it is no answer; the wheel there still scrolls the conversation. The parameters of a plugin's call stand below each other, further lines of a text indented, so that no text can pass for another parameter. |
+| Box | Plain text, in a frame, with the buttons below it. A leading slash is sent with a space before it, so that no command of pi runs. |
+| Keys and buttons | Escape stops the run; Ctrl+T goes to the agents and back, and Shift with the arrows moves the line there; Ctrl+N starts a new conversation and Ctrl+C closes, both at the second press; Ctrl+D closes on an empty box. |
+| Models page | Button or Ctrl+O. Templates, the places of each role and the limits (section 7); a `?` beside each limit opens its explanation. |
 | Plugins page | Button or Ctrl+P. The switches of section 3. No line appears above a switch after it was pressed, so that the next click or key hits what the user sees. |
 
 The window takes the mouse and the alternate screen, so the pane has no scrollback of its own; the window scrolls.
 
 **The agents beside the conversation** (owner's decision of 2026-12-25). The user asked for the conversation at the left and, at the
-right, a block for each agent with what the commander and it said to each other.
+right, a card for each agent with what the commander and it said to each other; a click opens a floating window.
 
-- A block shows the last instruction and the newest two of what followed: a report, an open question, a change of files or of the model.
-  Answered questions are only counted, because an agent can ask dozens of times. A click, or Ctrl+T with the arrows and Enter, shows
-  everything of that agent over the whole side. Showing everything in every block was turned down because one agent would fill the side, and
-  blocks that scroll by themselves because two wheels inside each other get in each other's way.
+- A card has a frame in the color of its state, with the agent, its role and its model at the left and the state at the right. It shows the
+  title, the last instruction and the newest two of what followed: a report, an open question, a change of files or of the model.
+  Answered questions are only counted, because an agent can ask dozens of times. Showing everything in every card was turned down because
+  one agent would fill the side, and cards that scroll by themselves because two wheels inside each other get in each other's way.
+- A click, or Ctrl+T with the arrows and Enter, opens a floating window with everything of that agent. It begins at the end and follows it
+  until the user scrolls up; the left and right arrows lead to the other agents. Escape, its cross or a click beside it closes it.
+- The line between the two sides is dragged with the mouse. Each side keeps at least 36 columns, and two clicks bring the line back. Its
+  place is kept as a part of the width in `window.json` in the state folder, for all commanders of the computer: it is no setting, and
+  losing it costs nothing.
 - An agent that waits for an answer comes first, then those at work, then those at rest, the newest first; closed ones are one line each at
   the end.
 - What an agent thinks and does step by step is only in its own pane. Nothing can be sent from this side, because the commander has to know
   what its agents were told.
 - While the side is there, the conversation leaves out the news of agents and the steps that hand out work. Questions to the user stay in the
   conversation, and so does the word that an agent takes long.
-- Below 100 columns there is one side only, and the button "Agents" shows the blocks in place of the conversation. The side appears with the
+- Below 100 columns there is one side only, and the button "Agents" shows the cards in place of the conversation. The side appears with the
   first agent at work; agents that were closed before this window opened do not take the room.
 - Each side scrolls by itself with the wheel. Page Up and Page Down scroll the conversation.
 - The window reads the files of the tasks once a second (`src/ui/exchange.ts`) and writes nothing there.

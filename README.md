@@ -61,12 +61,13 @@ look at them, run this in the project:
 pi --session-dir ~/.local/state/dogr-pi-commander/<space>/agent-conversations --resume
 ```
 
-The commander has its own window: the conversation, a card that says what it sees and who it gives what, cards with buttons for
-questions, and a box for plain text. There are no commands. Click the buttons or choose with the arrows and Enter. Escape stops the
+The commander has its own window: the conversation, a frame that says what it sees and who it gives what, floating windows with buttons
+for questions, and a box for plain text. There are no commands. Click the buttons or choose with the arrows and Enter. Escape stops the
 commander, Ctrl+N (twice) starts a new conversation.
 
-At the right stands a block for each agent with the newest of what the commander and it said to each other. Click one, or press Ctrl+T and
-choose, to read everything. In a window of less than 100 columns the button "Agents" shows them instead.
+At the right stands a card for each agent with the newest of what the commander and it said to each other. Click one, or press Ctrl+T and
+choose, to read everything in a floating window. Drag the line between the two sides to give one of them more room; two clicks on it bring
+it back. In a window of less than 100 columns the button "Agents" shows them instead.
 
 It tells the terminal whether it works, waits for you or is done, and it counts as working as long as one of its agents does. A terminal
 that understands the Program Status Protocol (OSC 7501), such as those of Dogr Desktop, can so call you once for all of them.

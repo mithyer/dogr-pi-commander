@@ -164,6 +164,9 @@ export const violet = ink("violet");
 export const cyan = ink("cyan");
 export const grey = ink("grey");
 
+/** Whether there are blocks: a terminal that does not tell its background gets none. */
+export const hasBlocks = () => codes.grey.block !== undefined;
+
 /**
  * Puts a colored background behind a text.
  *
@@ -179,16 +182,19 @@ export function onBlock(hue: Hue, text: string): string {
 }
 
 /**
- * Draws lines as a block over the whole width, with a bar at its left. A terminal without blocks shows the bar alone.
+ * Draws lines as a block over the whole width, with an empty line of it above and below them, as pi does. A terminal without blocks shows
+ * a bar at the left in its place.
  *
  * @param hue - the color of the block
- * @param lines - the lines, each at most {@link BAR} columns narrower than the window
+ * @param lines - the lines, each at most twice {@link BAR} columns narrower than the window
  * @param width - the width of the window
  * @returns the lines
  */
+// TEST:ui.test.ts[blocks]
 export function block(hue: Hue, lines: string[], width: number): string[] {
-  return lines.map((line) => {
-    const whole = truncateToWidth(`${ink(hue)("┃")} ${line}`, width);
+  const [mark, all] = hasBlocks() ? [" ".repeat(BAR), ["", ...lines, ""]] : [`${ink(hue)("┃")} `, lines];
+  return all.map((line) => {
+    const whole = truncateToWidth(mark + line, width);
     return onBlock(hue, whole + " ".repeat(Math.max(0, width - visibleWidth(whole))));
   });
 }

@@ -15,7 +15,8 @@ import {
 } from "@earendil-works/pi-tui";
 import type { Plugin } from "../plugins.ts";
 import { type Choice, LEVELS, type Limits, PLUGIN_USERS, SEATS, type Seat, type Settings, type Slot, type Template, debuggerIncomplete, labelOf } from "../roles.ts";
-import { SEAT_HUES, bold, ink, inverse, onBlock } from "./colors.ts";
+import { SEAT_HUES, bold, ink, inverse } from "./colors.ts";
+import { buttonText } from "./frame.ts";
 
 /** How the page reads and changes the settings. */
 export interface Store {
@@ -214,7 +215,8 @@ export class ModelsPage implements Component, Focusable {
       let line = row.lead ?? "";
       let column = visibleWidth(line);
       row.buttons.forEach((button, at) => {
-        const whole = button.plain ? button.label : `[ ${button.label} ]`;
+        const on = selected && at === view.button;
+        const whole = button.plain ? (on ? inverse(button.label) : button.label) : buttonText(button.label, "grey", on);
         // What does not fit goes on in the next line.
         if (column + (at ? 1 : 0) + visibleWidth(whole) > width && column > 4) {
           lines.push(truncateToWidth(line, width));
@@ -227,9 +229,8 @@ export class ModelsPage implements Component, Focusable {
         const text = truncateToWidth(whole, Math.max(1, width - column));
         const size = visibleWidth(text);
         this.#places.push({ line: lines.length, from: column, to: column + size, row: pressable, button: at });
-        const on = selected && at === view.button;
         if (on) focus = lines.length;
-        line += on ? inverse(text) : button.plain ? text : onBlock("grey", text);
+        line += text;
         column += size;
       });
       lines.push(truncateToWidth(line, width));
@@ -363,7 +364,9 @@ export class ModelsPage implements Component, Focusable {
       ...(this.#notice ? [(this.#notice.tone === "error" ? red : yellow)(this.#notice.text)] : []),
       "",
       heading("Templates") + grey("  a model and a thinking level under a name"),
+      "",
     ];
+    // Buttons that stand right below each other look like one, so there is an empty line between them.
     for (const template of templates) {
       const users = SEATS.filter((seat) => Object.values(slots[seat]).includes(template.id));
       const notes = [
@@ -382,24 +385,28 @@ export class ModelsPage implements Component, Focusable {
             },
           },
         ],
-      });
+      }, "");
     }
     rows.push({ lead: "  ", buttons: [{ label: "+ New template", press: () => this.#form() }] });
-    rows.push("", heading("Roles") + grey("  the backup takes over when the main model fails"));
-    for (const seat of SEATS) {
+    rows.push("", heading("Roles") + grey("  the backup takes over when the main model fails"), "");
+    for (const [index, seat] of SEATS.entries()) {
       const button = (slot: Slot): Button => ({
         label: `${(seat === "debugger" && DEBUGGER_NAMES[slot]) || PLACE_NAMES[slot]}: ${named(slots[seat][slot])}`,
         press: () => this.#place(seat, slot),
       });
       const pairs: Slot[][] = seat === "debugger" ? [["main", "main2"], ["backup", "backup2"]] : [["main", "backup"]];
       const name = (text: string) => bold(ink(SEAT_HUES[seat])(text.padEnd(10)));
-      pairs.forEach((pair, at) => rows.push({ lead: `  ${name(at ? "" : seat)} `, buttons: pair.map(button) }));
+      pairs.forEach((pair, at) => {
+        if (index + at) rows.push("");
+        rows.push({ lead: `  ${name(at ? "" : seat)} `, buttons: pair.map(button) });
+      });
     }
     if (debuggerIncomplete(settings)) rows.push(yellow("  Set both debugger A and B, or neither: until then no debugger can be started."));
-    rows.push("", heading("Limits"));
+    rows.push("", heading("Limits"), "");
     // In a narrow window the name gets a line of its own, or it would push the number out of sight.
     const narrow = width < 2 + LIMIT_WIDTH + LIMIT_REST;
-    for (const limit of Object.keys(LIMIT_TEXTS) as (keyof Limits)[]) {
+    for (const [index, limit] of (Object.keys(LIMIT_TEXTS) as (keyof Limits)[]).entries()) {
+      if (index) rows.push("");
       const { name, about } = LIMIT_TEXTS[limit];
       const value = limits[limit];
       if (narrow) rows.push(`  ${name}`);

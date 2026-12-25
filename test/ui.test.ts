@@ -1,7 +1,7 @@
 // The window of the commander with a stand-in for pi and a terminal in memory.
 
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -13,7 +13,8 @@ import { ModelsPage } from "../src/ui/models.ts";
 import { TaskFolder } from "../src/tasks.ts";
 import { type Resume, asText, records, runUi } from "../src/ui/run.ts";
 import { SEAT_HUES, bold, ink, onBlock, setTerminalColors } from "../src/ui/colors.ts";
-import { Buttons, Card } from "../src/ui/screen.ts";
+import { Buttons, Card, Transcript, leftWidth } from "../src/ui/screen.ts";
+import { Talk } from "../src/ui/talk.ts";
 import { named } from "../src/ui/text.ts";
 
 /** A terminal that keeps what is written to it and lets a test press keys. */
@@ -90,7 +91,9 @@ function open(t: TestContext, resume?: Resume, background?: string, packages: st
   for (const name of packages) mkdirSync(join(agent, "npm/node_modules", name.replace("npm:", "")), { recursive: true });
   /** The folder with the tasks of the space. */
   const tasks = join(dir, "tasks");
-  const ended = runUi(process.execPath, [pi], { FAKE_DIR: dir, DOGR_COMMANDER_CONFIG: settings, PI_CODING_AGENT_DIR: agent, ...more }, terminal, resume, tasks);
+  // Nor where that person put the line between the two sides.
+  const own = { FAKE_DIR: dir, DOGR_COMMANDER_CONFIG: settings, PI_CODING_AGENT_DIR: agent, XDG_STATE_HOME: join(dir, "state") };
+  const ended = runUi(process.execPath, [pi], { ...own, ...more }, terminal, resume, tasks);
   t.after(async () => {
     // Ctrl+D is not taken on the models page. Escape goes one step back, so leave a list, a form and the page.
     for (let step = 0; step < 3; step++) terminal.press("\x1b");
@@ -113,7 +116,9 @@ function open(t: TestContext, resume?: Resume, background?: string, packages: st
   };
   /** The settings as they are now. */
   const saved = () => JSON.parse(readFileSync(settings, "utf8"));
-  return { terminal, ended, told, write, saved, settings, tasks };
+  /** Where the window keeps the line between the two sides. */
+  const view = join(dir, "state", "dogr-pi-commander", "window.json");
+  return { terminal, ended, told, write, saved, settings, tasks, view };
 }
 
 test("window: text goes to pi as text, and what comes back is drawn", async (t) => {
@@ -146,6 +151,11 @@ test("window: a question needs a button, a moment after it appeared", async (t) 
   terminal.press("\r");
   await sleep(600);
   assert.deepEqual(answers(), []);
+  // Nor does a click beside its window, on the buttons of the conversation for example.
+  for (let y = 1; y <= 30; y++) for (const end of ["M", "m"]) terminal.press(`\x1b[<0;2;${y}${end}`);
+  await sleep(100);
+  assert.deepEqual(answers(), []);
+  assert.ok(!told().some((record) => record.type === "new_session" || record.type === "abort"));
   terminal.press("\x1b[D");
   terminal.press("\r");
   await until(() => terminal.text.includes("Thank you."), "pi was answered");
@@ -372,11 +382,55 @@ test("window: the agents stand beside the conversation, or on a page of their ow
   assert.match(terminal.text, /→ Write the export\./);
   // The keys still belong to the box.
   await after(() => write("hello"), () => terminal.text.includes("Heard hello."), "the conversation goes on");
-  // A click on the block shows the whole of it, and one on "Back" leads back.
+  // A click on the card opens a window above both sides, and one beside that window closes it without reaching what is below.
   const click = (x: number, y: number) => ["M", "m"].forEach((end) => terminal.press(`\x1b[<0;${x};${y}${end}`));
-  await after(() => click(100, 4), () => terminal.text.includes("Commander to c1"), "the block opens");
-  await after(() => click(75, 1), () => /Agents +Click one/.test(terminal.text), "and closes");
+  await after(() => click(100, 4), () => /Commander to c1[^]*1 of 1/.test(terminal.text), "the card opens");
+  terminal.press("x");
+  await after(() => click(100, 4), () => terminal.text.includes("Heard hello."), "and closes");
+  await sleep(100);
+  assert.ok(!terminal.text.includes("Commander to c1"));
+  // The keys belong to the box again, and what was typed above it did not get there.
+  await after(() => write("again"), () => terminal.text.includes("Heard again."), "the box has the keys");
   await after(() => ((terminal.columns = 80), terminal.resized()), () => terminal.text.includes("Agents (Ctrl+T)"), "the window is narrow again");
+});
+
+test("window: the line between the sides follows the mouse and the keys, and its place is kept", async (t) => {
+  const { terminal, told, tasks, view } = open(t);
+  terminal.columns = 140;
+  await until(() => told().length > 1, "pi listens");
+  const folder = TaskFolder.create(tasks, { role: "coder", title: "CSV export", folder: "/made-up", models: [{ model: "a/b" }], since: 1 });
+  folder.note({ kind: "started", pid: process.pid });
+  await until(() => terminal.text.includes("CSV export"), "the agents are there");
+  /** The columns of the conversation that were kept. */
+  const kept = () => (existsSync(view) ? Math.round((JSON.parse(readFileSync(view, "utf8")).share ?? 0) * 140) : undefined);
+  const mouse = (code: number, x: number, end = "M") => terminal.press(`\x1b[<${code};${x};20${end}`);
+  /** Waits until the line is drawn at its new place: the mouse reaches what was drawn last. */
+  const drawn = () => sleep(100);
+  // The conversation has 70 columns; the line stands behind one empty column.
+  mouse(0, 72);
+  mouse(32, 66);
+  mouse(32, 62);
+  assert.equal(kept(), undefined, "nothing is written while it moves");
+  mouse(0, 62, "m");
+  await until(() => kept() === 60, "the mouse moved it");
+  await drawn();
+  // It stops where a side would become too narrow.
+  mouse(0, 62);
+  mouse(32, 3);
+  mouse(0, 3, "m");
+  await until(() => kept() === 36, "the conversation keeps its least width");
+  terminal.press("\x14");
+  terminal.press("\x1b[1;2C");
+  await until(() => kept() === 40, "a key moved it");
+  await drawn();
+  // Two clicks bring it back to its own place.
+  for (let i = 0; i < 2; i++) (mouse(0, 42), mouse(0, 42, "m"));
+  await until(() => kept() === 0, "it is back");
+});
+
+test("leftWidth: each side keeps its least width", () => {
+  assert.deepEqual([100, 159, 160, 200].map((width) => leftWidth(width)), [50, 80, 67, 84]);
+  assert.deepEqual([0.01, 0.5, 0.99].map((share) => leftWidth(120, share)), [36, 60, 81]);
 });
 
 test("window: the wheel scrolls the side it is over and never the other one", async (t) => {
@@ -448,13 +502,78 @@ test("card: a click counts a moment after it appeared", () => {
   const pressed: number[] = [];
   let now = 0;
   const question = { id: "1", title: "New branch", message: "Switch anyway?", choices: [{ label: "Yes", reply: {} }, { label: "No", reply: {} }] };
-  const card = new Card(question, (at) => pressed.push(at), () => now);
+  const card = new Card(question, (at) => pressed.push(at), () => 20, () => now);
   const lines = card.render(60).map((line) => stripTerminalSequences(line));
-  const y = lines.findIndex((line) => line.includes("[ Yes ]"));
-  const click = () => card.handleMouse({ type: "click", button: "left", x: lines[y]!.indexOf("[ Yes ]") + 1, y, width: 60 } as any);
+  const y = lines.findIndex((line) => line.includes("Yes"));
+  const click = () => card.handleMouse({ type: "click", button: "left", x: lines[y]!.indexOf("Yes"), y, width: 60 } as any);
   click();
   assert.deepEqual(pressed, []);
   now = 1000;
   click();
   assert.deepEqual(pressed, [0]);
+});
+
+test("card: a long text scrolls, and its buttons stay where they are", () => {
+  const pressed: number[] = [];
+  let now = 0;
+  const message = `May it?\n\ncontent:\n${Array.from({ length: 40 }, (_none, at) => `  line ${at + 1} ${"word ".repeat(at === 0 ? 20 : 1)}`).join("\n")}`;
+  const question = { id: "1", title: "plugin: tool", message, choices: [{ label: "Yes", reply: {} }, { label: "No", reply: {} }] };
+  const card = new Card(question, (at) => pressed.push(at), () => 16, () => now);
+  now = 1000;
+  const lines = () => card.render(60).map((line) => stripTerminalSequences(line));
+  assert.equal(lines().length, 16);
+  assert.match(lines()[6]!, /^│ {3}line 1 word/);
+  assert.match(lines()[7]!, /^│ {3}word/, "a wrapped line keeps its indent");
+  assert.match(lines().at(-1)!, /scroll .* 1-10 of 4\d ─╯$/);
+  const buttons = lines().at(-2)!;
+  assert.match(buttons, /Yes.*No/);
+  card.handleInput("\x1b[F");
+  assert.match(lines().at(-4)!, /line 40/);
+  assert.equal(lines().at(-2), buttons);
+  card.handleMouse({ type: "wheel", x: 5, y: 5, width: 60, wheelDelta: -3 } as any);
+  assert.match(lines().at(-4)!, /line 37/);
+  card.handleMouse({ type: "click", button: "left", x: buttons.indexOf("Yes"), y: 14, width: 60 } as any);
+  card.handleInput("\x1b");
+  assert.deepEqual(pressed, [0, 1]);
+});
+
+test("card: a short question gets a small window, and the arrows choose there", () => {
+  const pressed: number[] = [];
+  let now = 0;
+  const question = { id: "1", title: "New branch", message: "Switch anyway?", choices: [{ label: "Yes", reply: {} }, { label: "No", reply: {} }] };
+  const card = new Card(question, (at) => pressed.push(at), () => 20, () => now);
+  assert.ok(card.width(110) < 60);
+  assert.equal(card.width(30), 30);
+  assert.equal(card.render(card.width(110)).length, 7);
+  now = 1000;
+  card.handleInput("\x1b[A");
+  card.handleInput("\r");
+  assert.deepEqual(pressed, [0]);
+});
+
+test("transcript: every text begins in the same column, and only steps stand close together", (t) => {
+  t.after(() => setTerminalColors({}));
+  const talk = new Talk();
+  const line = (text: string, tone: "info" | "warning") => ({ kind: "line", text, tone }) as const;
+  talk.entries = [
+    { kind: "user", text: "text of the user" },
+    line("text of a step", "info"),
+    line("text of another step", "info"),
+    { kind: "commander", text: "text of the commander" },
+    { kind: "news", text: "text of the news", sense: "good" },
+    { kind: "news", text: "text of more news", sense: "bad" },
+    line("text of a warning", "warning"),
+  ];
+  /** The lines from the user on. */
+  const lines = () => {
+    const all = new Transcript(talk, () => 40, () => false).render(50).map((each) => stripTerminalSequences(each).trimEnd());
+    return all.slice(all.findIndex((each) => each.includes("text of the user")));
+  };
+  for (const text of lines().filter(Boolean)) assert.equal(text.indexOf("text"), 2, text);
+  // Without blocks a bar says who speaks, and it needs no empty lines around the text.
+  const gaps = () => lines().join("\n").split(/text of [\w ]+/).map((between) => between.split("\n").length - 1);
+  assert.deepEqual(gaps(), [0, 2, 1, 2, 2, 2, 2, 0]);
+  setTerminalColors({ background: { r: 255, g: 255, b: 255 } });
+  // Each block has an empty line of its own above and below its text.
+  assert.deepEqual(gaps(), [0, 3, 1, 2, 3, 4, 3, 0]);
 });

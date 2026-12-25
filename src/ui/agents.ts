@@ -1,5 +1,5 @@
-// The side of the window with the agents: a block for each one with the newest of what the commander and it said to each other, and
-// everything of one agent. Nothing can be sent from here, because the commander has to know what its agents were told.
+// The side of the window with the agents: a card for each one with the newest of what the commander and it said to each other, and a
+// floating window with everything of one agent. Nothing can be sent from here, because the commander has to know what its agents were told.
 
 import {
   type Component,
@@ -14,18 +14,23 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { BAR, type Hue, SEAT_HUES, block, bold, ink, inverse } from "./colors.ts";
+import { BAR, type Hue, SEAT_HUES, bold, ink, inverse } from "./colors.ts";
 import { type Exchange, type Turn, latest } from "./exchange.ts";
+import { FRAME, frame, pill } from "./frame.ts";
+import { Scroll } from "./scroll.ts";
 import { clean } from "./talk.ts";
 import { MARKDOWN, STATES, marked, named } from "./text.ts";
 
-/** The least width of a block. With room for two there are two beside each other. */
+/** The least width of a card. With room for two there are two beside each other. */
 const LEAST = 42;
 
-/** The columns between two blocks. */
-const GAP = 2;
+/** The columns between two cards. */
+const GAP = 1;
 
-/** How many lines of a text a block shows. */
+/** How many lines of text the floating window has room for at least, where the terminal is high enough. */
+const LOWEST = 12;
+
+/** How many lines of a text a card shows. */
 const LINES = 2;
 
 const grey = ink("grey");
@@ -85,7 +90,10 @@ function markOf({ kind, verdict }: Turn, role: Exchange["agent"]["role"]): strin
 /** Draws one turn in a few lines. */
 function short(turn: Turn, role: Exchange["agent"]["role"], width: number): string[] {
   // Two lines of the text are drawn, so there is no need to wrap all of a long one.
-  const text = turn.text.slice(0, width * (LINES + 1)).replace(/\s+/g, " ");
+  const start = turn.text.slice(0, width * (LINES + 1));
+  // There is no room to draw Markdown, and its marks only disturb. In a command they mean something else.
+  const words = turn.kind === "order" || turn.kind === "report" ? start.replace(/\*\*|`|^#+ /gm, "") : start;
+  const text = words.replace(/\s+/g, " ");
   const lines = marked(markOf(turn, role), turn.kind === "event" ? grey(text) : text, width);
   if (lines.length <= LINES) return lines;
   return [...lines.slice(0, LINES - 1), `${truncateToWidth(lines[LINES - 1]!, width - 1, "")}${grey("…")}`];
@@ -101,23 +109,29 @@ function wheel(view: ScrollView, event: TuiMouseEvent): TuiMouseEventResult | un
 /** Fills up lines with empty ones, so that the wheel is taken wherever the pointer is. */
 const filled = (lines: string[], height: number) => [...lines, ...Array<string>(Math.max(0, height - lines.length)).fill("")];
 
-/** The blocks of all agents. */
-// TEST:agents.test.ts[blocks]
-export class AgentBlocks implements Component, Focusable {
-  /** Whether the keys belong to the blocks. */
+/** Draws what stands on the card of an agent, inside of its frame. */
+function face({ agent, turns }: Exchange, width: number): string[] {
+  const said = latest(turns).flatMap((turn) => short(turn, agent.role, width));
+  return [truncateToWidth(bold(clean(agent.title).replace(/\s+/g, " ")), width, "…"), ...(said.length ? ["", ...said] : [])];
+}
+
+/** The cards of all agents. */
+// TEST:agents.test.ts[cards]
+export class AgentCards implements Component, Focusable {
+  /** Whether the keys belong to the cards. */
   focused = false;
-  /** Scrolls the blocks. */
+  /** Scrolls the cards. */
   readonly view: ScrollView;
   /** Tells the height of the window. */
   readonly #height: () => number;
-  /** Called with the task of the pressed block. */
+  /** Called with the task of the pressed card. */
   readonly #open: (task: string) => void;
   #exchanges: Exchange[] = [];
-  /** The task of the block that Enter opens. */
+  /** The task of the card that Enter opens. */
   #chosen?: string;
-  /** Where each block was drawn, in the order of the keys. */
+  /** Where each card was drawn, in the order of the keys. */
   #places: { task: string; line: number; height: number; from: number; to: number }[] = [];
-  /** What was drawn last and for what. The blocks are drawn with every key of the user, but seldom change. */
+  /** What was drawn last and for what. The cards are drawn with every key of the user, but seldom change. */
   #drawn?: { of: string; lines: string[] };
 
   /**
@@ -146,42 +160,58 @@ export class AgentBlocks implements Component, Focusable {
     this.#drawn = undefined;
   }
 
+  /** The tasks as they are shown: those at work and at rest, then the closed ones. */
+  get order(): string[] {
+    const gone = (exchange: Exchange) => exchange.agent.state === "gone";
+    return [...this.#exchanges.filter((each) => !gone(each)), ...this.#exchanges.filter(gone)].map(({ agent }) => agent.task);
+  }
+
+  /** Makes another card the one that Enter opens. */
+  choose(task: string): void {
+    this.#chosen = task;
+  }
+
   #draw(width: number): string[] {
     // The scroll bar covers the last column.
     const inner = Math.max(1, width - 1);
     const live = this.#exchanges.filter(({ agent }) => agent.state !== "gone");
     const gone = this.#exchanges.filter(({ agent }) => agent.state === "gone");
-    const order = [...live, ...gone].map(({ agent }) => agent.task);
+    const { order } = this;
     if (!order.includes(this.#chosen ?? "")) this.#chosen = order[0];
-    /** The title of the chosen block stands out while the keys belong to this side. */
-    const style = (task: string) => (this.focused && task === this.#chosen ? inverse : (text: string) => text);
+    /** The chosen one stands out while the keys belong to this side. */
+    const stands = (task: string) => this.focused && task === this.#chosen;
     const columns = Math.max(1, Math.floor((inner + GAP) / (LEAST + GAP)));
     const size = Math.floor((inner - GAP * (columns - 1)) / columns);
     const lines: string[] = [];
     this.#places = [];
     for (let at = 0; at < live.length; at += columns) {
-      const row = live.slice(at, at + columns).map((exchange) => {
-        const room = Math.max(1, size - BAR);
-        const { task, role } = exchange.agent;
-        const turns = latest(exchange.turns).flatMap((turn) => short(turn, role, room));
-        return { task, hue: stateOf(exchange).hue, lines: [titleLine(exchange, room, style(task)), ...turns] };
-      });
-      const height = Math.max(...row.map((each) => each.lines.length));
+      const row = live.slice(at, at + columns);
       if (lines.length) lines.push("");
-      row.forEach(({ task }, i) => {
-        const from = i * (size + GAP);
-        this.#places.push({ task, line: lines.length, height, from, to: from + size });
+      const faces = row.map((exchange) => face(exchange, Math.max(1, size - FRAME)));
+      // Those beside each other are of one height.
+      const height = Math.max(...faces.map((each) => each.length));
+      const cards = row.map((exchange, i) => {
+        const { task, role, model } = exchange.agent;
+        const { word, hue } = stateOf(exchange);
+        const title = `${named(task)} ${grey(`${role} · ${clean(model.slice(model.indexOf("/") + 1))}`)}`;
+        const parts = { title, end: pill(hue, word), heavy: stands(task) };
+        return frame(hue, filled(faces[i]!, height), size, parts);
       });
-      const blocks = row.map((each) => block(each.hue, filled(each.lines, height), size));
-      for (let y = 0; y < height; y++) lines.push(blocks.map((each) => each[y]).join(" ".repeat(GAP)));
+      row.forEach(({ agent: { task } }, i) => {
+        const from = i * (size + GAP);
+        this.#places.push({ task, line: lines.length, height: cards[i]!.length, from, to: from + size });
+      });
+      for (let y = 0; y < cards[0]!.length; y++) lines.push(cards.map((card) => card[y]).join(" ".repeat(GAP)));
     }
     if (gone.length) {
       if (lines.length) lines.push("");
-      lines.push(grey("Closed"));
+      // Their text begins where that of the cards does.
+      const margin = " ".repeat(FRAME / 2);
+      lines.push(margin + grey("Closed"));
       for (const exchange of gone) {
         const { task } = exchange.agent;
         this.#places.push({ task, line: lines.length, height: 1, from: 0, to: inner });
-        lines.push(titleLine(exchange, inner, style(task)));
+        lines.push(margin + titleLine(exchange, Math.max(1, inner - FRAME), stands(task) ? inverse : undefined));
       }
     }
     return lines;
@@ -196,7 +226,7 @@ export class AgentBlocks implements Component, Focusable {
     if (!back && !matchesKey(data, Key.down) && !matchesKey(data, Key.right) && !matchesKey(data, Key.tab)) return;
     const { task, line, height } = this.#places[(at + (back ? count - 1 : 1)) % count]!;
     this.#chosen = task;
-    // The chosen block has to be seen.
+    // The chosen card has to be seen.
     const { scrollTop, viewportHeight } = this.view;
     if (line < scrollTop) this.view.scrollTo(line);
     else if (line + height > scrollTop + viewportHeight) this.view.scrollTo(Math.min(line, line + height - viewportHeight));
@@ -212,26 +242,40 @@ export class AgentBlocks implements Component, Focusable {
   }
 }
 
-/** Everything that the commander and one agent said to each other. */
-// TEST:agents.test.ts[whole]
-export class AgentTurns implements Component, Focusable {
-  /** Whether the keys belong to this text. */
+/** What the floating window asks for. */
+export interface AgentWindowActions {
+  /** Closes it. */
+  close(): void;
+  /** Shows the next agent, or the one before with -1. */
+  step(by: 1 | -1): void;
+}
+
+/**
+ * A floating window with everything that the commander and one agent said to each other.
+ */
+// TEST:agents.test.ts[window]
+export class AgentWindow implements Component, Focusable {
+  /** Whether the keys belong to this window. */
   focused = false;
-  /** Scrolls the text. It begins at the end and stays there while something is added, until the user scrolls up. */
-  readonly view: ScrollView;
-  /** Tells the height of the window. */
+  /** Which of how many agents this is, such as "2 of 5". */
+  place = "";
+  /** Tells how many lines it may have, with its frame. */
   readonly #height: () => number;
+  readonly #actions: AgentWindowActions;
   #exchange: Exchange;
+  /** A text is read from its end, where the newest stands. */
+  readonly #scroll = new Scroll();
   #drawn?: { width: number; lines: string[] };
 
   /**
    * @param exchange - the agent and what was said
-   * @param height - tells the height of the window
+   * @param height - tells how many lines the window may have
+   * @param actions - what it asks for
    */
-  constructor(exchange: Exchange, height: () => number) {
+  constructor(exchange: Exchange, height: () => number, actions: AgentWindowActions) {
     this.#exchange = exchange;
     this.#height = height;
-    this.view = new ScrollView(this, { follow: "end", overscroll: "contain", scrollbar: "auto" });
+    this.#actions = actions;
   }
 
   /** The agent and what was said. */
@@ -240,13 +284,28 @@ export class AgentTurns implements Component, Focusable {
   }
 
   set exchange(exchange: Exchange) {
+    // Another agent is read from its end, as the first one was.
+    if (exchange.agent.task !== this.#exchange.agent.task) this.#scroll.follow();
     this.#exchange = exchange;
     this.#drawn = undefined;
   }
 
   render(width: number): string[] {
-    if (this.#drawn?.width !== width) this.#drawn = { width, lines: this.#draw(Math.max(1, width - 1)) };
-    return filled(this.#drawn.lines, this.#height());
+    const inner = Math.max(1, width - FRAME);
+    if (this.#drawn?.width !== inner) this.#drawn = { width: inner, lines: this.#draw(inner) };
+    const { lines } = this.#drawn;
+    // It is as high as its text, but not so low that it jumps from one agent to the next.
+    const room = Math.max(1, Math.min(this.#height() - 2, Math.max(LOWEST, lines.length)));
+    const top = this.#scroll.lay(lines.length, room);
+    const { agent } = this.#exchange;
+    const { word, hue } = stateOf(this.#exchange);
+    return frame(hue, filled(lines.slice(top, top + room), room), width, {
+      title: `${named(agent.task)} ${bold(clean(agent.title).replace(/\s+/g, " "))}`,
+      end: `${pill(hue, word)} ✕`,
+      foot: grey("Esc closes · ↑↓ scroll · ←→ other agents"),
+      footEnd: grey(this.place),
+      thumb: (line) => this.#scroll.thumb(line),
+    });
   }
 
   invalidate(): void {
@@ -277,12 +336,18 @@ export class AgentTurns implements Component, Focusable {
   }
 
   handleInput(data: string): void {
-    if (matchesKey(data, Key.up)) this.view.scrollBy(-1);
-    else if (matchesKey(data, Key.down)) this.view.scrollBy(1);
-    else if (matchesKey(data, Key.space)) this.view.scrollBy(Math.max(1, this.view.viewportHeight - 2));
+    if (this.#scroll.key(data)) return;
+    if (matchesKey(data, Key.left)) this.#actions.step(-1);
+    else if (matchesKey(data, Key.right) || matchesKey(data, Key.tab)) this.#actions.step(1);
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    return wheel(this.view, event);
+    const { type, button, x, y, width } = event;
+    // The cross stands before the end of the upper edge; the columns beside it count, too.
+    if (type === "click" && button === "left" && y === 0 && x >= width - 6) {
+      this.#actions.close();
+      return { handled: true };
+    }
+    return this.#scroll.mouse(event, 1);
   }
 }

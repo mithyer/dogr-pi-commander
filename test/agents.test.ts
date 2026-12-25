@@ -1,10 +1,10 @@
-// The blocks of the agents and everything of one agent, drawn from made-up exchanges.
+// The cards of the agents and the floating window of one agent, drawn from made-up exchanges.
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import type { AgentFacts } from "../src/crew.ts";
-import { AgentBlocks, AgentTurns, stateOf, titleLine } from "../src/ui/agents.ts";
+import { AgentCards, AgentWindow, stateOf, titleLine } from "../src/ui/agents.ts";
 import type { Exchange, Turn } from "../src/ui/exchange.ts";
 
 const REPORT: Turn = { kind: "report", text: "Done. **14** tests pass.", facts: ["Commits: abc1"], verdict: "good", word: "done" };
@@ -37,58 +37,109 @@ test("titleLine: fills its width exactly, whatever the title holds", () => {
   }
 });
 
-test("blocks: beside each other where there is room, and a click opens the one under it", () => {
+test("cards: beside each other where there is room, and a click opens the one under it", () => {
   const opened: string[] = [];
-  const blocks = new AgentBlocks((task) => opened.push(task), () => 20);
+  const cards = new AgentCards((task) => opened.push(task), () => 20);
   const order: Turn = { kind: "order", text: "word ".repeat(100) };
-  blocks.exchanges = [exchange("c1", "working", [order]), exchange("c2", "report", [order, REPORT]), exchange("c3", "gone", [REPORT])];
-  const click = (x: number, y: number) => blocks.handleMouse({ type: "click", button: "left", x, y } as any);
+  cards.exchanges = [exchange("c1", "working", [order]), exchange("c2", "report", [order, REPORT]), exchange("c3", "gone", [REPORT])];
+  const click = (x: number, y: number) => cards.handleMouse({ type: "click", button: "left", x, y } as any);
 
-  const wide = plain(blocks.render(100));
+  const wide = plain(cards.render(100));
   assert.equal(wide.length, 20, "the empty part takes the wheel, too");
-  assert.match(wide[0]!, /c1 title of c1 +working +.*c2 title of c2 +done/);
+  assert.match(wide[0]!, /^╭─ c1 coder · b ─+ working ─╮ ╭─ c2 coder · b ─+ done ─╮/);
+  assert.match(wide[1]!, /^│ title of c1 +│ │ title of c2 +│/);
+  assert.match(wide[2]!, /^│ +│ │ +│/);
   // A long instruction takes two lines, however long it is.
-  assert.match(wide[2]!, /…/);
-  assert.match(wide[3]!, /← Done\./);
-  assert.deepEqual(wide.slice(5, 7).map((line) => line.trimEnd().replace(/ {2,}/g, "  ")), ["Closed", "c3 title of c3  done"]);
-  for (const [x, y] of [[2, 1], [60, 0], [5, 6]] as const) click(x, y);
+  assert.match(wide[4]!, /…/);
+  // The marks of Markdown are left out, and both cards have the height of the higher one.
+  assert.match(wide[5]!, /^│ +│ │ ← Done\. 14 tests pass\. +│/);
+  assert.match(wide[6]!, /^╰─+╯ ╰─+╯/);
+  assert.deepEqual(wide.slice(8, 10).map((line) => line.trimEnd().replace(/ {2,}/g, "  ")), ["  Closed", "  c3 title of c3  done"]);
+  for (const [x, y] of [[2, 1], [60, 0], [5, 9]] as const) click(x, y);
   assert.deepEqual(opened, ["c1", "c2", "c3"]);
-  // The gap between two blocks belongs to neither.
-  assert.equal(click(49, 0), undefined);
+  // The gap between two cards belongs to neither.
+  assert.equal(click(wide[0]!.indexOf("╮") + 1, 0), undefined);
 
-  const narrow = plain(blocks.render(50));
+  const narrow = plain(cards.render(50));
   assert.match(narrow[0]!, /c1/);
   assert.ok(!narrow[0]!.includes("c2"));
-  for (const width of [10, 50, 100]) for (const line of blocks.render(width)) assert.ok(visibleWidth(line) <= width, `${width}`);
+  for (const width of [10, 50, 100]) for (const line of cards.render(width)) assert.ok(visibleWidth(line) <= width, `${width}`);
 });
 
-test("blocks: the arrows choose one and Enter opens it, also after the order changed", () => {
+test("cards: the arrows choose one and Enter opens it, also after the order changed", () => {
   const opened: string[] = [];
-  const blocks = new AgentBlocks((task) => opened.push(task), () => 20);
-  blocks.handleInput("\r");
+  const cards = new AgentCards((task) => opened.push(task), () => 20);
+  cards.handleInput("\r");
   const [one, two] = [exchange("c1", "working"), exchange("c2", "working")];
-  blocks.exchanges = [one, two];
-  blocks.focused = true;
-  blocks.render(50);
-  blocks.handleInput("\x1b[B");
-  blocks.exchanges = [two, one];
-  blocks.render(50);
-  blocks.handleInput("\r");
-  blocks.handleInput("\x1b[B");
-  blocks.handleInput("\r");
+  cards.exchanges = [one, two];
+  cards.focused = true;
+  assert.match(plain(cards.render(50))[0]!, /^┏━ c1/);
+  cards.handleInput("\x1b[B");
+  cards.exchanges = [two, one];
+  cards.render(50);
+  cards.handleInput("\r");
+  cards.handleInput("\x1b[B");
+  cards.handleInput("\r");
   assert.deepEqual(opened, ["c2", "c1"]);
 });
 
-test("whole: every turn is there, with what a report lists", () => {
+/** Makes a floating window of at most 14 lines, and notes what it asks for. */
+function floating(shown: Exchange) {
+  const asked: (string | number)[] = [];
+  const window = new AgentWindow(shown, () => 14, { close: () => asked.push("close"), step: (by) => asked.push(by) });
+  /** What stands inside of the frame. */
+  const inside = (width = 60) => plain(window.render(width)).slice(1, -1).map((line) => line.slice(2, -2).trimEnd());
+  const mouse = (type: string, x: number, y: number, more = {}) => window.handleMouse({ type, button: "left", x, y, width: 60, ...more } as any);
+  return { window, asked, inside, mouse };
+}
+
+test("window: every turn is there, with what a report lists", () => {
   const turns: Turn[] = [
     { kind: "order", text: "First line.\n\n- a point" },
     { kind: "ask", text: "bash: curl example.com", verdict: "bad", word: "refused by the commander" },
     REPORT,
     { kind: "order", text: "Go on.", word: "not taken yet" },
   ];
-  const whole = new AgentTurns(exchange("c1", "report", turns), () => 5);
-  const text = plain(whole.render(60)).map((line) => line.trimEnd()).join("\n");
+  const { window, inside } = floating(exchange("c1", "report", turns));
+  const end = inside();
+  window.handleInput("\x1b[H");
+  const text = [...inside(), "=", ...end].join("\n");
   assert.match(text, /^coder · a\/b · \/made-up\/shop\n\nCommander to c1\n {2}First line\.\n\n {2}- a point\n\n\? bash: curl example\.com refused by/);
-  assert.match(text, /c1 to the commander done\n {2}Done\. 14 tests pass\.\n {2}Commits: abc1\n\nCommander to c1 not taken yet\n {2}Go on\./);
-  for (const width of [10, 60]) for (const line of whole.render(width)) assert.ok(visibleWidth(line) <= width, `${width}`);
+  assert.match(text, /c1 to the commander done\n {2}Done\. 14 tests pass\.\n {2}Commits: abc1\n\nCommander to c1 not taken yet\n {2}Go on\.$/);
+  for (const width of [10, 60]) for (const line of window.render(width)) assert.equal(visibleWidth(line), width);
+});
+
+test("window: starts at the end and follows it, until the user scrolls up", () => {
+  const event = (n: number): Turn => ({ kind: "event", text: `event ${n}.` });
+  const upTo = (n: number) => exchange("c1", "working", Array.from({ length: n }, (_none, at) => event(at + 1)));
+  const { window, inside, mouse } = floating(upTo(30));
+  assert.equal(inside().length, 12);
+  assert.equal(inside().at(-1), "· event 30.");
+  window.exchange = upTo(31);
+  assert.equal(inside().at(-1), "· event 31.");
+  mouse("wheel", 5, 5, { wheelDelta: -3 });
+  assert.equal(inside().at(-1), "· event 28.");
+  window.exchange = upTo(32);
+  assert.equal(inside().at(-1), "· event 28.", "what is read stays where it is");
+  // The right side is a scroll bar; elsewhere the mouse selects text.
+  assert.equal(mouse("press", 20, 5), undefined);
+  assert.equal(mouse("press", 59, 1)?.capture, true);
+  assert.match(inside()[0]!, /^coder/);
+  mouse("drag", 40, 12);
+  assert.equal(inside().at(-1), "· event 32.");
+  // Another agent is read from its end.
+  window.handleInput("\x1b[H");
+  window.exchange = { ...upTo(20), agent: exchange("c2", "working").agent };
+  assert.equal(inside().at(-1), "· event 20.");
+});
+
+test("window: the cross closes it, and the arrows lead to the other agents", () => {
+  const { window, asked, inside, mouse } = floating(exchange("c1", "working"));
+  assert.equal(inside().length, 12, "a short text does not make it tiny");
+  const [top] = plain(window.render(60));
+  mouse("click", top!.indexOf("✕"), 0);
+  mouse("click", 10, 0);
+  window.handleInput("\x1b[C");
+  window.handleInput("\x1b[D");
+  assert.deepEqual(asked, ["close", 1, -1]);
 });
