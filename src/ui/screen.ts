@@ -42,7 +42,7 @@ import {
 } from "./colors.ts";
 import { type Command, CommandList, typed } from "./commands.ts";
 import type { Exchange } from "./exchange.ts";
-import { FRAME, Inset, buttonText, frame, pill } from "./frame.ts";
+import { FRAME, Inset, buttonText, frame, pill, thumbStyle } from "./frame.ts";
 import { logo } from "./logo.ts";
 import { SessionsWindow } from "./sessions.ts";
 import { type Renewal, SettingsWindow, type Store, renewLabel, renewText } from "./settings.ts";
@@ -685,7 +685,12 @@ export class Screen {
       keep();
     };
     this.#split = (width = terminal.columns) => this.#directed && width >= SPLIT_FROM;
-    const conversation = new ScrollView(new Transcript(talk, height, () => this.#wasSplit), { follow: "end", primary: true, scrollbar: "auto" });
+    const conversation = new ScrollView(new Transcript(talk, height, () => this.#wasSplit), {
+      follow: "end",
+      primary: true,
+      scrollbar: "auto",
+      scrollbarThumbStyle: thumbStyle,
+    });
     const split = (width: number) => {
       const now = this.#split(width);
       // The window changed its width. What depends on it is made anew, but not in the middle of a drawing.

@@ -25,7 +25,7 @@ test("frame: every line has the same width, and the texts of the edges give way"
 test("frame: heavy lines and a scroll bar", () => {
   const lines = plain(frame("blue", ["a", "b"], 7, { heavy: true }));
   assert.deepEqual(lines, ["┏━━━━━┓", "┃ a   ┃", "┃ b   ┃", "┗━━━━━┛"]);
-  assert.deepEqual(plain(frame("blue", ["a", "b"], 7, { thumb: (line) => line === 1 })).slice(1, 3), ["│ a   │", "│ b   ┃"]);
+  assert.deepEqual(plain(frame("blue", ["a", "b"], 7, { thumb: (line) => line === 1 })).slice(1, 3), ["│ a   │", "│ b   █"]);
 });
 
 test("frame: without room for a letter there is only the text", () => {

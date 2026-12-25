@@ -562,8 +562,12 @@ test("window: the wheel scrolls the side it is over and never the other one", as
   assert.ok(!(await wheel(120, true)).includes("Heard text 1."));
   const right = await wheel(120, false);
   assert.ok(right.includes("piece 1 ") && !right.includes("Heard text 1."));
+  // The bar is as wide as under the pointer, or it could hardly be seen.
+  const thumb = "\x1b[37m█";
+  assert.ok(terminal.written.includes(thumb));
   const left = await wheel(20, true);
   assert.ok(left.includes("Heard text 1.") && !left.includes("piece 12"));
+  assert.ok(terminal.written.includes(thumb));
 });
 
 test("named: agents have the color of their role, and the text stays the same", () => {

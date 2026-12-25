@@ -209,7 +209,8 @@ right, a card for each agent with what the commander and it said to each other; 
   conversation, and so does the word that an agent takes long.
 - Below 100 columns there is one side only, and the button "Agents" shows the cards in place of the conversation. The side appears with the
   first agent at work; agents that were closed before this window opened do not take the room.
-- Each side scrolls by itself with the wheel. Page Up and Page Down scroll the conversation.
+- Each side scrolls by itself with the wheel. Page Up and Page Down scroll the conversation. The thumb of every scroll bar fills its column
+  (asked, 2026-12-25): the toolkit draws a heavy line until the pointer is on it, and many fonts draw that hardly wider than a thin one.
 - The window reads the files of the tasks once a second (`src/ui/exchange.ts`) and writes nothing there.
 
 **Where the models are set** (owner's decision of 2026-12-24): only here. A settings tab in Dogr Desktop and the commands

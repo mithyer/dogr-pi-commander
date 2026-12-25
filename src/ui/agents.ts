@@ -16,7 +16,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { BAR, type Hue, SEAT_HUES, bold, ink, inverse } from "./colors.ts";
 import { type Exchange, type Turn, latest } from "./exchange.ts";
-import { FRAME, frame, pill } from "./frame.ts";
+import { FRAME, frame, pill, thumbStyle } from "./frame.ts";
 import { Scroll } from "./scroll.ts";
 import { clean } from "./talk.ts";
 import { MARKDOWN, STATES, marked, named } from "./text.ts";
@@ -141,7 +141,7 @@ export class AgentCards implements Component, Focusable {
   constructor(open: (task: string) => void, height: () => number) {
     this.#open = open;
     this.#height = height;
-    this.view = new ScrollView(this, { overscroll: "contain", scrollbar: "auto" });
+    this.view = new ScrollView(this, { overscroll: "contain", scrollbar: "auto", scrollbarThumbStyle: thumbStyle });
   }
 
   /** Takes the agents, the most urgent first. */

@@ -12,6 +12,13 @@ const ROUND = { top: "╭╮", bottom: "╰╯", across: "─", side: "│" };
 /** The same for a frame that stands out. There are no round corners of this weight. */
 const HEAVY = { top: "┏┓", bottom: "┗┛", across: "━", side: "┃" };
 
+/** The thumb of every scroll bar. It fills its column, because many fonts draw a heavy line hardly wider than a thin one. */
+const THUMB = "█";
+
+/** Draws the thumb of a scroll bar of the toolkit, which is a heavy line there until the pointer is on it. */
+// TEST:ui.test.ts[wheel]
+export const thumbStyle = () => `\x1b[37m${THUMB}\x1b[39m`;
+
 /** What a frame shows besides its lines. The texts may hold colors of their own. */
 export interface FrameParts {
   /** Stands in the upper edge, at the left. It is cut when there is no room. */
@@ -58,7 +65,7 @@ export function frame(hue: Hue, lines: string[], width: number, parts: FramePart
     edge(paint, top, across, width, parts.title, parts.end),
     ...lines.map((line, at) => {
       const text = truncateToWidth(line, inner, "…");
-      const right = paint(parts.thumb?.(at) ? HEAVY.side : side);
+      const right = paint(parts.thumb?.(at) ? THUMB : side);
       return `${paint(side)} ${text}${" ".repeat(Math.max(0, inner - visibleWidth(text)))} ${right}`;
     }),
     edge(paint, bottom, across, width, parts.foot, parts.footEnd),
