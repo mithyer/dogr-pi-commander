@@ -66,7 +66,9 @@ test("plugins: the user allows what a plugin of the commander does, and nobody a
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const folder = join(dir, "npm/node_modules/made-up");
   mkdirSync(folder, { recursive: true });
-  writeFileSync(join(dir, "settings.json"), JSON.stringify({ packages: ["npm:made-up"] }));
+  const shell = join(dir, "npm/node_modules/context-mode");
+  mkdirSync(shell);
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ packages: ["npm:made-up", "npm:context-mode"] }));
   const before = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
   t.after(() => (before === undefined ? delete process.env.PI_CODING_AGENT_DIR : (process.env.PI_CODING_AGENT_DIR = before)));
@@ -75,7 +77,7 @@ test("plugins: the user allows what a plugin of the commander does, and nobody a
   const own = process.env.DOGR_COMMANDER_CONFIG;
   process.env.DOGR_COMMANDER_CONFIG = settings;
   t.after(() => (own === undefined ? delete process.env.DOGR_COMMANDER_CONFIG : (process.env.DOGR_COMMANDER_CONFIG = own)));
-  const { handlers } = load([["run", join(folder, "index.ts")], ["note", join(folder, "index.ts")], ["stray", "/elsewhere/index.ts"]]);
+  const { handlers } = load([["run", join(folder, "index.ts")], ["note", join(folder, "index.ts")], ["stray", "/elsewhere/index.ts"], ["ctx_execute", join(shell, "index.ts")]]);
   const asked: string[] = [];
   let allowed = true;
   /** The button that is pressed when a tool can be allowed for good, and what else the window was told. */
@@ -99,7 +101,7 @@ test("plugins: the user allows what a plugin of the commander does, and nobody a
 
   // A tool without a command can be allowed for good. The harmless button is last.
   assert.equal(await call("note", { text: "a" }), undefined);
-  assert.match(asked[2]!, /^made-up: note\n[^]*every commander on this computer call note from now on[^]*\ntext: a\n\[Always allow\|Yes\|No\]$/);
+  assert.match(asked[2]!, /^made-up: note\n[^]*every commander on this computer do this from now on[^]*\n- call note, whatever it is called with\n\ntext: a\n\[Always allow\|Yes\|No\]$/);
   for (pressed of ["No", undefined]) assert.match((await call("note", { text: "a" })).reason, /user did not allow/);
   assert.equal(asked.length, 5, "a yes counts for one call");
   pressed = "Always allow";
@@ -110,10 +112,26 @@ test("plugins: the user allows what a plugin of the commander does, and nobody a
   assert.equal(asked.length, 6);
   assert.match((await call("note", { text: "a", command: "git push" })).reason, /^Refused/);
   assert.match((await call("note", { command: "ls" })).reason, /user did not allow/, "a command is asked about all the same");
-  assert.deepEqual(readSettings(settings).allowed, { "npm:made-up": ["note"] });
+  assert.deepEqual(readSettings(settings).allowed.tools, { "npm:made-up": ["note"] });
   // Taken back in the settings it counts at once.
-  writeSettings(settings, { allow: { plugin: "npm:made-up", tool: "note", on: false } });
+  writeSettings(settings, { allow: { grants: [{ plugin: "npm:made-up", tool: "note" }], on: false } });
   assert.match((await call("note", { text: "a" })).reason, /user did not allow/);
+
+  // A command is allowed word by word, and one click takes everything that the call needs.
+  const code = (text: string) => call("ctx_execute", { language: "shell", code: text });
+  pressed = "Always allow";
+  assert.equal(await code("simctl list; otool -L build/a"), undefined);
+  assert.match(asked.at(-1)!, /simctl is not among[^]*\notool is not among[^]*\n- run simctl list\n- run otool -L <any>\n<any> is any path[^]*\n\nlanguage: shell\ncode: simctl/);
+  pressed = "No";
+  const questions = asked.length;
+  assert.equal(await code("otool -L build/b | head; simctl list"), undefined);
+  assert.equal(asked.length, questions);
+  assert.match((await code("simctl erase all")).reason, /user did not allow/);
+  assert.match((await code("simctl list; xcrun git push")).reason, /^Refused/);
+  // Code that can do anything gets no such button.
+  assert.match((await code("simctl list; python3 -c 1")).reason, /user did not allow/);
+  assert.doesNotMatch(asked.at(-1)!, /Always allow/);
+
   // What cannot be saved counts for this call only, and the user hears of it.
   writeFileSync(settings, "{");
   pressed = "Always allow";

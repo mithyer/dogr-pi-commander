@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Env } from "./backend.ts";
+import { type Allowed, isCommand, isFolder, isGrant, isToolName } from "./grants.ts";
 
 /** The roles, in the order of the work. */
 export const ROLES = ["planner", "coder", "debugger"] as const;
@@ -90,8 +91,11 @@ export interface Settings {
   antigravity: boolean;
   /** For whom the user switched which plugins on, by the name pi's settings have for them (see plugins.ts). What is missing is off. */
   plugins: Record<string, Partial<Record<PluginUser, boolean>>>;
-  /** Which tools of which plugins the commander may call without asking the user, because the user allowed them for good. */
-  allowed: Record<string, string[]>;
+  /**
+   * What the commander may do without asking the user, because the user allowed it for good. The file has a key of its own for each kind,
+   * since an older version that runs beside this one refuses what it does not know below `allowed`.
+   */
+  allowed: Allowed;
 }
 
 /** What counts when the user set nothing. */
@@ -106,16 +110,6 @@ const LIMITS: Limits = { agents: 3, rounds: 3, minutes: 30 };
 export function isModelName(model: unknown): model is string {
   // Some providers have names that move to the newest version, written with `~`.
   return typeof model === "string" && /^[\w.][\w.-]*\/[\w.:@/+~-]+$/.test(model);
-}
-
-/**
- * Tells whether a text can name a tool that is allowed for good. A model may have written it, and the user reads it in a list.
- *
- * @param tool - the text
- * @returns true for one short line without special characters
- */
-export function isToolName(tool: unknown): tool is string {
-  return typeof tool === "string" && /^[\w.:/@ -]{1,120}$/.test(tool);
 }
 
 /**
@@ -159,7 +153,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 function checked(found: unknown, place: string): Settings {
   const slots: Settings["slots"] = { commander: {}, planner: {}, coder: {}, debugger: {} };
   const roles: Settings["roles"] = { commander: [], planner: [], coder: [], debugger: [] };
-  const settings: Settings = { templates: [], slots, roles, second: [], limits: { ...LIMITS }, antigravity: false, plugins: {}, allowed: {} };
+  const settings: Settings = { templates: [], slots, roles, second: [], limits: { ...LIMITS }, antigravity: false, plugins: {}, allowed: { tools: {}, commands: [], folders: [] } };
   const wrong = (what: string) => new Error(`${place}: ${what}`);
   // A text or a list would otherwise be spread key by key into the file.
   if (!isRecord(found)) throw wrong("the settings have to be an object.");
@@ -182,8 +176,12 @@ function checked(found: unknown, place: string): Settings {
   if (!isRecord(allowed)) throw wrong('"allowed" has to be an object.');
   for (const [id, tools] of Object.entries(allowed)) {
     if (!Array.isArray(tools) || !tools.every(isToolName)) throw wrong(`what is allowed of the plugin "${id}" has to be a list of tools.`);
-    settings.allowed[id] = tools;
+    settings.allowed.tools[id] = tools;
   }
+  const { allowedCommands: commands = [], allowedFolders: folders = [] } = found;
+  if (!Array.isArray(commands) || !commands.every(isCommand)) throw wrong('"allowedCommands" has to be a list of commands.');
+  if (!Array.isArray(folders) || !folders.every(isFolder)) throw wrong('"allowedFolders" has to be a list of absolute paths.');
+  Object.assign(settings.allowed, { commands, folders });
 
   for (const template of templates) {
     const { id, name, model, thinking } = isRecord(template) ? template : ({} as Record<string, unknown>);
@@ -275,8 +273,8 @@ export function labelOf(template: Template, all: Template[]): string {
  * @param file - the path
  * @param change - any of: `template` (`{id?, model, thinking?, name?}`: without an id a new one, with an id that one is replaced),
  *   `removeTemplate` (an id), `roles` (per role the places to change; `null` empties a place), `limits` (the ones to change),
- *   `antigravity` (true or false), `plugins` (per plugin the switches to change) and `allow` (`{plugin, tool, on}`: whether the
- *   commander may call that tool without a question)
+ *   `antigravity` (true or false), `plugins` (per plugin the switches to change) and `allow` (`{grants, on}`: whether the
+ *   commander may do these things without a question)
  * @returns the settings that count from now on
  * @throws Error when the change or the file has a mistake; nothing is written then
  */
@@ -322,13 +320,21 @@ export function writeSettings(file: string, change: any): Settings {
     next.plugins = { ...others, ...(switches.length ? { [id]: Object.fromEntries(switches) } : {}) };
   }
   if (allow !== undefined) {
-    const { plugin, tool, on } = isRecord(allow) ? allow : ({} as Record<string, unknown>);
-    if (typeof plugin !== "string" || !plugin || !isToolName(tool) || typeof on !== "boolean") {
-      throw wrong('"allow" has to name a plugin and a tool, with "on" as true or false.');
+    const { grants, on } = isRecord(allow) ? allow : ({} as Record<string, unknown>);
+    if (!Array.isArray(grants) || !grants.length || !grants.every(isGrant) || typeof on !== "boolean") {
+      throw wrong('"allow" has to list tools, commands or folders as "grants", with "on" as true or false.');
     }
-    const { [plugin]: old = [], ...others } = (next.allowed ?? {}) as Record<string, string[]>;
-    const tools = [...old.filter((each) => each !== tool), ...(on ? [tool] : [])];
-    next.allowed = { ...others, ...(tools.length ? { [plugin]: tools } : {}) };
+    /** A list with or without a name. */
+    const changed = (list: string[] = [], name: string) => [...list.filter((each) => each !== name), ...(on ? [name] : [])];
+    for (const grant of grants) {
+      if ("command" in grant) next.allowedCommands = changed(next.allowedCommands, grant.command);
+      else if ("folder" in grant) next.allowedFolders = changed(next.allowedFolders, grant.folder);
+      else {
+        const { [grant.plugin]: old, ...others } = (next.allowed ?? {}) as Record<string, string[]>;
+        const tools = changed(old, grant.tool);
+        next.allowed = { ...others, ...(tools.length ? { [grant.plugin]: tools } : {}) };
+      }
+    }
   }
   // The result is checked as a whole: a change can be fine by itself and break what was there, like two equal debugger models.
   const after = checked(next, "the change");

@@ -207,6 +207,14 @@ test("permissions: what is allowed for good is listed, and one click takes it ba
   click("Ask me again", "find");
   assert.deepEqual(saved().allowed, {});
   assert.match(text(), /Nothing yet/);
+
+  const deep = `/made-up/${"deep/".repeat(8)}end`;
+  const more = open(t, JSON.stringify({ allowedCommands: ["simctl list", "otool -L <any>"], allowedFolders: [deep, "/made-up/b"] }));
+  more.page.open("allowed");
+  assert.match(more.text(), /Commands +<any> is any path[^]*otool -L <any>[^]*simctl list[^]*Folders to read[^]*\/made-up\/b[^]*deep\/end/);
+  more.click("Ask me again", "simctl");
+  more.click("Ask me again", "/made-up/b ");
+  assert.deepEqual([more.saved().allowedCommands, more.saved().allowedFolders], [["otool -L <any>"], [deep]]);
 });
 
 test("antigravity: the switch is there for who has the extension, and says what it takes", (t) => {

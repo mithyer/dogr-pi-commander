@@ -12,6 +12,7 @@ import type { Undecided } from "../src/review.ts";
 import { within } from "../src/guard.ts";
 import { RENEWED_VAR, STOP_ALL, takeOver } from "../src/launch.ts";
 import { type Near, around, nameSpace } from "../src/neighbors.ts";
+import { ANY, type Allowed, grantText } from "../src/grants.ts";
 import { installedPlugins, judgePlugin, listCall, pluginOf } from "../src/plugins.ts";
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
 import { type Choice, ROLES, type Role, debuggerIncomplete, distinct, isModelName, orderFor, readSettings, settingsFile, settingsText, writeSettings } from "../src/roles.ts";
@@ -498,13 +499,13 @@ export default function commander(pi: ExtensionAPI): void {
   // plugins that the user switched on for the commander. Of these the user allows every call that was not tried with our rules.
   // TEST:extension.test.ts[plugins]
   const plugins = installedPlugins(process.env);
-  /** Tells whether the user allowed a tool for good. The settings are read every time, so that taking it back counts at once. */
-  const allowedForGood = (plugin: string, tool: string): boolean => {
+  /** What the user allowed for good. The settings are read every time, so that taking it back counts at once. */
+  const allowedForGood = (): Allowed => {
     try {
-      return readSettings(file).allowed[plugin]?.includes(tool) ?? false;
+      return readSettings(file).allowed;
     } catch {
       // With a mistake in the settings the user is asked; `look` shows the mistake.
-      return false;
+      return { tools: {}, commands: [], folders: [] };
     }
   };
   pi.on("tool_call", async (event, ctx) => {
@@ -515,22 +516,27 @@ export default function commander(pi: ExtensionAPI): void {
     const input = event.input as Record<string, unknown>;
     // The commander has no files of its own to write, like a planner without a plan.
     const state = dirname(tasksPlace(process.env, "any"));
-    const verdict = judgePlugin(plugin, name, input, { role: "planner", folder: ctx.cwd, state, pi: process.env.PI_CODING_AGENT_DIR });
+    const work = { role: "planner", folder: ctx.cwd, state, pi: process.env.PI_CODING_AGENT_DIR, allowed: allowedForGood() } as const;
+    const verdict = judgePlugin(plugin, name, input, work);
     if (!verdict) return undefined;
     if ("refuse" in verdict) return block(`Refused: ${verdict.refuse} Do not work around this.`);
     const { always } = verdict;
-    if (always && allowedForGood(plugin.id, always)) return undefined;
     if (JSON.stringify(input).length > LONGEST_CALL) return block("Refused: the call is too long to be judged by the user. Make it shorter.");
     const title = `${plugin.name}: ${name}`;
-    const question = `${verdict.ask} May the commander call it with this?`;
+    const all = [verdict.ask, ...(verdict.also ?? [])];
+    // The call itself stands below, so a long list of reasons would only push it out of sight.
+    const reasons = all.length > 6 ? [...all.slice(0, 5), `And ${all.length - 5} more like these.`] : all;
+    const question = `${reasons.join("\n")}${reasons.length > 1 ? "\n" : " "}May the commander call it with this?`;
     const no = block("The user did not allow this call. Do not try it another way.");
     if (!always) return (await ctx.ui.confirm(title, `${question}\n\n${listCall(input)}`)) ? undefined : no;
-    const covers = `"${ALWAYS}" lets every commander on this computer call ${always} from now on, whatever it is called with. /setting takes it back.`;
+    const list = always.map((grant) => `- ${grantText(grant)}`).join("\n");
+    const any = list.includes(ANY) ? `\n${ANY} is any path, number or variable. Every other word has to be the same.` : "";
+    const covers = `"${ALWAYS}" lets every commander on this computer do this from now on. /setting takes it back.\n${list}${any}`;
     // The window shows the first line as the title. The harmless button is last, and the one beside it allows no more than this call.
     const answer = await ctx.ui.select(`${title}\n${question}\n\n${covers}\n\n${listCall(input)}`, [ALWAYS, "Yes", "No"]);
     if (answer === ALWAYS) {
       try {
-        writeSettings(file, { allow: { plugin: plugin.id, tool: always, on: true } });
+        writeSettings(file, { allow: { grants: always, on: true } });
       } catch (error) {
         // This call is allowed all the same; only the next one is asked about again.
         ctx.ui.notify(`Could not be saved: ${(error as Error).message}`, "error");

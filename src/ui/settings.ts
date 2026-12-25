@@ -2,6 +2,7 @@
 // keys and clicks of the user reach them; the model of the commander has no way to change any of this.
 
 import { Input } from "@earendil-works/pi-tui";
+import { ANY, type Grant, shortFolder } from "../grants.ts";
 import type { Plugin } from "../plugins.ts";
 import { type Choice, LEVELS, type Limits, PLUGIN_USERS, SEATS, type Seat, type Settings, type Slot, type Template, debuggerIncomplete, labelOf } from "../roles.ts";
 import { VERSION } from "../version.ts";
@@ -86,6 +87,9 @@ const LIMIT_WIDTH = Math.max(...Object.values(LIMIT_TEXTS).map(({ name }) => nam
 
 /** What stands behind the name of a limit: the number, a gap and the three buttons. */
 const LIMIT_REST = 4 + 2 + 17;
+
+/** The room for what is allowed for good, when its button stands on the same line. */
+const ALLOWED_WIDTH = 34;
 
 /** The pages of the settings, in the order of their tabs. */
 const PARTS = { models: "Models", limits: "Limits", plugins: "Plugins", allowed: "Permissions", about: "About" };
@@ -282,23 +286,42 @@ export class SettingsWindow extends Steps {
 
   /** What the user allowed for good, each with a button that takes it back. */
   #allowed(): Row[] {
-    const { allowed } = this.#store.read();
+    const { tools, commands, folders } = this.#store.read().allowed;
     const installed = this.#store.plugins();
     const rows: Row[] = [
       heading("Always allowed"),
-      grey("Tools of plugins that every commander on this computer calls without asking you. Your agents are not affected: the commander decides for them."),
+      grey("What every commander on this computer does without asking you. Your agents are not affected: the commander decides for them."),
     ];
-    // In a fixed order: what is allowed next must not move the others.
-    for (const id of Object.keys(allowed).sort()) {
-      const plugin = installed.find((each) => each.id === id);
-      rows.push("", `  ${bold(plugin?.name ?? id)}${plugin ? "" : yellow("  not installed in pi any more")}`);
-      for (const [at, tool] of [...allowed[id]!].sort().entries()) {
+    /** Lists some of it in a fixed order: what is allowed next must not move the others. */
+    const list = (title: string, grants: Grant[], text: (grant: Grant) => string) => {
+      if (!grants.length) return;
+      rows.push("", `  ${title}`);
+      const named = grants.map((grant) => ({ grant, name: text(grant) })).sort((one, other) => (one.name < other.name ? -1 : 1));
+      for (const [at, { grant, name }] of named.entries()) {
         // As with the templates: buttons right below each other look like one.
         if (at) rows.push("");
-        rows.push({ lead: `    ${tool.padEnd(34)} `, buttons: [{ label: "Ask me again", press: () => void this.#write({ allow: { plugin: id, tool, on: false } }) }] });
+        const buttons: Button[] = [{ label: "Ask me again", press: () => void this.#write({ allow: { grants: [grant], on: false } }) }];
+        // A long one gets lines of its own, or it would push its button out of sight.
+        if (name.length > ALLOWED_WIDTH) rows.push(`    ${name}`, { lead: "    ", buttons });
+        else rows.push({ lead: `    ${name.padEnd(ALLOWED_WIDTH)} `, buttons });
       }
+    };
+    for (const id of Object.keys(tools).sort()) {
+      const plugin = installed.find((each) => each.id === id);
+      const title = `${bold(plugin?.name ?? id)}${plugin ? "" : yellow("  not installed in pi any more")}`;
+      list(title, tools[id]!.map((tool) => ({ plugin: id, tool })), (grant) => ("tool" in grant ? grant.tool : ""));
     }
-    if (rows.length === 2) rows.push("", grey('  Nothing yet. When you are asked about a tool of a plugin, the button "Always allow" puts it here.'));
+    list(
+      bold("Commands") + grey(commands.some((command) => command.includes(ANY)) ? `  ${ANY} is any path, number or variable` : ""),
+      commands.map((command) => ({ command })),
+      (grant) => ("command" in grant ? grant.command : ""),
+    );
+    list(
+      bold("Folders to read") + grey("  with everything in them"),
+      folders.map((folder) => ({ folder })),
+      (grant) => ("folder" in grant ? shortFolder(grant.folder) : ""),
+    );
+    if (rows.length === 2) rows.push("", grey('  Nothing yet. When the commander asks you about a call, the button "Always allow" puts it here.'));
     return rows;
   }
 

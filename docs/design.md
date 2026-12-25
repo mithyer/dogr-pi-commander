@@ -70,9 +70,13 @@ it back. It counts at once and for every commander on this computer, like all se
 
 | Case | Rule |
 |---|---|
-| What is allowed | One tool of one plugin, in the settings as `"allowed": {"npm:name": ["tool"]}`. It has a key of its own because an older `dgrm`, which can run beside a newer one, refuses unknown values below `plugins`. |
+| A tool | One tool of one plugin, in the settings as `"allowed": {"npm:name": ["tool"]}`. It has a key of its own because an older `dgrm`, which can run beside a newer one, refuses unknown values below `plugins`. |
+| A command (asked, 2026-12-25) | In `"allowedCommands"`, word by word, such as `simctl list devices`. Paths, numbers and variables become `<any>`; one other word is another command, because it can turn reading into writing. |
+| A folder outside the project | In `"allowedFolders"`: reading it and what lies in it, never writing. Not for a folder that also holds keys, logins or the whole home folder. |
+| A call that needs several of these | The question names all of them and one click allows all. It runs by itself only when each part only reads or was allowed. |
+| Commands without the button | What runs code or a file of the project (`python3`, `npm`, `xcodebuild`), names a file to write or an address, or has a word such as `erase` or `install`. These lists cannot be complete, so the question shows the exact command that would be allowed. |
 | `pi-mcp-adapter` | One tool reaches every tool of every MCP server, so what is allowed is the MCP tool that the call names, as `mcp: server/tool`. Installing or connecting a server is asked about every time. |
-| A call with a command or code, also inside of other parameters | No such button, and what was allowed does not count for it: it is another command each time. |
+| Code in another language, and a command in a tool that nobody tried | No such button, and what was allowed does not count for it |
 | A plugin's tool in the place of one of pi, such as `bash` or `write` | No such button |
 | A tool that was tried and asks about something special, such as a page behind a login | No such button |
 | What nobody may allow, such as `git push` | Refused before anybody looks at what was allowed |

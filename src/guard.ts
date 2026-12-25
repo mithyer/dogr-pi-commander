@@ -1,10 +1,11 @@
 // Decides which tool calls of an agent run, which are refused, and which somebody has to allow first. This catches mistakes. It is NOT a
 // sandbox: a shell command can hide what it does, and a script the agent wrote is not looked into.
 
-import { existsSync, lstatSync, readlinkSync, realpathSync } from "node:fs";
+import { existsSync, lstatSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { type Allowed, type Grant, commandGrant, isFolder } from "./grants.ts";
 import type { Role } from "./roles.ts";
 import type { Task } from "./tasks.ts";
 
@@ -33,7 +34,7 @@ const KEYWORDS = new Set(["if", "then", "else", "elif", "do", "while", "until", 
 /** Programs that start another one. The command they start is looked for among their words. */
 const WRAPPERS = new Set([
   ...["command", "exec", "nohup", "time", "env", "builtin", "timeout", "xargs", "nice", "ionice", "stdbuf", "setsid", "caffeinate"],
-  "chronic",
+  ...["chronic", "gtimeout", "xcrun", "arch", "script", "sandbox-exec", "taskpolicy", "unbuffer", "flock", "watch"],
 ]);
 
 /**
@@ -106,6 +107,7 @@ const STARTERS: Record<string, RegExp> = {
   env: /^-[uC]$/,
   command: /^(?!)/,
   nohup: /^(?!)/,
+  xcrun: /^--?(sdk|toolchain)$/,
 };
 
 /** Variables that change how a program writes its text and nothing else. */
@@ -148,6 +150,8 @@ export interface Work extends Pick<Task, "role" | "folder" | "plan" | "readOnly"
   state?: string;
   /** The folder of pi's settings and logins, when it is not the usual one. */
   pi?: string;
+  /** What the user allowed for good. Only the commander has it: for its agents the commander decides, call by call. */
+  allowed?: Allowed;
 }
 
 /** Something that somebody has to allow first. */
@@ -156,8 +160,10 @@ export interface Ask {
   ask: string;
   /** Set for a planner when the call changes files or may do so. Everybody else changes files anyway. */
   writes?: true;
-  /** Names what the user can allow the commander for good instead of this one call. Without it every call has to be looked at. */
-  always?: string;
+  /** What the user can allow the commander for good, so that such a call runs by itself. Without it every call has to be looked at. */
+  always?: Grant[];
+  /** Further reasons, when more than one thing has to be allowed. */
+  also?: string[];
 }
 
 /** Why a tool call does not simply run: it is refused for good, or somebody has to allow it first. */
@@ -167,6 +173,8 @@ export type Verdict = { refuse: string } | Ask;
 interface Look {
   reason: string;
   changes?: true;
+  /** The program and its words, when nothing is wrong but that nobody knows the program. The user may know it. */
+  unknown?: string[];
 }
 
 /** One command of a shell text. */
@@ -586,12 +594,14 @@ function gitLook(name: string, rest: string[]): Look | undefined {
  * @param look - what was found
  * @param work - the work
  * @param asks - takes what somebody has to allow first
+ * @param command - the command as the user can allow it for good, if that is possible
  * @returns why it is refused, or undefined
  */
-function takeLook(look: Look | undefined, work: Work, asks: Ask[]): string | undefined {
+function takeLook(look: Look | undefined, work: Work, asks: Ask[], command?: string): string | undefined {
   if (!look) return undefined;
   if (look.changes && !work.plan) return `${look.reason} The commander changes nothing itself.`;
-  asks.push({ ask: look.reason, writes: true });
+  if (command !== undefined && work.allowed?.commands.includes(command)) return undefined;
+  asks.push({ ask: look.reason, writes: true, ...(command === undefined ? {} : { always: [{ command }] }) });
   return undefined;
 }
 
@@ -837,6 +847,29 @@ function awkGoesFurther(text: string): boolean {
 }
 
 /**
+ * Tells whether an option names a file to write. A `-` in its place stands for the output of the program.
+ *
+ * @param words - the words of the program
+ * @param option - what such an option looks like
+ * @returns true when a file would be written
+ */
+function intoFile(words: string[], option: RegExp): boolean {
+  return words.some((word, i) => option.test(word) && (word.includes("=") ? !word.endsWith("=-") : words[i + 1] !== "-"));
+}
+
+/**
+ * Tells whether `plutil` only shows something. Without `raw` or `-o -` even `-extract` writes over the file it reads.
+ *
+ * @param words - its words
+ * @returns true when no file changes
+ */
+function plistReads(words: string[]): boolean {
+  const [action = "", , format] = words;
+  if (intoFile(words, /^-o/) || words.some((word) => /^-(convert|create|insert|remove|replace)$/.test(word))) return false;
+  return ["-p", "-lint", "-type", "-help"].includes(action) || (action === "-extract" && (format === "raw" || words.includes("-o")));
+}
+
+/**
  * Looks at one command of a planner. Only what is known to read runs: a list of what changes something is never complete. A variable
  * among the parameters can hide an option; that is a mistake nobody makes by accident, so it is not asked about.
  *
@@ -867,6 +900,8 @@ function judgeLook(words: string[], defined: Set<string>): Look | undefined {
   const takes = Object.hasOwn(STARTERS, name) ? STARTERS[name] : undefined;
   if (takes) {
     if (name === "command" && /^-p?[vV]$/.test(rest[0] ?? "")) return undefined;
+    // It only says where a program or a kit is.
+    if (name === "xcrun" && /^(-f|--find|--show-[\w-]+)$/.test(rest.find((word) => !/^--?(sdk|toolchain)\b/.test(word)) ?? "")) return undefined;
     let at = 0;
     while (rest[at]?.startsWith("-")) at += takes.test(rest[at]!) ? 2 : 1;
     return judgeLook(rest.slice(name === "timeout" ? at + 1 : at), defined);
@@ -902,7 +937,30 @@ function judgeLook(words: string[], defined: Set<string>): Look | undefined {
   }
   if (name === "gh" && (rest.includes("api") || rest.some((word) => /^(view|list|diff|checks|status)$/.test(word)))) return undefined;
   if (SHELLS.has(name) && rest.some((word) => /^-[a-z]*c[a-z]*$/.test(word))) return undefined;
-  return { reason: `${name} is not among the programs that only read.` };
+  if (name === "devicectl" && rest[0] === "list" && !intoFile(rest, /^(-[a-z]*[jl]|--(json|log)-output)/)) return undefined;
+  // It shows what is in a signed file. Its other forms sign with the keys of the user.
+  const decodes = name === "security" && rest[0] === "cms" && rest.includes("-D");
+  if (decodes && rest.every((word) => !word.startsWith("-") || /^-[Dchinsuv]$/.test(word))) return undefined;
+  if (name === "plutil" && plistReads(rest)) return undefined;
+  const reason = `${name} is not among the programs that only read.`;
+  // These two are known: what is left of them here writes files or uses the keys of the user.
+  return name === "plutil" || name === "security" ? { reason } : { reason, unknown: words.slice(from) };
+}
+
+/**
+ * Finds the folder that the user can allow to be read for good, so that a path needs no question any more.
+ *
+ * @param path - an absolute path outside the work folder
+ * @param work - the work
+ * @returns the folder itself or the one that holds the file; undefined when it also holds keys, logins or the whole home folder
+ */
+// TEST:guard.test.ts[for good]
+function lastingFolder(path: string, work: Work): string | undefined {
+  let folder = real(path);
+  while (!statSync(folder, { throwIfNoEntry: false })?.isDirectory() && dirname(folder) !== folder) folder = dirname(folder);
+  // `grep -r` in such a folder would show what lies in it without naming it.
+  const kept = [homedir(), ...SECRETS.map((name) => join(homedir(), name)), work.state, work.pi];
+  return kept.some((each) => each && within(each, folder)) || !isFolder(folder) ? undefined : folder;
 }
 
 /**
@@ -924,7 +982,12 @@ function judgePath(path: string, work: Work, writes: boolean): Verdict | undefin
   }
   if (DEVICES.test(path) || [work.folder, tmpdir(), "/tmp"].some((root) => within(path, root))) return undefined;
   if (writes && (among(STARTUP) || (work.pi && within(path, work.pi)))) return { refuse: `${path} decides what runs later.` };
-  return { ask: `${path} is not inside the work folder ${work.folder}.` };
+  const ask = `${path} is not inside the work folder ${work.folder}.`;
+  if (writes || !work.allowed) return { ask };
+  if (work.allowed.folders.some((each) => within(path, each))) return undefined;
+  const folder = lastingFolder(path, work);
+  // The folder is named instead of the path, so that a call with many paths in it gives one reason.
+  return folder === undefined ? { ask } : { ask: `${folder} is not inside the work folder ${work.folder}.`, always: [{ folder }] };
 }
 
 /**
@@ -1066,9 +1129,12 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
       const changed = name === "cp" ? plain.slice(-1) : plain;
       const plainOptions = rest.every((word) => !word.startsWith("-") || /^-[a-sA-Zu-z]+$/.test(word));
       const temporary = !piped && SCRATCH_TOOLS.has(name) && plainOptions && changed.length > 0 && changed.every(free);
+      const look = temporary ? undefined : judgeLook(words, defined);
+      // What `xargs` adds is not seen here, so the command could be another one the next time.
+      const exists = (word: string) => here !== undefined && existsSync(absolute(word, here));
+      const command = work.allowed && look?.unknown && !piped ? commandGrant(look.unknown, exists) : undefined;
       const refuse =
-        takeLook(file ? { reason: "This writes a file.", changes: true } : undefined, work, asks) ??
-        takeLook(temporary ? undefined : judgeLook(words, defined), work, asks);
+        takeLook(file ? { reason: "This writes a file.", changes: true } : undefined, work, asks) ?? takeLook(look, work, asks, command);
       if (refuse) return refuse;
     }
     const needs = askProgram(name, rest);
@@ -1101,6 +1167,31 @@ export function refusedCommand(text: string, work: Work): string | undefined {
 }
 
 /**
+ * Puts the verdicts about the parts of one call together.
+ *
+ * @param verdicts - the verdicts; nothing for a part that may run
+ * @returns a refusal, else one question with every reason. The user can allow it for good only when that is possible for each part.
+ */
+// TEST:guard.test.ts[for good]
+export function together(verdicts: (Verdict | undefined)[]): Verdict | undefined {
+  const refused = verdicts.find((each) => each && "refuse" in each);
+  if (refused) return refused;
+  const asks = verdicts.filter((each): each is Ask => each !== undefined);
+  // Who decides has to hear of a change before anything else.
+  const first = asks.find(({ writes }) => writes) ?? asks[0];
+  if (!first) return undefined;
+  const also = [...new Set(asks.flatMap(({ ask, also = [] }) => [ask, ...also]))].filter((reason) => reason !== first.ask);
+  const always = asks.every((each) => each.always) ? asks.flatMap((each) => each.always!) : [];
+  const names = always.map((grant) => JSON.stringify(grant));
+  return {
+    ask: first.ask,
+    ...(first.writes ? { writes: true } : {}),
+    ...(always.length ? { always: always.filter((_grant, i) => names.indexOf(names[i]!) === i) } : {}),
+    ...(also.length ? { also } : {}),
+  };
+}
+
+/**
  * Judges a shell text.
  *
  * @param text - the text
@@ -1111,9 +1202,7 @@ export function refusedCommand(text: string, work: Work): string | undefined {
 export function judgeShell(text: string, work: Work, start?: string): Verdict | undefined {
   const asks: Ask[] = [];
   const refuse = refuseShell(text, work, asks, start);
-  if (refuse) return { refuse };
-  // Who decides has to hear of a change before anything else.
-  return asks.find(({ writes }) => writes) ?? asks[0];
+  return refuse ? { refuse } : together(asks);
 }
 
 /**

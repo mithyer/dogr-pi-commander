@@ -5,8 +5,9 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { Env } from "./backend.ts";
-import { type Verdict, type Work, judge, judgeRead, judgeShell, refusedCommand, within } from "./guard.ts";
-import { type PluginUser, isToolName, readSettings, settingsFile } from "./roles.ts";
+import { isToolName } from "./grants.ts";
+import { type Ask, type Verdict, type Work, judge, judgeRead, judgeShell, refusedCommand, together, within } from "./guard.ts";
+import { type PluginUser, readSettings, settingsFile } from "./roles.ts";
 
 /** Says what stands against one call of a tool that was tried; nothing when it may run. */
 type Check = (input: Record<string, unknown>, work: Work) => Verdict | undefined;
@@ -63,12 +64,8 @@ function top(folder: string): string {
   }
 }
 
-/** Picks the verdict that counts for several parts of one call: a refusal, then a question about a change, then any other. */
-const strictest = (verdicts: (Verdict | undefined)[]) =>
-  verdicts.find((each) => each && "refuse" in each) ?? verdicts.find((each) => each && "writes" in each) ?? verdicts.find(Boolean);
-
 /** Asks about a call of which nobody can tell what it does. A planner changes nothing by itself, so for it that is said as well. */
-const unclear = (ask: string, { role }: Work): Extract<Verdict, { ask: string }> => ({ ask, ...(role === "planner" ? { writes: true as const } : {}) });
+const unclear = (ask: string, { role }: Work): Ask => ({ ask, ...(role === "planner" ? { writes: true as const } : {}) });
 
 /** A command counts like one of the agent's own shell. What code in another language does cannot be told. */
 const execute: Check = ({ language, code, file, background }, work) => {
@@ -78,7 +75,7 @@ const execute: Check = ({ language, code, file, background }, work) => {
     const refuse = refusedCommand(text, work);
     return refuse ? { refuse } : unclear(`Nobody can tell what this code in ${String(language).slice(0, 20)} does.`, work);
   }
-  return strictest([
+  return together([
     judgeShell(text, work, start),
     file === undefined ? undefined : judgeRead(resolve(start, String(file)), work),
     background ? { ask: "It would go on running after the call." } : undefined,
@@ -87,7 +84,7 @@ const execute: Check = ({ language, code, file, background }, work) => {
 
 /** Several commands, each like one of the agent's own shell. */
 const batch: Check = ({ commands }, work) =>
-  strictest((Array.isArray(commands) ? commands : [commands]).map((each) => judgeShell(String(each ?? ""), work, top(work.folder))));
+  together((Array.isArray(commands) ? commands : [commands]).map((each) => judgeShell(String(each ?? ""), work, top(work.folder))));
 
 /** What the agent kept itself is free. Every wider search also finds what the user said and did in other sessions. */
 const kept: Check = ({ scope }) =>
@@ -271,6 +268,8 @@ export function judgePlugin(plugin: Plugin, tool: string, input: Record<string, 
     const refuse = refusedCommand(text, work);
     if (refuse) return { refuse };
   }
-  const always = lasting(plugin, tool, input);
-  return { ...unclear(`${tool} belongs to the plugin ${plugin.name}, and nobody tried it with these rules.`, work), ...(always ? { always } : {}) };
+  const name = work.allowed && lasting(plugin, tool, input);
+  if (name && work.allowed?.tools[plugin.id]?.includes(name)) return undefined;
+  const ask = unclear(`${tool} belongs to the plugin ${plugin.name}, and nobody tried it with these rules.`, work);
+  return name ? { ...ask, always: [{ plugin: plugin.id, tool: name }] } : ask;
 }

@@ -26,7 +26,7 @@ test("read: what is missing is filled in, and a mistake is named", (t) => {
     ...{ templates: [], slots: { commander: {}, planner: {}, coder: {}, debugger: {} }, roles: NONE, second: [] },
     limits: { agents: 3, rounds: 3, minutes: 30 },
     antigravity: false,
-    plugins: {}, allowed: {},
+    plugins: {}, allowed: { tools: {}, commands: [], folders: [] },
   });
   writeSettings(file, { template: { model: "a/b" } });
   const templates = [{ id: "m1", model: "a/b" }];
@@ -105,20 +105,34 @@ test("write: a misspelled part, a change that is not an object and a mistake wri
 
 test("allow: a tool is allowed for good and taken back, and only a plain name can be one", (t) => {
   const file = place(t);
-  const allow = (plugin: unknown, tool: unknown, on: unknown = true) => writeSettings(file, { allow: { plugin, tool, on } }).allowed;
-  assert.deepEqual(readSettings(file).allowed, {});
+  const change = (grants: unknown, on: unknown = true) => writeSettings(file, { allow: { grants, on } }).allowed;
+  const allow = (plugin: unknown, tool: unknown, on: unknown = true) => change([{ plugin, tool }], on).tools;
+  assert.deepEqual(readSettings(file).allowed, { tools: {}, commands: [], folders: [] });
   allow("npm:one", "compress");
   allow("npm:one", "compress");
   assert.deepEqual(allow("npm:two", "mcp: notes/find"), { "npm:one": ["compress"], "npm:two": ["mcp: notes/find"] });
   assert.deepEqual(allow("npm:one", "compress", false), { "npm:two": ["mcp: notes/find"] });
   assert.deepEqual(allow("npm:one", "never there", false), { "npm:two": ["mcp: notes/find"] });
   for (const [plugin, tool, on] of [["", "x", true], ["npm:one", "two\nlines", true], ["npm:one", "", true], ["npm:one", "x", "yes"]]) {
-    assert.throws(() => allow(plugin, tool, on), /"allow" has to name/);
+    assert.throws(() => allow(plugin, tool, on), /"allow" has to list/);
   }
-  assert.throws(() => writeSettings(file, { allow: "compress" }), /"allow" has to name/);
-  for (const allowed of [[], { "npm:one": "compress" }, { "npm:one": [1] }]) {
-    writeFileSync(file, JSON.stringify({ allowed }));
-    assert.throws(() => readSettings(file), /allowed/, JSON.stringify(allowed));
+  assert.throws(() => writeSettings(file, { allow: "compress" }), /"allow" has to list/);
+  assert.throws(() => change([]), /"allow" has to list/);
+  // One click can allow several things, and each is taken back by itself.
+  const all = change([{ command: "simctl list" }, { folder: "/made-up/b" }, { plugin: "npm:one", tool: "find" }, { command: "otool -L <any>" }]);
+  assert.deepEqual(all.commands, ["simctl list", "otool -L <any>"]);
+  assert.deepEqual(all.folders, ["/made-up/b"]);
+  const less = change([{ command: "simctl list" }, { folder: "/made-up/b" }], false);
+  assert.deepEqual(less, { tools: { "npm:two": ["mcp: notes/find"], "npm:one": ["find"] }, commands: ["otool -L <any>"], folders: [] });
+  // One mistake, and nothing of it is written.
+  assert.throws(() => change([{ command: "simctl list" }, { command: "a; b" }]), /"allow" has to list/);
+  assert.deepEqual(readSettings(file).allowed, less);
+  for (const wrong of [
+    ...[{ allowed: [] }, { allowed: { "npm:one": "compress" } }, { allowed: { "npm:one": [1] } }],
+    ...[{ allowedCommands: "ls" }, { allowedCommands: ["a; b"] }, { allowedFolders: ["made-up"] }],
+  ]) {
+    writeFileSync(file, JSON.stringify(wrong));
+    assert.throws(() => readSettings(file), /allowed/, JSON.stringify(wrong));
   }
 });
 

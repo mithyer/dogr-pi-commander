@@ -335,6 +335,10 @@ const LOOKS: Record<"run" | "ask" | "change" | "refuse", string[]> = {
     ...["awk -F: '$2 > 3 {print $1}' a.txt", `awk '{print $1 " -> " $2}' a.txt`, "sort -u a.txt | uniq -c | sort -rn"],
     ...["find . -name '*.ts' | xargs grep -l x", "find . -name x -exec grep -l y {} +", "xargs -n 1 git show < list", "timeout 5 git log"],
     ...["wc -l src/{a,b}.ts", "git show other:src/{SendCmd,ReceiveCmd}.java", "for i in {1..3}; do echo $i; done", "echo '{a,b}'"],
+    // Programs of Apple that only show something here.
+    ...["xcrun devicectl list devices --timeout 5", "devicectl list devices --json-output - | jq .", "xcrun --sdk macosx --show-sdk-path"],
+    ...["security cms -D -i a.mobileprovision", "plutil -p a.plist", "plutil -extract a.b raw a.plist", "plutil -extract a xml1 -o - a.plist"],
+    "for f in *.mobileprovision; do n=$(security cms -D -i \"$f\" 2>/dev/null | plutil -extract Name raw - ); echo \"$n\"; done",
     ...["rtk git log -3", "rtk grep x src", "bash -c 'git log | head'", "set -euo pipefail; git status", "command -v node"],
     // Temporary files have nothing to do with the project.
     ...["cat /tmp/made-up-note", "git log > /tmp/made-up-note", "cat a.txt | tee /tmp/made-up-note", "mkdir -p /tmp/made-up-scratch"],
@@ -342,6 +346,9 @@ const LOOKS: Record<"run" | "ask" | "change" | "refuse", string[]> = {
   ],
   ask: ["cat ../other/a.txt", "cd .. && ls other"],
   change: [
+    ...["xcrun devicectl list devices -j a.json", "devicectl list devices --log-output=a.log", "devicectl device install app a.app"],
+    ...["security cms -D -i a -o b", "security cms -S -N x -i a", "plutil -extract a xml1 a.plist", "plutil -extract a raw -o b a.plist"],
+    ...["plutil -replace a -string b a.plist", "plutil -convert xml1 a.plist", "xcrun simctl list", "xcrun xcodebuild test"],
     ...["npm test", "node a.js", "python3 -c 'print(1)'", "make", "bash scripts/a.sh", "./a.sh", "$X a", "made-up-program"],
     ...[`awk '{print > "b"}' a.txt`, `awk '{print | "sh"}' a.txt`, `awk 'BEGIN{system("touch b")}'`, "awk -f a.awk b"],
     `awk '/"/{print > "b"}' a.txt`,
@@ -365,6 +372,7 @@ const LOOKS: Record<"run" | "ask" | "change" | "refuse", string[]> = {
     "cat ../other/a.txt; touch a",
   ],
   refuse: [
+    ...["xcrun git push", "arch -arm64 git push", "script -q /dev/null git push", "find . -exec xcrun git push ';'"],
     ...["git push", "git worktree add ../x", "git reset --hard", "git clean -fd", "npm publish", "gh pr create", "xargs rm", "rm -rf ."],
     ...["cat ~/.ssh/id_rsa", "cat ~/{.ssh/id_rsa,a.txt}", "{git,push}", "sudo ls", "dgrs shell ls", "touch a; git push"],
     ...[`echo x > ${STATE}/p1/plan.md`, "rm /tmp/*"],
@@ -498,4 +506,67 @@ test("keys: however they are written, and nobody can allow what decides later ru
     assert.equal(shell(command), "ask", command);
   }
   for (const command of ["crontab -l", "launchctl list", "security find-identity -v"]) assert.equal(shell(command), "run", command);
+});
+
+test("starters: a program that starts another one does not hide it from anybody", () => {
+  for (const role of ["coder", "debugger", "planner"] as const) {
+    const task = { role, folder: WORK } as const;
+    for (const starter of ["xcrun", "xcrun --sdk macosx", "arch -arm64", "script -q /dev/null", "gtimeout 5", "nohup xcrun"]) {
+      for (const command of ["git push", "security dump-keychain", "rm -rf /made-up", "sudo ls"]) {
+        assert.equal(outcome("bash", { command: `${starter} ${command}` }, task), "refuse", `${role}: ${starter} ${command}`);
+      }
+    }
+  }
+  assert.equal(outcome("bash", { command: "xcrun xcodebuild test && xcrun simctl list" }, { role: "coder", folder: WORK }), "run");
+});
+
+test("for good: a call names everything that would have to be allowed, or nothing", (t) => {
+  const dir = realpathSync(mkdtempSync(join(homedir(), ".dgrm-made-up-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const folder of ["app", "other/deep"]) mkdirSync(join(dir, folder), { recursive: true });
+  writeFileSync(join(dir, "other/a.txt"), "");
+  const allowed = { tools: {}, commands: [] as string[], folders: [] as string[] };
+  const task = { role: "planner", folder: join(dir, "app"), allowed } as const;
+  const look = (command: string) => judge("bash", { command }, task);
+  /** What the user could allow for good, or `run` when there is no question. */
+  const always = (command: string) => {
+    const verdict = look(command);
+    return verdict === undefined ? "run" : "ask" in verdict ? verdict.always : verdict.refuse;
+  };
+
+  const both = "simctl list; cat ../other/a.txt; ls ../other; simctl list";
+  assert.deepEqual(always(both), [{ command: "simctl list" }, { folder: join(dir, "other") }]);
+  const verdict = look(both);
+  assert.ok(verdict && "ask" in verdict);
+  assert.match(verdict.ask, /^simctl is not among/);
+  // Two paths in one folder are one reason.
+  assert.deepEqual(verdict.also, [`${join(dir, "other")} is not inside the work folder ${task.folder}.`]);
+  // One part that has to be looked at every time is enough.
+  for (const command of ["simctl list; python3 -c 1", "simctl list; curl https://example.com", "xargs simctl list", "simctl list; X=1 ls", "simctl erase all", "plutil -extract a xml1 a.plist", "security cms -S -i a"]) {
+    assert.equal(always(command), undefined, command);
+  }
+
+  allowed.commands.push("simctl list");
+  assert.deepEqual(always(both), [{ folder: join(dir, "other") }]);
+  allowed.folders.push(join(dir, "other"));
+  assert.equal(always(both), "run");
+  assert.equal(always("cd ../other/deep && grep -rn x . | head"), "run");
+  // Neither another word nor another folder, nor a change.
+  assert.deepEqual(always("simctl list devices"), [{ command: "simctl list devices" }]);
+  assert.match(String(always("touch ../other/b.txt")), /changes something/);
+  assert.match(String(always("simctl list > ../other/b.txt")), /writes a file/);
+  assert.match(String(always("simctl list; git push")), /Pushing/);
+  // An agent has nothing that was allowed for good: it asks the commander, call by call.
+  const agent = judge("bash", { command: both }, { role: "planner", folder: task.folder, plan: join(dir, "plan.md") });
+  assert.ok(agent && "ask" in agent && agent.always === undefined);
+});
+
+test("for good: no folder that also holds keys or the whole home folder", () => {
+  const allowed = { tools: {}, commands: [], folders: [] };
+  const task: Work = { role: "planner", folder: WORK, state: STATE, allowed };
+  for (const command of ["ls ~", "ls /", "ls ~/.config", "ls ~/Library", "cat ~/made-up-missing/a.txt"]) {
+    const verdict = judge("bash", { command }, task);
+    assert.ok(verdict && "ask" in verdict && verdict.always === undefined, command);
+  }
+  assert.equal(outcome("bash", { command: "cat ~/.ssh/id_rsa" }, { ...task, allowed: { ...allowed, folders: [homedir()] } }), "refuse");
 });

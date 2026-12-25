@@ -165,9 +165,15 @@ test("judge: any other tool is asked about, and brings nothing that nobody can a
 
 test("always: a tool can be allowed for good, but no command, no tool of pi and no gateway as a whole", () => {
   const always = (name: string, tool: string, input: Record<string, unknown> = {}) => {
-    const verdict = judgePlugin({ id: `npm:${name}`, name, folder: "/made-up/x", note: "", free: {} }, tool, input, work);
+    const plugin = { id: `npm:${name}`, name, folder: "/made-up/x", note: "", free: {} };
+    const look = (tools: Record<string, string[]>) => judgePlugin(plugin, tool, input, { ...work, allowed: { tools, commands: [], folders: [] } });
+    const verdict = look({ "npm:other": [tool] });
     assert.ok(verdict && "ask" in verdict, `${tool} is asked about`);
-    return verdict.always;
+    const [grant] = verdict.always ?? [];
+    if (!grant) return undefined;
+    assert.ok("tool" in grant && grant.plugin === plugin.id);
+    assert.equal(look({ [plugin.id]: [grant.tool] }), undefined, "once it is allowed there is no question");
+    return grant.tool;
   };
   assert.equal(always("x", "compress", { content: "a" }), "compress");
   // The next command is another one.
