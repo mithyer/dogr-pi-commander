@@ -31,15 +31,17 @@ const ALLOWED = new Map([
 
 /**
  * Names the extensions of a pi. The one for the models of Antigravity comes first, because pi starts them one after the other: its gate
- * stands before ours sends the first message, which it would refuse otherwise, and ours has the last word on every call of a tool.
+ * stands before ours sends the first message, which it would refuse otherwise. Ours comes last and so has the last word on every call
+ * of a tool, also when a plugin changed the call.
  *
  * @param own - the path of our extension
  * @param bridge - the extension for the models of Antigravity, if it comes along
+ * @param plugins - the folders of the plugins that the user switched on
  * @returns the arguments
  */
-// TEST:antigravity.test.ts[start]
-function extensionArguments(own: string, bridge?: Bridge): string[] {
-  return [...(bridge ? [bridge.extension] : []), own].flatMap((path) => ["-e", path]);
+// TEST:antigravity.test.ts[start], plugins.test.ts[start]
+function extensionArguments(own: string, bridge?: Bridge, plugins: string[] = []): string[] {
+  return [...(bridge ? [bridge.extension] : []), ...plugins, own].flatMap((path) => ["-e", path]);
 }
 
 /**
@@ -53,11 +55,19 @@ function extensionArguments(own: string, bridge?: Bridge): string[] {
  * @param sessions - the folder of the commander's conversations
  * @param extra - the options the person added
  * @param bridge - the extension for the models of Antigravity, when the user switched them on
+ * @param plugins - the folders of the plugins that the user switched on for the commander
  * @returns the arguments
  * @throws Error for an option that is not allowed
  */
 // TEST:launch.test.ts[piArguments]
-export function piArguments(extension: string, prompt: string, sessions: string, extra: string[], bridge?: Bridge): string[] {
+export function piArguments(
+  extension: string,
+  prompt: string,
+  sessions: string,
+  extra: string[],
+  bridge?: Bridge,
+  plugins?: string[],
+): string[] {
   for (let i = 0; i < extra.length; i++) {
     const option = extra[i]!;
     const takesValue = ALLOWED.get(option);
@@ -72,7 +82,7 @@ export function piArguments(extension: string, prompt: string, sessions: string,
   // A text to add, even an empty one, stops pi from looking for APPEND_SYSTEM.md, which a repository could bring.
   const alone = ["--system-prompt", prompt, "--append-system-prompt", bridge?.prompt ?? ""];
   const without = ["-ne", "-ns", "-nbt", "--no-mcp", "--no-approve", "--no-prompt-templates"];
-  return [...without, ...extensionArguments(extension, bridge), ...alone, "--session-dir", sessions, ...extra];
+  return [...without, ...extensionArguments(extension, bridge, plugins), ...alone, "--session-dir", sessions, ...extra];
 }
 
 /**
@@ -108,6 +118,8 @@ export interface AgentStart {
   choice: Choice;
   /** The extension for the models of Antigravity, when one of the task's models needs it. */
   bridge?: Bridge;
+  /** The folders of the plugins that the user switched on for the agents. */
+  plugins?: string[];
 }
 
 /**
@@ -122,6 +134,7 @@ export interface AgentStart {
  */
 // TEST:launch.test.ts[agentCommand]
 export function agentCommand(start: AgentStart, env: Env): string[] {
+  const { plugins = [] } = start;
   const handed = ["PATH", "PI_CODING_AGENT_DIR"].flatMap((name) => (env[name] ? [`${name}=${env[name]}`] : []));
   return [
     "/usr/bin/env",
@@ -133,8 +146,10 @@ export function agentCommand(start: AgentStart, env: Env): string[] {
     `${TASK_VAR}=${start.task}`,
     start.pi,
     // The project's own extensions and settings stay out, so that no question about trust stops the start.
-    ...["-ne", "-ns", "--no-mcp", "--no-approve", ...extensionArguments(start.extension, start.bridge)],
-    ...["--tools", [...agentTools(start.role, start.readOnly), ...(start.bridge?.tools ?? [])].join(",")],
+    ...["-ne", "-ns", "--no-mcp", "--no-approve", ...extensionArguments(start.extension, start.bridge, plugins)],
+    // Only a plugin itself knows what its tools are called, so with one there is no list. The worker extension then switches off those of
+    // pi that the role does not have.
+    ...(plugins.length ? [] : ["--tools", [...agentTools(start.role, start.readOnly), ...(start.bridge?.tools ?? [])].join(",")]),
     ...[...start.prompts, ...(start.bridge ? [start.bridge.prompt] : [])].flatMap((prompt) => ["--append-system-prompt", prompt]),
     ...["--model", start.choice.model, ...(start.choice.thinking ? ["--thinking", start.choice.thinking] : [])],
   ];

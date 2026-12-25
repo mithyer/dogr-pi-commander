@@ -5,6 +5,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { stripTerminalSequences, type TuiMouseEvent } from "@earendil-works/pi-tui";
+import type { Plugin } from "../src/plugins.ts";
 import { type Choice, readSettings, writeSettings } from "../src/roles.ts";
 import { ModelsPage } from "../src/ui/models.ts";
 
@@ -19,10 +20,16 @@ function open(t: TestContext, content?: string, height = 200) {
   const file = join(dir, "settings.json");
   if (content !== undefined) writeFileSync(file, content);
   const used: Choice[] = [];
-  const state = { closed: 0, installed: false };
+  const state = { closed: 0, restarted: 0, installed: false, outdated: false, plugins: [] as Plugin[] };
   const page = new ModelsPage(
-    { read: () => readSettings(file), write: (change) => writeSettings(file, change), antigravity: () => state.installed },
-    { use: (choice) => used.push(choice), close: () => state.closed++, height: () => height },
+    {
+      read: () => readSettings(file),
+      write: (change) => writeSettings(file, change),
+      antigravity: () => state.installed,
+      plugins: () => state.plugins,
+      outdated: () => state.outdated,
+    },
+    { use: (choice) => used.push(choice), restart: () => state.restarted++, close: () => state.closed++, height: () => height },
   );
   page.setModels(["local/fast", "local/strong"]);
   page.open();
@@ -114,15 +121,45 @@ test("limits: they go up and down, and not below one", (t) => {
   assert.equal(saved().limits.agents, 2);
 });
 
+test("plugins: each has a switch for the agents and one for the commander", (t) => {
+  const { page, text, click, saved, state } = open(t);
+  page.open("plugins");
+  assert.match(text(), /Nothing is installed/);
+  const plugin = (name: string): Plugin => ({ id: `npm:${name}`, name, folder: `/made-up/${name}`, note: `About ${name}.`, free: {} });
+  state.plugins = [plugin("one"), plugin("two")];
+  assert.match(text(), /About one\./);
+  click("Agents: Off", "two");
+  assert.deepEqual(saved().plugins, { "npm:two": { agents: true } });
+  assert.ok(!text().includes("Restart the commander"));
+  const place = () => text().split("\n").findIndex((line) => line.includes("Commander:") && line.includes("two"));
+  const before = place();
+
+  click("Commander: Off", "two");
+  assert.deepEqual(saved().plugins, { "npm:two": { agents: true, commander: true } });
+  // pi loads plugins only when it starts, so the page offers that.
+  state.outdated = true;
+  assert.equal(place(), before, "the switches stay under the pointer");
+  click("Restart the commander");
+  assert.equal(state.restarted, 1);
+
+  // Removed from pi while it is switched on: that has to be seen, and it can still be switched off.
+  state.plugins = [plugin("one")];
+  assert.match(text(), /Not installed in pi any more/);
+  click("Agents: On", "npm:two");
+  click("Commander: On", "npm:two");
+  assert.deepEqual(saved().plugins, {});
+  assert.ok(!text().includes("two"));
+});
+
 test("antigravity: the switch is there for who has the extension, and says what it takes", (t) => {
-  const { text, click, saved, state } = open(t);
+  const { page, text, click, saved, state } = open(t);
+  page.open("plugins");
   assert.ok(!text().includes("Antigravity"));
   state.installed = true;
   // What the user risks stands there before the switch is pressed.
   assert.match(text(), /terms of Antigravity may not allow/);
   click("Off", "Antigravity");
   assert.equal(saved().antigravity, true);
-  assert.match(text(), /start\s+it\s+again/);
   // Removed from pi while it is switched on: that has to be seen, and it can still be switched off.
   state.installed = false;
   assert.match(text(), /not installed/);

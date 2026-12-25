@@ -1,0 +1,144 @@
+// The plugins of the user's pi: which there are, who gets them, and what their tools may do.
+
+import assert from "node:assert/strict";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { homedir, tmpdir } from "node:os";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import type { Work } from "../src/guard.ts";
+import { agentCommand, piArguments } from "../src/launch.ts";
+import { type Plugin, installedPlugins, judgePlugin, pluginOf, pluginsFor } from "../src/plugins.ts";
+import { readSettings, writeSettings } from "../src/roles.ts";
+
+/** A home whose pi names these packages, of which those in `there` are really installed. */
+function home(t: TestContext, packages: unknown, there: string[] = []) {
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-plugins-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const agent = join(dir, ".pi", "agent");
+  for (const path of there) mkdirSync(join(agent, path), { recursive: true });
+  mkdirSync(agent, { recursive: true });
+  writeFileSync(join(agent, "settings.json"), JSON.stringify({ packages }));
+  const file = join(dir, "settings.json");
+  return { agent, file, env: { HOME: dir, DOGR_COMMANDER_CONFIG: file } };
+}
+
+const NPM = "npm/node_modules";
+
+test("installed: the packages of pi that are there, without their versions", (t) => {
+  const { env, agent } = home(
+    t,
+    [
+      "npm:pi-web-access",
+      "npm:@made-up/tool@1.2.3",
+      { source: "npm:with-options", extensions: [] },
+      "git:github.com/owner/one@v1",
+      "https://github.com/owner/two.git",
+      "../../own-plugin",
+      // Not there, twice there, with a switch of its own, and forms that nobody knows.
+      ...["npm:gone", "npm:pi-web-access@2", "npm:@estebanforge/pi-antigravity-bridge", "git:../../evil", "strange", 3, null],
+    ],
+    [
+      ...[`${NPM}/pi-web-access`, `${NPM}/@made-up/tool`, `${NPM}/with-options`, `${NPM}/@estebanforge/pi-antigravity-bridge`],
+      ...["git/github.com/owner/one", "git/github.com/owner/two", "../../own-plugin"],
+    ],
+  );
+  const found = installedPlugins(env);
+  assert.deepEqual(found.map(({ id, name }) => [id, name]), [
+    ["npm:pi-web-access", "pi-web-access"],
+    ["npm:@made-up/tool", "@made-up/tool"],
+    ["npm:with-options", "with-options"],
+    ["git:github.com/owner/one", "one"],
+    ["git:github.com/owner/two", "two"],
+    ["../../own-plugin", "own-plugin"],
+  ]);
+  assert.equal(found[0]!.folder, join(agent, NPM, "pi-web-access"));
+  assert.match(found[0]!.note, /without asking/);
+  assert.match(found[1]!.note, /Not tried/);
+  assert.deepEqual(found[1]!.free, {});
+  assert.deepEqual(installedPlugins({ HOME: join(agent, "nowhere") }), []);
+});
+
+test("switched on: nobody gets a plugin by itself, and the commander and its agents have a switch each", (t) => {
+  const { env, file } = home(t, ["npm:one", "npm:two"], [`${NPM}/one`, `${NPM}/two`]);
+  const names = () => (["commander", "agents"] as const).map((who) => pluginsFor(who, env).map(({ name }) => name));
+  assert.deepEqual(names(), [[], []]);
+  writeSettings(file, { plugins: { "npm:one": { agents: true } } });
+  writeSettings(file, { plugins: { "npm:two": { commander: true, agents: true } } });
+  assert.deepEqual(names(), [["two"], ["one", "two"]]);
+  // One that is not installed is no reason to fail.
+  writeSettings(file, { plugins: { "npm:gone": { agents: true }, "npm:two": { commander: false } } });
+  assert.deepEqual(names(), [[], ["one", "two"]]);
+  // What is off everywhere leaves nothing behind.
+  writeSettings(file, { plugins: { "npm:gone": { agents: false }, "npm:two": { agents: false } } });
+  assert.deepEqual(readSettings(file).plugins, { "npm:one": { agents: true } });
+  for (const plugins of [[], { "npm:one": true }, { "npm:one": { agents: "yes" } }, { "npm:one": { planner: true } }]) {
+    assert.throws(() => writeSettings(file, { plugins }), JSON.stringify(plugins));
+  }
+});
+
+/** A work folder that is not below the folder for temporary files. */
+const work: Work = { role: "coder", folder: "/made-up/app", state: "/made-up/state", pi: "/made-up/pi" };
+
+/** Says what happens to a call of a plugin's tool: `run`, `ask` or `refuse`. */
+const outcome = (plugin: Plugin, tool: string, input: Record<string, unknown> = {}) => {
+  const verdict = judgePlugin(plugin, tool, input, work);
+  return !verdict ? "run" : "ask" in verdict ? "ask" : "refuse";
+};
+
+test("judge: tools that were tried run, unless a call goes further than the search or the page", (t) => {
+  const { env } = home(t, ["npm:pi-web-access", "npm:@ff-labs/pi-fff"], [`${NPM}/pi-web-access`, `${NPM}/@ff-labs/pi-fff`]);
+  const [web, files] = installedPlugins(env) as [Plugin, Plugin];
+  assert.equal(outcome(web, "web_search", { queries: ["git push"] }), "run");
+  assert.equal(outcome(web, "web_search", { query: "a", workflow: "summary-review" }), "ask");
+  assert.equal(outcome(web, "fetch_content", { url: "https://example.com/a.pdf" }), "run");
+  assert.equal(outcome(web, "fetch_content", { url: "https://example.com", auth: true }), "ask");
+  for (const path of ["/made-up/app/a.pdf", "./a.pdf", " ../a.mp4", "file:///made-up/a.pdf", "~/a.pdf"]) {
+    assert.equal(outcome(web, "fetch_content", { urls: ["https://example.com", path] }), "ask", path);
+  }
+  for (const path of ["~/.ssh/id_made_up", `file://${homedir()}/.ssh/id_made_up`, "/made-up/pi/auth.json"]) {
+    assert.equal(outcome(web, "fetch_content", { url: path }), "refuse", path);
+  }
+  // A tool of the same plugin that nobody tried.
+  assert.equal(outcome(web, "web_enable"), "ask");
+
+  for (const path of [undefined, "", "src/", "*.ts", "src/**/*.cc", "{src,lib}/**"]) assert.equal(outcome(files, "ffgrep", { pattern: "a", path }), "run", String(path));
+  for (const path of ["../other/**", "/etc/*", "~/Documents"]) assert.equal(outcome(files, "fffind", { pattern: "a", path }), "ask", path);
+  assert.equal(outcome(files, "ffgrep", { pattern: "a", path: "~/.ssh/*" }), "refuse");
+});
+
+test("judge: any other tool is asked about, and brings nothing that nobody can allow", () => {
+  const plugin: Plugin = { id: "npm:x", name: "x", folder: "/made-up/x", note: "", free: {} };
+  assert.equal(outcome(plugin, "anything", { text: "git push" }), "ask");
+  for (const input of [
+    { command: "git push" },
+    { language: "shell", code: "npm test && git push" },
+    { commands: ["ls", "rtk git push origin main"] },
+    { steps: [{ cmd: "dgrs shell ls" }] },
+  ]) {
+    assert.equal(outcome(plugin, "run", input), "refuse", JSON.stringify(input));
+  }
+  // The place of a tool of pi, taken by a plugin.
+  assert.equal(outcome(plugin, "bash", { command: "ls" }), "ask");
+  assert.equal(outcome(plugin, "write", { path: ".git/config", content: "" }), "refuse");
+  // The names of a table must not be found in what every object has.
+  assert.equal(outcome(plugin, "constructor"), "ask");
+});
+
+test("judge: a tool belongs to the plugin whose folder it comes from", () => {
+  const plugin: Plugin = { id: "npm:x", name: "x", folder: "/made-up/x", note: "", free: {} };
+  assert.equal(pluginOf([plugin], "/made-up/x/src/index.ts"), plugin);
+  for (const path of ["/made-up/x-2/index.ts", "/made-up/y/index.ts", "<builtin:read>", undefined]) assert.equal(pluginOf([plugin], path), undefined, path);
+});
+
+test("start: plugins come before our extension, which has the last word", () => {
+  const extensions = (args: string[]) => args.filter((_, at) => args[at - 1] === "-e");
+  assert.deepEqual(extensions(piArguments("/x.ts", "/p.md", "/s", [], undefined, ["/one", "/two"])), ["/one", "/two", "/x.ts"]);
+  const start = { pi: "pi", extension: "/w.ts", prompts: ["/a.md"], role: "coder", task: "/t", choice: { model: "a/b" } } as const;
+  const command = (plugins?: string[]) => agentCommand({ ...start, prompts: [...start.prompts], plugins }, {});
+  assert.deepEqual(extensions(command(["/one"])), ["/one", "/w.ts"]);
+  // The names of a plugin's tools are not known here, so the list is made by the worker extension.
+  assert.ok(!command(["/one"]).includes("--tools"));
+  for (const without of [command(), command([])]) assert.ok(without.includes("--tools"));
+  // The user's other extensions stay out in both cases.
+  for (const each of [command(["/one"]), command()]) assert.ok(each.includes("-ne") && each.includes("--no-mcp"));
+});

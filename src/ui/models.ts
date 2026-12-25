@@ -13,7 +13,8 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
-import { type Choice, LEVELS, type Limits, SEATS, type Seat, type Settings, type Slot, type Template, debuggerIncomplete, labelOf } from "../roles.ts";
+import type { Plugin } from "../plugins.ts";
+import { type Choice, LEVELS, type Limits, PLUGIN_USERS, SEATS, type Seat, type Settings, type Slot, type Template, debuggerIncomplete, labelOf } from "../roles.ts";
 import { SEAT_HUES, bold, ink, inverse, onBlock } from "./colors.ts";
 
 /** How the page reads and changes the settings. */
@@ -24,12 +25,18 @@ export interface Store {
   write(change: object): Settings;
   /** Tells whether the pi extension with the models of Antigravity is installed. */
   antigravity(): boolean;
+  /** Lists the plugins that are installed in the user's pi. */
+  plugins(): Plugin[];
+  /** Tells whether the commander runs with other plugins than the user wants by now. pi loads them only when it starts. */
+  outdated(): boolean;
 }
 
 /** What the page needs from the window around it. */
 export interface PageActions {
   /** The first model of the commander changed. */
   use(choice: Choice): void;
+  /** The commander is to start again, with the plugins the user wants now. */
+  restart(): void;
   /** The page is left. */
   close(): void;
   /** The height of the window in lines. */
@@ -87,8 +94,11 @@ const LIMIT_NAMES: [keyof Limits, string][] = [
   ["minutes", "Minutes per instruction"],
 ];
 
-/** The page. It keeps no copy of the settings: every drawing reads them, so a change from elsewhere shows. */
-// TEST:models.test.ts
+/** Which page is shown first: the one of the models and limits, or the one of the plugins. */
+export type Part = "models" | "plugins";
+
+/** The pages behind the buttons of the window. It keeps no copy of the settings: every drawing reads them, so a change from elsewhere shows. */
+// TEST:models.test.ts, plugins.test.ts[page]
 export class ModelsPage implements Component, Focusable {
   focused = false;
   readonly #store: Store;
@@ -118,9 +128,13 @@ export class ModelsPage implements Component, Focusable {
     this.#actions = actions;
   }
 
-  /** Starts at the overview. */
-  open(): void {
-    this.#views = [{ row: 0, button: 0, rows: () => this.#overview() }];
+  /**
+   * Starts at the first step of a page.
+   *
+   * @param part - which page
+   */
+  open(part: Part = "models"): void {
+    this.#views = [{ row: 0, button: 0, rows: () => (part === "plugins" ? this.#plugins() : this.#overview()) }];
     this.#notice = undefined;
     this.#removing = undefined;
     this.#top = 0;
@@ -161,7 +175,9 @@ export class ModelsPage implements Component, Focusable {
     let focus = 0;
     for (const row of rows) {
       if (typeof row === "string") {
-        lines.push(...(visibleWidth(row) > width ? wrapTextWithAnsi(row, width) : [row]));
+        // What goes on in the next line stays under the first.
+        const indent = visibleWidth(row) > width ? /^ */.exec(row)![0] : "";
+        lines.push(...(visibleWidth(row) > width ? wrapTextWithAnsi(row.slice(indent.length), Math.max(1, width - indent.length)).map((line) => indent + line) : [row]));
         continue;
       }
       pressable++;
@@ -335,7 +351,6 @@ export class ModelsPage implements Component, Focusable {
       });
     }
     rows.push({ lead: "  ", buttons: [{ label: "+ New template", press: () => this.#form() }] });
-    rows.push(...this.#antigravity(settings));
     rows.push("", heading("Roles") + grey("  the backup takes over when the main model fails"));
     for (const seat of SEATS) {
       const button = (slot: Slot): Button => ({
@@ -361,23 +376,50 @@ export class ModelsPage implements Component, Focusable {
     return rows;
   }
 
+  /** The plugins of the user's pi, each with a switch for the agents and one for the commander. */
+  #plugins(): Row[] {
+    const settings = this.#store.read();
+    const installed = this.#store.plugins();
+    const head: Button[] = [{ label: "Done (Esc)", press: () => this.#actions.close() }];
+    // It stands in a line that is there anyway: a new one would move the switches away from under the pointer and the keys.
+    if (this.#store.outdated()) head.push({ label: "Restart the commander to apply this", press: () => this.#actions.restart() });
+    const rows: Row[] = [
+      { lead: `${heading("Plugins")}  `, buttons: head },
+      grey("What you installed in pi. All are off until you switch them on, for every commander on this computer."),
+      grey("Agents take a change when they start, the commander after a restart. When a call is asked about, the commander decides for its agents and you decide for the commander."),
+      ...(this.#notice ? [(this.#notice.tone === "error" ? red : yellow)(this.#notice.text)] : []),
+    ];
+    // One that was removed from pi while it was on stays in the list, or nobody could see that it is missing.
+    const gone = Object.keys(settings.plugins).filter((id) => !installed.some((plugin) => plugin.id === id));
+    for (const { id, name, note, missing } of [
+      ...installed.map((plugin) => ({ ...plugin, missing: false })),
+      ...gone.map((id) => ({ id, name: id, note: "Not installed in pi any more.", missing: true })),
+    ]) {
+      const buttons = PLUGIN_USERS.map((who) => {
+        const on = settings.plugins[id]?.[who] === true;
+        const press = () => void this.#write({ plugins: { [id]: { [who]: !on } } });
+        return { label: `${who === "agents" ? "Agents" : "Commander"}: ${on ? "On" : "Off"}`, press };
+      });
+      // What nobody has switched on is written quietly, so that the others can be found.
+      const used = Object.values(settings.plugins[id] ?? {}).includes(true);
+      rows.push("", { lead: `  ${(used ? bold : (text: string) => text)(name.padEnd(36))} `, buttons }, `  ${(missing ? yellow : grey)(note)}`);
+    }
+    const more = this.#antigravity(settings);
+    if (!installed.length && !gone.length && !more.length) rows.push("", grey("  Nothing is installed. Install a plugin with pi, for example: pi install npm:pi-web-access"));
+    return [...rows, ...more];
+  }
+
   /** The switch for the models of Antigravity. Who neither has them nor uses them sees nothing of it. */
   #antigravity({ antigravity: on }: Settings): Row[] {
     const installed = this.#store.antigravity();
     if (!installed && !on) return [];
-    const press = () => {
-      // The extension is loaded when a pi starts, so the present one cannot take it.
-      const next = on ? "Agents that start from now on do without them." : "Agents that start from now on can use them.";
-      const text = `Saved. ${next} For the commander, close it with Ctrl+D and start it again; the conversation goes on.`;
-      if (this.#write({ antigravity: !on })) this.tell(text, "info");
-    };
+    const press = () => void this.#write({ antigravity: !on });
     return [
       "",
-      heading("More models") + grey("  from an extension of your pi"),
-      { lead: `  ${"Antigravity (pi-antigravity-bridge)".padEnd(37)}`, buttons: [{ label: on ? "On" : "Off", press }] },
-      installed ? grey("  Its own tools stay switched off; it works with those of pi.") : yellow("  The extension is not installed in pi."),
+      { lead: `  ${(on ? bold : (text: string) => text)("Antigravity (pi-antigravity-bridge)".padEnd(36))} `, buttons: [{ label: `Agents and commander: ${on ? "On" : "Off"}`, press }] },
+      `  ${installed ? grey("More models. Its own tools stay switched off; it works with those of pi.") : yellow("The extension is not installed in pi.")}`,
       // The user has to know it before the switch is pressed: their account is at stake.
-      ...(on ? [] : [yellow("  The terms of Antigravity may not allow this use: see the README of dogr-pi-commander.")]),
+      ...(on ? [] : [`  ${yellow("The terms of Antigravity may not allow this use: see the README of dogr-pi-commander.")}`]),
     ];
   }
 

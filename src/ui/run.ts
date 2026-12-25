@@ -6,6 +6,7 @@ import { StringDecoder } from "node:string_decoder";
 import { type Terminal, formatProgramResume, formatProgramResumeClear, takeProgramResumeToken } from "@earendil-works/pi-tui";
 import { findBridge } from "../antigravity.ts";
 import { folderOf } from "../conversation.ts";
+import { installedPlugins, pluginsFor } from "../plugins.ts";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
 import { VERSION } from "../version.ts";
 import { type Renewal, Screen } from "./screen.ts";
@@ -32,8 +33,15 @@ export interface Resume {
   newer(): string | undefined;
   /** Finds out whether that version would start; gives what stands against it. */
   tryNewer(): Promise<string | undefined>;
-  /** Has that version take over once this window is closed. It gets what the user typed and did not send. */
+  /** Has the installed version take over once this window is closed. It gets what the user typed and did not send. */
   renew(draft: string): void;
+  /**
+   * Given when pi was started with extensions of the user: has the commander start once more without them after this window is closed,
+   * because pi ended before it said anything. Gets what pi said about it, and what the user typed.
+   */
+  without?(why: string, draft: string): void;
+  /** Why the extensions of the user were left out this time. */
+  failure?: string;
 }
 
 /**
@@ -90,12 +98,24 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
     const token = resume ? takeProgramResumeToken() : undefined;
     const child = spawn(program, [...args, "--mode", "rpc"], { env: { ...process.env, ...env } });
     const talk = new Talk();
-    const file = settingsFile({ ...process.env, ...env });
+    const environment = { ...process.env, ...env };
+    const file = settingsFile(environment);
+    /** The folders of the user's extensions that this pi was started with. Ours is the last one. */
+    const loaded = args.filter((_arg, at) => args[at - 1] === "-e").slice(0, -1).sort().join("\n");
+    /** Whether the user wants others by now. */
+    const outdated = () => {
+      if (!resume) return false;
+      const bridge = readSettings(file).antigravity ? findBridge(environment) : undefined;
+      const now = [...(bridge ? [bridge.extension] : []), ...pluginsFor("commander", environment).map(({ folder }) => folder)];
+      return now.sort().join("\n") !== loaded;
+    };
     /** The model the commander is being moved to. */
     let wanted: Choice | undefined;
     /** The last words of pi outside its records. */
     let said = "";
     let ending = false;
+    /** Whether pi answered anything. One that did not has not even loaded its extensions. */
+    let heard = false;
 
     /** Gives the terminal back. It may be gone already; the claim of the space has to be given back all the same. */
     const close = () => {
@@ -180,18 +200,32 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
       // The terminal keeps its command: should the change fail, a restart of the terminal still brings the commander back.
       quit();
     };
+    /** Changes to the version that is offered, or takes that back while it waits. */
+    const renew = async () => {
+      if (!renewal || renewal.step === "trying") return;
+      const { version } = renewal;
+      if (renewal.step === "waiting") {
+        // The own version is never offered: it was only to start again.
+        showRenewal(version === VERSION ? undefined : { version, step: "offered" });
+        return look();
+      }
+      showRenewal({ version, step: "trying" });
+      const problem = await resume!.tryNewer();
+      if (ending) return;
+      if (problem) talk.note(`dgrm ${version} does not start, so ${VERSION} goes on here. ${clean(problem)}`, "error");
+      showRenewal({ version, step: problem ? "offered" : "waiting" });
+      renewWhenIdle();
+    };
     const screen: Screen = new Screen(
       talk,
       {
-        renew: async () => {
-          if (!renewal || renewal.step === "trying") return;
-          if (renewal.step === "waiting") return showRenewal({ ...renewal, step: "offered" });
-          const { version } = renewal;
-          showRenewal({ version, step: "trying" });
-          const problem = await resume!.tryNewer();
-          if (ending) return;
-          if (problem) talk.note(`dgrm ${version} does not start, so ${VERSION} goes on here. ${clean(problem)}`, "error");
-          showRenewal({ version, step: problem ? "offered" : "waiting" });
+        renew,
+        // TEST:ui.test.ts[plugins]
+        reload: () => {
+          look();
+          // Whatever is installed is what starts next, so a newer version is tried out first here, too.
+          if (renewal) return void (renewal.step === "offered" && renew());
+          showRenewal({ version: VERSION, step: "waiting" });
           renewWhenIdle();
         },
         say: (text) => {
@@ -230,7 +264,9 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
       {
         read: () => readSettings(file),
         write: (change) => writeSettings(file, change),
-        antigravity: () => findBridge({ ...process.env, ...env }) !== undefined,
+        antigravity: () => findBridge(environment) !== undefined,
+        plugins: () => installedPlugins(environment),
+        outdated,
       },
       terminal,
     );
@@ -265,6 +301,7 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
       records((record) => {
         if (record.type === "agent_start" || (record.command === "prompt" && !record.success)) asked = false;
         if (record.type === "response") {
+          heard = true;
           if (forModels(record)) {
             // Shown on the page already.
           } else if (!record.success) talk.note(`Not done: ${clean(record.error)}`, "error");
@@ -302,12 +339,17 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
       clearInterval(looking);
       close();
       const status = code ?? 128 + (signal ? constants.signals[signal] : 0);
-      if (!ending && status !== 0 && said) process.stderr.write(`${clean(said)}\n`);
+      // A plugin that does not load ends pi, and without a commander there is no window to switch it off in.
+      if (!ending && status !== 0 && !heard && resume?.without) resume.without(clean(said), screen.draft);
+      else if (!ending && status !== 0 && said) process.stderr.write(`${clean(said)}\n`);
       resolve(status);
     });
 
     tellTerminal(resume?.argv);
     describe();
+    if (resume?.failure) {
+      talk.note(`pi did not start with your plugins, so the commander runs without them. Switch off the broken one behind Plugins. ${resume.failure}`, "error");
+    }
     if (resume?.draft) screen.draft = resume.draft;
     screen.start();
     look();

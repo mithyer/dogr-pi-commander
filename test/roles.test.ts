@@ -26,6 +26,7 @@ test("read: what is missing is filled in, and a mistake is named", (t) => {
     ...{ templates: [], slots: { commander: {}, planner: {}, coder: {}, debugger: {} }, roles: NONE, second: [] },
     limits: { agents: 3, rounds: 3, minutes: 30 },
     antigravity: false,
+    plugins: {},
   });
   writeSettings(file, { template: { model: "a/b" } });
   const templates = [{ id: "m1", model: "a/b" }];
@@ -143,6 +144,8 @@ test("incomplete: the debugger needs two different models or none", (t) => {
   writeSettings(file, { roles: { debugger: { main2: "m2" } } });
   assert.equal(debuggerIncomplete(readSettings(file)), false);
   assert.match(settingsText(readSettings(file), "own/model"), /debugger: A: a\/b; B, which judges what a debugger changed: c\/d/);
+  writeSettings(file, { plugins: { "npm:one": { agents: true }, "npm:two": { commander: true } } });
+  assert.match(settingsText(readSettings(file), "own/model"), /gave your agents: npm:one\.$/);
   // Nor may a change of a template make them equal.
   assert.throws(() => writeSettings(file, { template: { id: "m2", model: "a/b", name: "x" } }), /two different models/);
 });

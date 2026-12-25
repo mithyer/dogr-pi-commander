@@ -39,7 +39,7 @@ import {
 } from "./colors.ts";
 import { VERSION } from "../version.ts";
 import { logo } from "./logo.ts";
-import { ModelsPage, type NoticeTone, type Store } from "./models.ts";
+import { ModelsPage, type NoticeTone, type Part, type Store } from "./models.ts";
 import type { Entry, Question, Sense, Talk } from "./talk.ts";
 
 /** How long a new question ignores keys and clicks, in milliseconds: somebody who was typing must not answer it by accident. */
@@ -96,8 +96,9 @@ const STATES: Record<string, Hue> = {
 const NAMES = /\b(?:(planner|coder|debugger)|([pcd])\d+)\b/g;
 const OWNERS: Record<string, keyof typeof SEAT_HUES> = { p: "planner", c: "coder", d: "debugger" };
 
-/** A newer version that is installed, and how far the change to it is. */
+/** A version that is to take over, and how far the change to it is. */
 export interface Renewal {
+  /** A newer one that is installed, or the one that runs when it only starts again for its plugins. */
   version: string;
   /** Offered to the user, tried out, or waiting for the commander to finish what it is doing. */
   step: "offered" | "trying" | "waiting";
@@ -113,6 +114,8 @@ export interface ScreenActions {
   stop(): void;
   /** Starts a new conversation. */
   restart(): void;
+  /** Starts the commander again with the plugins the user wants now, as soon as it is done. */
+  reload(): void;
   /** Answers a question with one of its buttons. */
   answer(question: Question, choice: number): void;
   /** Ends the program. */
@@ -346,8 +349,8 @@ export class Screen {
   /** The models page, and the window that holds nothing else. */
   readonly #page: ModelsPage;
   readonly #paged: VStack;
-  /** Whether the models page is open. A question of the program covers it until it is answered. */
-  #open = false;
+  /** Which page is open. A question of the program covers it until it is answered. */
+  #open?: Part;
   readonly #status: Component;
   /** Set while a newer version is installed than the one that runs. */
   renewal?: Renewal;
@@ -376,14 +379,19 @@ export class Screen {
     this.#buttons = new Buttons([], (at) => this.#presses[at]?.(), false);
     this.#outdated = {
       render: (width) => {
-        const text = `dgrm ${this.renewal?.version} is installed. This window still runs ${VERSION}.`;
+        const { version } = this.renewal!;
+        const text = version === VERSION ? "The commander starts again to change its plugins." : `dgrm ${version} is installed. This window still runs ${VERSION}.`;
         return block("red", wrapTextWithAnsi(bold(ink("red")(text)), Math.max(1, width - BAR)), width);
       },
       invalidate: () => {},
     };
     this.#page = new ModelsPage(store, {
       use: (choice) => this.#actions.use(choice),
-      close: () => this.#showPage(false),
+      restart: () => {
+        this.#showPage(undefined);
+        this.#actions.reload();
+      },
+      close: () => this.#showPage(undefined),
       height: () => terminal.rows,
     });
     this.#paged = new VStack([{ component: this.#page, grow: 1, basis: 0 }]);
@@ -446,7 +454,8 @@ export class Screen {
       ...(step ? [{ label: renew[step], hue: "red" as const, press: () => this.#actions.renew() }] : []),
       ...(this.#talk.busy ? [{ label: "Stop (Esc)", hue: "red" as const, press: () => this.#actions.stop() }] : []),
       { label: again ? "Press again to start over" : "New conversation (Ctrl+N)", hue: again ? "yellow" : undefined, press: () => this.#again("new") },
-      { label: "Models (Ctrl+O)", press: () => this.#showPage(true) },
+      { label: "Models (Ctrl+O)", press: () => this.#showPage("models") },
+      { label: "Plugins (Ctrl+P)", press: () => this.#showPage("plugins") },
     ];
     this.#buttons.labels = buttons.map(({ label }) => label);
     this.#buttons.hues = buttons.map(({ hue }) => hue);
@@ -493,13 +502,11 @@ export class Screen {
     this.#tui.requestRender();
   }
 
-  /** Opens the models page or goes back to the conversation. */
-  #showPage(open: boolean): void {
-    this.#open = open;
-    if (open) {
-      this.#page.open();
-      this.#actions.models();
-    }
+  /** Opens one of the pages or goes back to the conversation. */
+  #showPage(part: Part | undefined): void {
+    this.#open = part;
+    if (part) this.#page.open(part);
+    if (part === "models") this.#actions.models();
     this.update();
   }
 
@@ -525,11 +532,12 @@ export class Screen {
   /** The keys that work wherever the focus is. */
   #key(data: string): { consume: true } | undefined {
     if (isKeyRelease(data)) return undefined;
-    // On the models page every other key belongs to the page: Ctrl+D or Ctrl+N must not act on what is not seen.
+    const part = matchesKey(data, Key.ctrl("o")) ? "models" : matchesKey(data, Key.ctrl("p")) ? "plugins" : undefined;
+    // On a page every other key belongs to the page: Ctrl+D or Ctrl+N must not act on what is not seen.
     if (this.#open && !this.#card) {
-      if (!matchesKey(data, Key.ctrl("c")) && !matchesKey(data, Key.ctrl("o"))) return undefined;
-      this.#showPage(false);
-    } else if (matchesKey(data, Key.ctrl("o")) && !this.#card) this.#showPage(true);
+      if (!matchesKey(data, Key.ctrl("c")) && !part) return undefined;
+      this.#showPage(part === this.#open ? undefined : part);
+    } else if (part && !this.#card) this.#showPage(part);
     else if (matchesKey(data, Key.ctrl("c"))) {
       if (!this.#card && this.#editor.getText()) {
         this.#editor.setText("");

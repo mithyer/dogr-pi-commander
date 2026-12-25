@@ -248,7 +248,8 @@ export class Talk {
     } else if (method === "notify") {
       this.#notice(clean(record.message), record.notifyType ?? "info");
     } else if (method === "setStatus") {
-      this.status = clean(record.statusText);
+      // Plugins set lines of their own there, which must not take the place of ours.
+      if ((record.statusKey ?? "commander") === "commander") this.status = clean(record.statusText);
     } else if (method === "input" || method === "editor") {
       // The commander asks for text in the conversation, never in a dialog.
       return cancel;

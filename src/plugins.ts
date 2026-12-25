@@ -1,0 +1,181 @@
+// The plugins the user installed in pi. None comes along by itself: the user switches each one on, for the commander and for its agents
+// apart. A plugin can bring any tool, so a tool that was not tried with our rules is asked about at every call.
+
+import { existsSync, readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { isAbsolute, join, resolve } from "node:path";
+import type { Env } from "./backend.ts";
+import { type Verdict, type Work, judge, judgeRead, refusedCommand, within } from "./guard.ts";
+import { type PluginUser, readSettings, settingsFile } from "./roles.ts";
+
+/** Says what stands against one call of a tool that was tried; nothing when it may run. */
+type Check = (input: Record<string, unknown>, work: Work) => Verdict | undefined;
+
+/** A plugin that is installed in the user's pi. */
+export interface Plugin {
+  /** How pi's settings name it, without its version, such as `npm:pi-web-access`. Our settings use the same name. */
+  id: string;
+  /** Its name for people. */
+  name: string;
+  /** The folder it is in. */
+  folder: string;
+  /** What the user should know before switching it on. */
+  note: string;
+  /** Its tools that were tried and run without a question, each with its check. */
+  free: Record<string, Check>;
+}
+
+/** The plugin with the models of Antigravity. It has a switch and a lock of its own, see antigravity.ts. */
+const BRIDGE = "@estebanforge/pi-antigravity-bridge";
+
+/** What is said about a plugin nobody looked at. */
+const UNTRIED = "Not tried with dgrm. Every call of its tools is asked about first.";
+
+/** A path or a file address, as opposed to the address of a page. */
+const LOCAL_FILE = /^(\/|\.{1,2}\/|~|file:)/i;
+
+/** Pages are free. A login of the user and files of this computer are not: the plugin can hand a file to a service on the internet. */
+const pages: Check = ({ url, urls, auth }, work) => {
+  for (const each of [url, ...(Array.isArray(urls) ? urls : [])]) {
+    if (typeof each !== "string" || !LOCAL_FILE.test(each.trim())) continue;
+    const path = each.trim().replace(/^file:(\/\/)?/i, "");
+    const verdict = judgeRead(path, work);
+    return verdict && "refuse" in verdict ? verdict : { ask: `${path} is a file of this computer, and a service on the internet may get it.` };
+  }
+  return auth ? { ask: "The page would be read with a login from the user's browser." } : undefined;
+};
+
+/** A search is free, unless it opens a page in the browser and waits for somebody there. */
+const search: Check = ({ workflow }) =>
+  workflow === "summary-review" ? { ask: "It opens a page in the user's browser and waits for them there." } : undefined;
+
+/** A search among files may begin where the agent may read. A pattern counts up to its first special character. */
+const files: Check = ({ path }, work) => judgeRead(String(path ?? "").split(/[*?[{]/)[0]!.trim() || ".", work);
+
+/** What is known about some plugins. A tool belongs into `free` only after it was tried, see docs/design.md. */
+const KNOWN: Record<string, { note: string; free?: Record<string, Check> }> = {
+  "pi-web-access": {
+    note: "Searches the web and reads pages, without asking.",
+    free: { web_search: search, source_check: () => undefined, fetch_content: pages, get_search_content: () => undefined },
+  },
+  "@ff-labs/pi-fff": { note: "Finds files and text in the project, without asking.", free: { ffgrep: files, fffind: files } },
+  "context-mode": { note: "Can run any command, so every call of its tools is asked about first." },
+  "pi-mcp-adapter": { note: "Brings the tools of your MCP servers. Every call is asked about first." },
+  "@narumitw/pi-lsp": { note: "Asks language servers about mistakes and can repair them. Every call is asked about first." },
+  "@juicesharp/rpiv-ask-user-question": { note: "Lets a model ask you a question; an agent waits in its pane for your answer. Every call is asked about first." },
+  "pi-rtk-optimizer": { note: "Puts rtk in front of shell commands. The rules look at the command behind it." },
+  "pi-token-speed": { note: "Shows the speed of the model in the pane of an agent. It brings no tools." },
+  "@narumitw/pi-stamp": { note: "Shows times in the pane of an agent. It brings no tools." },
+  "pi-retry-plus": { note: "Changes how a run goes on after a failure. dgrm does that, too, so the two can get in each other's way." },
+  "billion-context": { note: "Changes the conversation that the model sees. A report can suffer from it." },
+};
+
+/** Parameters whose text is run as a command by many tools. */
+const COMMANDS = /^(commands?|cmd|code|script)$/i;
+
+/**
+ * Reads how pi names a package.
+ *
+ * @param source - an entry of `packages` in pi's settings
+ * @param agent - the folder of pi's settings
+ * @returns the name without the version and the folder, or undefined for a form that is not known
+ */
+function locate(source: string, agent: string): { id: string; name: string; folder: string } | undefined {
+  const npm = /^npm:((?:@[\w.-]+\/)?[\w.-]+)(?:@.+)?$/.exec(source)?.[1];
+  if (npm) return { id: `npm:${npm}`, name: npm, folder: join(agent, "npm", "node_modules", npm) };
+  if (/^(git:|https?:\/\/|ssh:\/\/|git@)/.test(source)) {
+    // `git:github.com/owner/name@tag`, `https://...` and `git@github.com:owner/name.git` all end up in the same folder.
+    const path = source.replace(/^git:/, "").replace(/^\w+:\/\//, "").replace(/^[\w.-]+@/, "").replace(/@[^/]+$/, "").replace(":", "/").replace(/\.git$/, "");
+    if (!/^[\w.-]+(\/[\w.-]+)+$/.test(path) || path.split("/").includes("..")) return undefined;
+    return { id: `git:${path}`, name: path.slice(path.lastIndexOf("/") + 1), folder: join(agent, "git", path) };
+  }
+  if (!isAbsolute(source) && !source.startsWith(".")) return undefined;
+  const folder = resolve(agent, source);
+  return { id: source, name: folder.slice(folder.lastIndexOf("/") + 1), folder };
+}
+
+/**
+ * Lists the plugins of the user's pi: the packages its settings name and that are really there.
+ *
+ * @param env - the environment
+ * @returns the plugins in the order of the settings; none when the settings cannot be read
+ */
+// TEST:plugins.test.ts[installed]
+export function installedPlugins(env: Env): Plugin[] {
+  const agent = env.PI_CODING_AGENT_DIR || join(env.HOME || homedir(), ".pi", "agent");
+  let packages: unknown;
+  try {
+    packages = JSON.parse(readFileSync(join(agent, "settings.json"), "utf8")).packages;
+  } catch {
+    return [];
+  }
+  const found: Plugin[] = [];
+  for (const entry of Array.isArray(packages) ? packages : []) {
+    const source = typeof entry === "string" ? entry : entry?.source;
+    const place = typeof source === "string" ? locate(source, agent) : undefined;
+    if (!place || place.name === BRIDGE || found.some(({ id }) => id === place.id) || !existsSync(place.folder)) continue;
+    const known = Object.hasOwn(KNOWN, place.name) ? KNOWN[place.name] : undefined;
+    found.push({ ...place, note: known?.note ?? UNTRIED, free: known?.free ?? {} });
+  }
+  return found;
+}
+
+/**
+ * Lists the plugins that the user switched on for somebody and that are installed.
+ *
+ * @param who - the commander or its agents
+ * @param env - the environment
+ * @returns the plugins
+ * @throws Error when our settings have a mistake
+ */
+// TEST:plugins.test.ts[switched on]
+export function pluginsFor(who: PluginUser, env: Env): Plugin[] {
+  const { plugins } = readSettings(settingsFile(env));
+  // Without a switch that is on there is no reason to look at pi's settings.
+  if (!Object.values(plugins).some((use) => use[who])) return [];
+  return installedPlugins(env).filter(({ id }) => plugins[id]?.[who]);
+}
+
+/**
+ * Finds the plugin that brought a tool. pi says where each tool comes from, so a tool cannot pass for another one by its name.
+ *
+ * @param plugins - the plugins that were loaded
+ * @param path - the file of the tool, as pi names it
+ * @returns the plugin, or undefined for a tool of pi or of ours
+ */
+export function pluginOf(plugins: Plugin[], path: string | undefined): Plugin | undefined {
+  return path === undefined || !isAbsolute(path) ? undefined : plugins.find(({ folder }) => within(path, folder));
+}
+
+/** Collects the texts of a call that are probably run as commands, however deep they stand. */
+function commandsIn(value: unknown, named = false): string[] {
+  if (typeof value === "string") return named ? [value] : [];
+  if (typeof value !== "object" || value === null) return [];
+  if (Array.isArray(value)) return value.flatMap((each) => commandsIn(each, named));
+  return Object.entries(value).flatMap(([key, each]) => commandsIn(each, COMMANDS.test(key)));
+}
+
+/**
+ * Judges a call of a tool that a plugin brought.
+ *
+ * @param plugin - the plugin
+ * @param tool - the name of the tool
+ * @param input - its parameters
+ * @param work - who calls it and where
+ * @returns why the call is refused or has to be allowed first, or undefined when it may run
+ */
+// TEST:plugins.test.ts[judge]
+export function judgePlugin(plugin: Plugin, tool: string, input: Record<string, unknown>, work: Work): Verdict | undefined {
+  if (Object.hasOwn(plugin.free, tool)) return plugin.free[tool]!(input, work);
+  // A plugin may put its own tool in the place of one of pi. What is refused there stays refused.
+  if (["read", "bash", "edit", "write", "grep", "find", "ls"].includes(tool)) {
+    const verdict = judge(tool, input, work);
+    if (verdict && "refuse" in verdict) return verdict;
+  }
+  // Nobody can allow a push, so a tool that runs commands must not bring one before somebody who might.
+  for (const text of commandsIn(input)) {
+    const refuse = refusedCommand(text, work);
+    if (refuse) return { refuse };
+  }
+  return { ask: `${tool} belongs to the plugin ${plugin.name}, and nobody tried it with these rules.` };
+}

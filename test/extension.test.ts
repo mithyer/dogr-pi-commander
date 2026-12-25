@@ -1,5 +1,6 @@
 import assert from "node:assert/strict";
-import { mkdirSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import commander, { describe, tell } from "../extensions/commander.ts";
@@ -13,8 +14,12 @@ import { TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { crewRig, repository, until } from "./fixture.ts";
 import { agent as answered, lines, session, user } from "./sessions.ts";
 
-/** Loads the extension into a stand-in for pi and returns what it registered. */
-function load() {
+/**
+ * Loads the extension into a stand-in for pi and returns what it registered.
+ *
+ * @param foreign - the names and files of tools that others brought
+ */
+function load(foreign: [string, string][] = []) {
   const handlers = new Map<string, (event: any, ctx?: any) => Promise<any>>();
   const tools = new Map<string, any>();
   const commands = new Map<string, any>();
@@ -34,6 +39,7 @@ function load() {
     registerTool: (tool: any) => tools.set(tool.name, tool),
     registerCommand: (name: string, command: any) => commands.set(name, command),
     getThinkingLevel: () => "low",
+    getAllTools: () => [...foreign.map(([name, path]) => ({ name, sourceInfo: { source: "cli", path } })), ...[...tools.keys()].map((name) => ({ name, sourceInfo: { source: "cli", path: "/made-up/commander.ts" } }))],
     sendMessage: ({ content, details: facts }: any) => (details.push(facts), sent.push(content)),
   } as any);
   return { handlers, tools, commands, sent, details, models };
@@ -52,6 +58,30 @@ test("lock: only the tools of the commander may run", async () => {
     ...["agent_send", "agent_answer", "agent_stop", "agent_read", "pane_read", "task_report"],
   ]);
   for (const toolName of tools.keys()) assert.equal(await ask({ toolName }), undefined, toolName);
+});
+
+test("plugins: the user allows what a plugin of the commander does, and nobody allows a push", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-own-plugin-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const folder = join(dir, "npm/node_modules/made-up");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ packages: ["npm:made-up"] }));
+  const before = process.env.PI_CODING_AGENT_DIR;
+  process.env.PI_CODING_AGENT_DIR = dir;
+  t.after(() => (before === undefined ? delete process.env.PI_CODING_AGENT_DIR : (process.env.PI_CODING_AGENT_DIR = before)));
+  const { handlers } = load([["run", join(folder, "index.ts")], ["stray", "/elsewhere/index.ts"]]);
+  const asked: string[] = [];
+  let allowed = true;
+  const ctx = { cwd: "/made-up/app", ui: { confirm: async (title: string, text: string) => (asked.push(`${title}\n${text}`), allowed) } };
+  const call = (toolName: string, input: object) => handlers.get("tool_call")!({ toolName, input }, ctx);
+  assert.equal(await call("run", { command: "ls" }), undefined);
+  assert.match(asked[0]!, /made-up: run[^]*"command":"ls"/);
+  allowed = false;
+  assert.match((await call("run", { command: "ls" })).reason, /user did not allow/);
+  assert.match((await call("run", { command: "git push" })).reason, /^Refused/);
+  assert.match((await call("run", { text: "x".repeat(5_000) })).reason, /too long/);
+  assert.equal((await call("stray", {})).block, true);
+  assert.equal(asked.length, 2, "what is refused is not put to the user");
 });
 
 test("cards: handing out work says what is seen and who gets what", () => {

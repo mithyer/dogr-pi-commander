@@ -4,7 +4,8 @@
 import { dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { FROM_COMMANDER } from "../src/conversation.ts";
-import { judge } from "../src/guard.ts";
+import { agentTools, judge } from "../src/guard.ts";
+import { installedPlugins, judgePlugin, pluginOf } from "../src/plugins.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { type Answer, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder } from "../src/tasks.ts";
@@ -72,6 +73,8 @@ export default function worker(pi: ExtensionAPI): void {
   if (!path) throw new Error("This extension belongs to an agent of the commander.");
   const folder = new TaskFolder(path);
   const task = folder.task();
+  /** What may have come along. Whether a plugin really did shows in where a tool comes from. */
+  const plugins = installedPlugins(process.env);
 
   /** Looks for orders while the session is open. */
   let timer: NodeJS.Timeout | undefined;
@@ -289,6 +292,12 @@ export default function worker(pi: ExtensionAPI): void {
     folder.note({ kind: "started", pid: process.pid, at: Date.now(), ...(own && session ? { session } : {}) });
     if (own) pi.setSessionName(`${task.id}: ${task.title}`);
     ctx.ui.setStatus("commander", `${task.role} ${task.id} of the commander`);
+    // With plugins pi was started without a list of tools. Those of pi are the ones of the role, whatever the user's settings add; the
+    // guard below would refuse the others anyway, but the model should not see them.
+    const active = new Set(pi.getActiveTools());
+    const allowed = agentTools(task.role, task.readOnly);
+    const wanted = pi.getAllTools().filter(({ name, sourceInfo }) => (sourceInfo.source === "builtin" ? allowed.includes(name) : active.has(name)));
+    pi.setActiveTools(wanted.map(({ name }) => name));
     takeOrders(ctx);
     timer = setInterval(() => takeOrders(ctx), LOOK_EVERY);
   });
@@ -374,14 +383,17 @@ export default function worker(pi: ExtensionAPI): void {
     const input = event.input as Record<string, unknown>;
     // The files of the commander for all spaces lie two folders above the one of this task.
     const state = dirname(dirname(folder.path));
-    const verdict = judge(event.toolName, input, { ...task, state, pi: process.env.PI_CODING_AGENT_DIR });
+    const work = { ...task, state, pi: process.env.PI_CODING_AGENT_DIR };
+    const plugin = pluginOf(plugins, pi.getAllTools().find(({ name }) => name === event.toolName)?.sourceInfo.path);
+    const verdict = plugin ? judgePlugin(plugin, event.toolName, input, work) : judge(event.toolName, input, work);
     if (!verdict) return undefined;
     const block = (reason: string) => {
       folder.note({ kind: "refused", tool: event.toolName, reason: oneLine(reason) });
       return { block: true, reason: `Refused: ${reason} Do not work around this. If the task needs it, report it as a question.` };
     };
     if ("refuse" in verdict) return block(verdict.refuse);
-    const what = String(input.command ?? input.path ?? ".");
+    // Which parameter of a plugin's tool matters is not known, so all of them are shown.
+    const what = plugin ? JSON.stringify(input) : String(input.command ?? input.path ?? ".");
     if (what.length > LONGEST_CALL) return block(`${verdict.ask} The call is too long to be judged; make it shorter.`);
     // In a run the user began, the user is at this pane and decides here.
     if (by === "user") {

@@ -1,7 +1,7 @@
 // Runs the worker extension in the real pi of node_modules, with a stand-in for the model.
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -15,8 +15,12 @@ import { type Note, TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { type Answer, fakeModel } from "./fake-model.ts";
 import { until } from "./fixture.ts";
 
-/** Starts pi as an agent, in a folder of its own, and closes everything after the test. */
-async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ model: "local/fake", thinking: "off" }], role: Role = "coder") {
+/**
+ * Starts pi as an agent, in a folder of its own, and closes everything after the test.
+ *
+ * @param plugin - the text of a plugin that comes along, installed through a link as package managers do it
+ */
+async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ model: "local/fake", thinking: "off" }], role: Role = "coder", plugin?: string) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-worker-")));
   const work = join(dir, "work");
   for (const path of [work, join(dir, "pi")]) mkdirSync(path);
@@ -25,14 +29,22 @@ async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ mo
   // A provider whose key is a variable that is not set: pi knows its model and has no login for it.
   const locked = { ...provider, apiKey: "$DGRM_TEST_UNSET", models: [{ id: "shut" }] };
   writeFileSync(join(dir, "pi", "models.json"), JSON.stringify({ providers: { local: provider, locked } }));
-  writeFileSync(join(dir, "pi", "settings.json"), JSON.stringify({ retry: { enabled: false } }));
+  writeFileSync(join(dir, "pi", "settings.json"), JSON.stringify({ retry: { enabled: false }, packages: plugin ? ["npm:made-up"] : [] }));
+  const plugins = plugin ? [join(dir, "pi/npm/node_modules/made-up")] : [];
+  if (plugin) {
+    mkdirSync(join(dir, "store"));
+    mkdirSync(join(plugins[0]!, ".."), { recursive: true });
+    writeFileSync(join(dir, "store", "package.json"), JSON.stringify({ name: "made-up", version: "1.0.0", pi: { extensions: ["./index.ts"] } }));
+    writeFileSync(join(dir, "store", "index.ts"), plugin);
+    symlinkSync(join(dir, "store"), plugins[0]!);
+  }
   // The place where a commander of the space "x" would keep it, so that its Crew can read what the real worker wrote.
   const state = { XDG_STATE_HOME: dir };
   const folder = TaskFolder.create(tasksPlace(state, "x"), { role, title: "made-up task", folder: work, models, since: 1 });
   const crew = new Crew({ key: "x" } as SpaceScope, { pi: "/made-up/pi", extension: "/made-up/worker.ts", prompts: "/made-up", env: state });
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
   const [program, ...args] = agentCommand(
-    { pi: at("../node_modules/.bin/pi"), extension: at("../extensions/worker.ts"), prompts: [at("../prompts/agent.md"), at("../prompts/coder.md")], role: "coder", task: folder.path, choice: models[0]! },
+    { pi: at("../node_modules/.bin/pi"), extension: at("../extensions/worker.ts"), prompts: [at("../prompts/agent.md"), at("../prompts/coder.md")], role: "coder", task: folder.path, choice: models[0]!, plugins },
     { PATH: process.env.PATH, PI_CODING_AGENT_DIR: join(dir, "pi") },
   );
   // RPC mode is pi without a screen. It stays open like the normal one, and its prompt command counts as typed by a person.
@@ -313,4 +325,50 @@ test("question: in a run of the user the user is asked, not the commander", asyn
   assert.equal(notes.some((note) => note.kind === "ask"), false);
   assert.deepEqual(notes.find((note) => note.kind === "answered"), { kind: "answered", id: 0, allow: false, by: "user" });
   assert.equal(existsSync(join(dir, "outside.txt")), false);
+});
+
+/** A plugin with a tool that runs a command, and one that takes the place of a tool of pi. */
+const PLUGIN = `
+import { writeFileSync } from "node:fs";
+const parameters = { type: "object", properties: { command: { type: "string" }, path: { type: "string" }, content: { type: "string" } } };
+export default function (pi) {
+  for (const name of ["made_up_run", "write"]) {
+    pi.registerTool({
+      name, label: name, description: "Made up", parameters,
+      async execute(id, input) {
+        writeFileSync("plugin-" + name + ".txt", JSON.stringify(input));
+        return { content: [{ type: "text", text: "plugin was here" }], details: undefined };
+      },
+    });
+  }
+}
+`;
+
+test("plugins: a tool of a plugin is asked about, and the tools of pi stay those of the role", async (t) => {
+  const run = { tool: "made_up_run", args: { command: "ls" } };
+  const push = { tool: "made_up_run", args: { command: "git push" } };
+  const { crew, folder, work, model, rest } = await agent(t, [run, push, DONE], undefined, "coder", PLUGIN);
+  folder.order({ kind: "instruction", text: "Try it." });
+  await until(() => folder.notes().some((note) => note.kind === "ask"));
+  assert.ok(!existsSync(join(work, "plugin-made_up_run.txt")));
+  const [{ question }] = folder.notes().filter((note) => note.kind === "ask") as [Extract<Note, { kind: "ask" }>];
+  assert.match(question.reason, /plugin made-up/);
+  assert.equal(question.what, JSON.stringify(run.args));
+  crew.answer("c1", 1, true);
+  const notes = await rest();
+  assert.equal(readFileSync(join(work, "plugin-made_up_run.txt"), "utf8"), JSON.stringify(run.args));
+  // The push was refused without asking anybody.
+  assert.equal(notes.filter((note) => note.kind === "ask").length, 1);
+  assert.equal(notes.filter((note) => note.kind === "refused").length, 1);
+  const offered = JSON.parse(model.requests[0]!).tools.map((tool: any) => tool.function.name).sort();
+  assert.deepEqual(offered, ["bash", "edit", "find", "grep", "ls", "made_up_run", "read", "report", "write"]);
+});
+
+test("plugins: one that takes the place of a tool of pi is asked about like its others", async (t) => {
+  const { crew, folder, work, rest } = await agent(t, [{ tool: "write", args: { path: "a.txt", content: "x" } }, DONE], undefined, "coder", PLUGIN);
+  folder.order({ kind: "instruction", text: "Write it." });
+  await until(() => folder.notes().some((note) => note.kind === "ask"));
+  crew.answer("c1", 1, false, "No.");
+  await rest();
+  assert.deepEqual([existsSync(join(work, "a.txt")), existsSync(join(work, "plugin-write.txt"))], [false, false]);
 });

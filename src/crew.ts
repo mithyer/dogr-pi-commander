@@ -7,6 +7,7 @@ import { setTimeout as wait } from "node:timers/promises";
 import { type Bridge, bridgeFor } from "./antigravity.ts";
 import type { Env } from "./backend.ts";
 import { agentCommand } from "./launch.ts";
+import { pluginsFor } from "./plugins.ts";
 import { type Unchecked, type Work, runsOf, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
 import type { Choice, Limits, Role } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
@@ -268,6 +269,7 @@ export class Crew {
     const reviewer = role === "debugger" && this.unchecked(folder).some((change) => change.task === author?.id && change.after);
     const readOnly = role === "debugger" && (reviewer || !git);
     const bridge = bridgeFor(models, this.#parts.env);
+    const plugins = pluginsFor("agents", this.#parts.env).map((plugin) => plugin.folder);
     // Before the task is written: should git not answer, there is no half started agent.
     const brief = await this.#brief({ role, folder, reviewer, readOnly, ...(author ? { checks: author.id } : {}) }, wanted.instruction);
     const kept = TaskFolder.create(this.#place, {
@@ -280,7 +282,7 @@ export class Crew {
     const { id } = kept.task();
     this.#starting.add(id);
     try {
-      return await this.#bringUp(kept, wanted, brief, bridge);
+      return await this.#bringUp(kept, wanted, brief, plugins, bridge);
     } finally {
       this.#starting.delete(id);
     }
@@ -292,12 +294,19 @@ export class Crew {
    * @param kept - the files of the task
    * @param wanted - what `start` was asked for
    * @param brief - the first instruction with what plain code added to it
+   * @param plugins - the folders of the plugins that come along
    * @param bridge - the extension its models need, if any
    * @returns the facts of the agent
    * @throws Error when pi does not come up; the task counts as gone then
    */
   // TEST:crew.test.ts[start, broken start]
-  async #bringUp(kept: TaskFolder, wanted: StartWanted, brief: { text: string; reviews?: string[] }, bridge?: Bridge): Promise<AgentFacts> {
+  async #bringUp(
+    kept: TaskFolder,
+    wanted: StartWanted,
+    brief: { text: string; reviews?: string[] },
+    plugins: string[],
+    bridge?: Bridge,
+  ): Promise<AgentFacts> {
     const { role, folder, space, models } = wanted;
     const { id, reviewer, readOnly } = kept.task();
     // The plan lies with the task and not in the project, so it never ends up in a commit by mistake.
@@ -307,7 +316,7 @@ export class Crew {
 
     const { pi, extension, env } = this.#parts;
     const prompts = ["agent", reviewer ? "reviewer" : role].map((name) => join(this.#parts.prompts, `${name}.md`));
-    const command = agentCommand({ pi, extension, prompts, role, readOnly, task: kept.path, choice: models[0]!, bridge }, env);
+    const command = agentCommand({ pi, extension, prompts, role, readOnly, task: kept.path, choice: models[0]!, bridge, plugins }, env);
     let terminal: string;
     try {
       terminal = await this.#scope.startAgent(id, role, folder, command, space);

@@ -10,6 +10,11 @@ const say = (text) => {
   send({ type: "agent_settled" });
 };
 
+if (process.env.FAKE_BROKEN && process.argv.includes(process.env.FAKE_BROKEN)) {
+  // What pi does when an extension does not load.
+  process.stderr.write(`Error: Failed to load extension "${process.env.FAKE_BROKEN}": made-up failure\n`);
+  process.exit(1);
+}
 note({ args: process.argv.slice(2), renewed: process.env.DOGR_COMMANDER_RENEWED });
 let rest = "";
 /** How many conversations there were. */

@@ -1,7 +1,7 @@
 // The window of the commander with a stand-in for pi and a terminal in memory.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -59,8 +59,13 @@ async function until(true_: () => boolean, what: string): Promise<void> {
   assert.ok(true_(), what);
 }
 
-/** Starts the window over the stand-in, in a terminal with this background, and returns what a test needs. */
-function open(t: TestContext, resume?: Resume, background?: string) {
+/**
+ * Starts the window over the stand-in, in a terminal with this background, and returns what a test needs.
+ *
+ * @param packages - the packages in the settings of pi; each `npm:` one is installed
+ * @param more - variables for the stand-in
+ */
+function open(t: TestContext, resume?: Resume, background?: string, packages: string[] = [], more: NodeJS.ProcessEnv = {}) {
   const dir = mkdtempSync(join(tmpdir(), "dgrm-ui-"));
   const terminal = new Memory();
   terminal.background = background;
@@ -70,7 +75,11 @@ function open(t: TestContext, resume?: Resume, background?: string) {
   writeFileSync(settings, JSON.stringify({ templates: [{ id: "m1", model: "local/strong", thinking: "high" }] }));
   // The conversation that pi goes on with was held in another folder than the one of this test.
   writeFileSync(join(dir, "session-1.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "made-up", cwd: "/made-up/shop" })}\n`);
-  const ended = runUi(process.execPath, [pi], { FAKE_DIR: dir, DOGR_COMMANDER_CONFIG: settings, PI_CODING_AGENT_DIR: dir }, terminal, resume);
+  const agent = join(dir, "pi");
+  mkdirSync(agent);
+  writeFileSync(join(agent, "settings.json"), JSON.stringify({ packages }));
+  for (const name of packages) mkdirSync(join(agent, "npm/node_modules", name.replace("npm:", "")), { recursive: true });
+  const ended = runUi(process.execPath, [pi], { FAKE_DIR: dir, DOGR_COMMANDER_CONFIG: settings, PI_CODING_AGENT_DIR: agent, ...more }, terminal, resume);
   t.after(async () => {
     // Ctrl+D is not taken on the models page. Escape goes one step back, so leave a list, a form and the page.
     for (let step = 0; step < 3; step++) terminal.press("\x1b");
@@ -169,7 +178,7 @@ test("window: a click on a button of the models page reaches the button under th
   terminal.press("\x0f");
   await until(() => terminal.text.includes("New template"), "the page is drawn");
   // Where the button stands, taken from a second page over the same file, as wide as the window.
-  const probe = new ModelsPage({ read: () => readSettings(settings), write: () => readSettings(settings), antigravity: () => false }, { use: () => {}, close: () => {}, height: () => terminal.rows });
+  const probe = new ModelsPage({ read: () => readSettings(settings), write: () => readSettings(settings), antigravity: () => false, plugins: () => [], outdated: () => false }, { use: () => {}, restart: () => {}, close: () => {}, height: () => terminal.rows });
   probe.open();
   const lines = probe.render(terminal.columns).map(stripTerminalSequences);
   const row = lines.findIndex((line) => line.includes("+ New template"));
@@ -234,6 +243,45 @@ test("window: a newer version takes over when the work is done, unless the user 
   // The answer itself is drawn by the newer version, from the history of pi. What counts here: pi got the text before it was closed.
   assert.deepEqual(told().filter((record) => record.type === "prompt").map((record) => record.message), ["work", "finish"]);
   assert.equal(told().at(-1).type, "end");
+});
+
+test("window: the commander starts again for its plugins, once its work is done", async (t) => {
+  const drafts: string[] = [];
+  const { terminal, ended, write, told, settings } = open(t, { ...ALONE, renew: (draft) => drafts.push(draft) }, undefined, ["npm:made-up"]);
+  await until(() => told().length > 1, "pi listens");
+  write("work");
+  await until(() => terminal.text.includes("Stop (Esc)"), "the commander works");
+  terminal.press("\x10");
+  await until(() => terminal.text.includes("Plugins  [ Done (Esc) ]"), "the page is open");
+  assert.ok(!terminal.text.includes("Restart the commander"));
+  // Down to the row of the plugin, where the switch of the commander is the first one.
+  for (const key of ["\x1b[B", "\r"]) terminal.press(key);
+  await until(() => terminal.text.includes("[ Restart the commander to apply this ]"), "the restart is offered");
+  assert.deepEqual(readSettings(settings).plugins, { "npm:made-up": { commander: true } });
+  for (const key of ["\x1b[A", "\x1b[C", "\r"]) terminal.press(key);
+  await until(() => terminal.text.includes("The commander starts again to change its plugins."), "it waits for the work");
+  assert.deepEqual(drafts, []);
+  // Taken back, there is nothing to offer: no newer version is installed.
+  terminal.written = "";
+  terminal.press("\x12");
+  terminal.press("\x10");
+  await until(() => terminal.text.includes("[ Restart the commander to apply this ]"), "it is offered on the page again");
+  assert.ok(!terminal.text.includes("is installed. This window"), "nothing else is offered");
+  for (const key of ["\x1b[C", "\r"]) terminal.press(key);
+  await until(() => terminal.text.includes("The commander starts again to change its plugins."), "it waits again");
+  write("finish");
+  assert.equal(await ended, 0);
+  assert.deepEqual(drafts, [""]);
+});
+
+test("window: when pi ends before it said anything, the commander can start without plugins", async (t) => {
+  const why: string[] = [];
+  const { ended } = open(t, { ...ALONE, without: (text) => why.push(text) }, undefined, [], { FAKE_BROKEN: "--mode" });
+  await ended;
+  assert.equal(why.length, 1);
+  assert.match(why[0]!, /Failed to load extension/);
+  const { terminal } = open(t, { ...ALONE, failure: "made-up reason" });
+  await until(() => /runs\s+without them[^]*made-up reason/.test(terminal.text), "the reason is shown");
 });
 
 test("window: the blocks have the colors of the terminal, also after its theme changed", async (t) => {

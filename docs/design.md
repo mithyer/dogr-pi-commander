@@ -47,11 +47,35 @@ which model it uses or what it installs. The `AGENTS.md` files are still read.
 **Checked** with pi 1.11.0 and a probe extension: the model then gets the extension's own tool only; without `-nbt` it also gets
 `read`, `bash`, `edit` and `write`. As a second lock the extension refuses every tool call that is not on its own list. Models from
 the user's `models.json` stay available with `-ne` (checked). The user's extensions are left out because any of them could bring a
-tool that writes; for the agents, single ones can be allowed per role. One of them may come along: the next part.
+tool that writes. The user can switch on single ones: the next two parts.
+
+**Plugins of the user's pi** (owner's decision of 2026-12-25: a plugin is asked about at every call unless its tools were tried, and the
+commander can have some, too). `src/plugins.ts` lists the packages that pi's settings name and that are installed. The user switches each
+one on, for the commander and for the agents apart; nothing is on by itself. pi is still started with `-ne`, and every plugin is named
+with an `-e` of its own.
+
+| Question | Answer |
+|---|---|
+| Whose tool is it? | pi names the file a tool comes from. A tool from the folder of a plugin is judged as that plugin's, whatever it is called, also when it takes the place of a tool of pi. |
+| Which tools run without a question? | Those in the table `KNOWN`, each with a check of its parameters. A tool belongs there only after it was read and tried: it must not write, run commands or hand over files. |
+| Everything else | Asked about at every call: the commander decides for its agents, the user for the commander. Texts under a name such as `command` or `code` are judged as commands before that, so that nobody is asked about something that is refused anyway. |
+| Which tools of pi does an agent have then? | The same as before. `--tools` would need the names of the plugin's tools, so with plugins the worker extension switches the others off when the session starts, and the guard refuses them as well. |
+| Order | Plugins are loaded before ours, which therefore sees a call as a plugin changed it. |
+| A plugin that does not load | pi ends before it answers. The start command then becomes a start without plugins, once, and the window says why; the switches stay as they are. An agent that does not start is reported with its screen. |
+
+- pi loads extensions only when it starts, so the page offers to restart the commander. This takes the way of an update (below): it waits
+  until nothing is under way, and the same process goes on with the same conversation.
+- `rtk` starts another program. `rtk proxy git push`, `rtk git push` and `rtk err bash -c '...'` had passed the guard, with or without a
+  plugin; the command behind `rtk` counts now.
+- Not covered: a plugin runs inside pi with the rights of the user. What it does by itself, outside of a tool call, is not seen.
+
+**Checked** with the real pi 1.11.0, a made-up model and the real plugins `pi-web-access`, `@ff-labs/pi-fff`, `context-mode`,
+`@narumitw/pi-lsp` and `pi-rtk-optimizer`: `ffgrep` ran, `ctx_execute` waited for the commander and ran after it was allowed, and a
+`git push` was refused through `ctx_execute` and through `bash`. No page was read from the internet in this check.
 
 **The models of Antigravity** (owner's decision of 2026-12-24) come from the user's extension `pi-antigravity-bridge`. It runs `agy`, a
 harness of its own: `agy` has tools that write and run commands without pi seeing them, and it runs hooks and servers that a
-repository brings in `.agents`. The user switches the extension on behind the Models button; then it is loaded into the commander, and
+repository brings in `.agents`. The user switches the extension on behind the Plugins button; then it is loaded into the commander, and
 into an agent only when one of its models needs it. Around it (`src/antigravity.ts`, `src/agy.ts`, `bin/dgrm-agy.ts`):
 
 | Layer | What it does |
@@ -77,7 +101,7 @@ folder was put to the commander, which refused it. After the end no `agy` was le
 **The terms are not clear about this.** Section 6 of Antigravity's additional terms forbids to repurpose the harness as a raw model proxy
 for the agent loop of another program, and allows hooks, MCP servers and an agent client protocol around the unmodified one. The lock
 uses only what is allowed, but `agy` has none of its own tools left, and the extension calls its similar "lean agent" mode a grey area.
-So the switch is off at first, and the models page and the README say it.
+So the switch is off at first, and the plugins page and the README say it.
 
 Not covered: the lock relies on the form of the hooks and messages of `agy`. When a new version changes them, calls should fail and not
 get through, but only another check like the one above can say so.
@@ -128,6 +152,7 @@ In a terminal, `dgrm` therefore runs pi with `--mode rpc` as its child and draws
 | Box | Plain text. A leading slash is sent with a space before it, so that no command of pi runs. |
 | Keys and buttons | Escape stops the run; Ctrl+N starts a new conversation and Ctrl+C closes, both at the second press; Ctrl+D closes on an empty box. |
 | Models page | Button or Ctrl+O. Templates, the places of each role and the limits (section 7). A question covers it until it is answered. |
+| Plugins page | Button or Ctrl+P. The switches of section 3. No line appears above a switch after it was pressed, so that the next click or key hits what the user sees. |
 
 The window takes the mouse and the alternate screen, so the pane has no scrollback of its own; the window scrolls.
 
@@ -403,6 +428,7 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 | Risk | Rule |
 |---|---|
 | An agent reads or writes outside its folder | The commander is asked (below). The folders for temporary files are free. The planner may write only the plan file. |
+| An agent or the commander calls a tool that a plugin brought | Asked about, unless the tool was tried (section 3). |
 | An agent uses the network or changes the programs of the computer | The commander is asked. |
 | An agent runs a git command beyond the usual work | The commander is asked (below). |
 | A debugger changes files | Another debugger judges it before a coder goes on (section 6). Nobody is asked about the single call. |
@@ -462,7 +488,7 @@ Asked to write a file, it said that it cannot, and no file appeared. The tests u
 - A claim counts as left behind when its start command or its terminal is gone.
 - The models page offers the models pi itself names. pi runs without the user's extensions (`-ne`), so a model that only an
   extension brings is not offered; the commander and its agents could not use it either. The models of Antigravity are the exception
-  since 2026-12-24 (section 3).
+  since 2026-12-24, and those of a plugin that is switched on for the commander since 2026-12-25 (section 3).
 - Program arguments are not shown to the model, because they can hold a password.
 
 ### State of M2 (2026-12-23)

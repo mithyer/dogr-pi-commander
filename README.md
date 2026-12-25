@@ -42,8 +42,8 @@ profile. `~/.local/bin` has to be on the `PATH` of your login shell; Dogr Deskto
 `node` and `pi` there, too. From a clone instead: `npm install --omit=dev --ignore-scripts` and link `bin/dgrm.js` yourself.
 
 `dgrm --help` lists the options. Close the commander with Ctrl+D (or Ctrl+C twice) and the space is free again. The start command
-runs pi without your own extensions, skills and MCP servers, because any of them could bring a tool that writes. The one exception are
-the [models of Antigravity](#models-of-antigravity), when you switch them on.
+runs pi without your own extensions, skills and MCP servers, because any of them could bring a tool that writes. What you want to have
+there you switch on yourself: see [Plugins](#plugins).
 
 `dgrm` goes on with the last conversation it had in the space; `dgrm --new`, or Ctrl+N twice in the window, begins another one. On
 dogr-backend the terminal also starts it again after the backend or the computer restarted, unless you closed it yourself. It then
@@ -140,12 +140,34 @@ They are kept in `~/.config/dogr-pi-commander/settings.json`, which you can also
 | `rounds` | Reports that say `failed`, in the whole space. A check that passes clears those of its own folder | You are asked before the work goes on |
 | `minutes` | Time an agent works on one instruction | The commander is told and tells you; the agent goes on |
 
+### Plugins
+
+Press **Plugins** (or Ctrl+P) in the commander's window. It lists what you installed in your pi with `pi install`. All of it is off at
+first; each plugin has one switch for the commander and one for its agents.
+
+| | Agents | Commander |
+|---|---|---|
+| A change counts | For those that start from then on | After a restart, which a button on the page does once nothing is under way |
+| A call that is asked about | The commander allows or refuses it | You do, with a button |
+
+- These tools were tried with the rules of `dgrm` and run without a question: searching the web and reading pages (`pi-web-access`), and
+  finding files and text in the project (`@ff-labs/pi-fff`). A page behind your login, a file of this computer that would be handed to a
+  service, or a search outside the project is asked about.
+- Every call of any other tool is asked about first, however harmless it is. What nobody may allow, such as `git push`, is also refused
+  in the text of a command that such a tool would run.
+- The rules look at what a tool is called with, not at what the plugin does. A plugin is a program with your rights: switch on only what
+  you trust. This is no sandbox.
+- When a broken plugin keeps pi from starting, the commander starts without plugins and says why.
+- Extensions that lie as single files in `~/.pi/agent/extensions` are not listed.
+
+In the settings file it is `"plugins": {"npm:pi-web-access": {"commander": true, "agents": true}}`.
+
 ### Models of Antigravity
 
-When your pi has the extension [pi-antigravity-bridge](https://www.npmjs.com/package/@estebanforge/pi-antigravity-bridge), the models page
-has a switch for it, off at first. Switched on, its models can be used in templates, for the commander and for every role. The switch
-counts for agents that start from then on, and for the commander after you closed it with Ctrl+D and started it again. In the settings
-file it is `"antigravity": true`.
+When your pi has the extension [pi-antigravity-bridge](https://www.npmjs.com/package/@estebanforge/pi-antigravity-bridge), the page
+**Plugins** has a switch for it, off at first. Switched on, its models can be used in templates, for the commander and for every role.
+The switch counts for agents that start from then on, and for the commander after a restart. In the settings file it is
+`"antigravity": true`.
 
 These models run inside `agy`, a program with tools of its own that pi does not see. `dgrm` therefore starts `agy` behind a lock: its own
 tools, and the hooks and servers a repository brings, are switched off, and it works with the tools of pi, under the same rules as every

@@ -22,9 +22,16 @@ import {
   withConversation,
 } from "../src/resume.ts";
 import { readSettings, settingsFile } from "../src/roles.ts";
+import { pluginsFor } from "../src/plugins.ts";
 import { openScope } from "../src/scope.ts";
 import type { Resume, runUi } from "../src/ui/run.ts";
 import { newerInstalled, removeUnused, startProgram, useVersion } from "../src/version.ts";
+
+/** Holds what pi said when it did not start with the extensions of the user, for the start without them. */
+const FAILURE_VAR = "DOGR_COMMANDER_PLUGIN_FAILURE";
+
+/** How much of it is handed on, in characters. */
+const LONGEST_FAILURE = 600;
 
 /** Printed for `--help`. */
 const HELP = `Usage: dgrm [--provider NAME] [--model PATTERN] [--thinking LEVEL] [--new | --session ID | --continue]
@@ -35,7 +42,8 @@ space; --new begins another one. Without a model, --session or --continue among 
 the commander.
 
 In a terminal it shows a window of its own: the conversation, buttons and a box for plain text. There are no commands in it. The
-models and the limits are set behind its "Models" button. After an update a red button there goes on with the new version.
+models and the limits are set behind its "Models" button, and which plugins of your pi come along behind "Plugins". After an update a red
+button there goes on with the new version.
 
 --version prints the version. --check says whether everything is there to start, and starts nothing.
 
@@ -124,18 +132,22 @@ async function main(extra: string[]): Promise<number> {
     await ownWindow();
     return 0;
   }
+  // Set by the start before this one when pi did not come up with the extensions of the user. It counts once.
+  const failure = process.env[FAILURE_VAR];
+  delete process.env[FAILURE_VAR];
   // The window takes the token of the terminal out of the environment. A newer version that takes over needs it again.
   const environment = { ...process.env };
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
   const settings = readSettings(settingsFile(process.env));
   // Without the extension the commander starts all the same: the switch is on the models page of its window.
-  const bridge = settings.antigravity ? findBridge(process.env) : undefined;
+  const bridge = settings.antigravity && failure === undefined ? findBridge(process.env) : undefined;
+  const plugins = failure === undefined ? pluginsFor("commander", process.env).map(({ folder }) => folder) : [];
   const preferred = settings.roles.commander.find((choice) => bridge || !isAntigravity(choice));
   const { fresh, options } = takeNew(extra);
   // The preferred model is added before the last conversation: going on with that one does not mean to keep its model.
   const chosen = withPreferred(options, preferred);
   const build = (sessions: string, more: string[]) =>
-    piArguments(at("../extensions/commander.ts"), at("../prompts/commander.md"), sessions, more, bridge);
+    piArguments(at("../extensions/commander.ts"), at("../prompts/commander.md"), sessions, more, bridge, plugins);
   // Options that are not allowed are refused here, before anything is claimed. Where the conversations go depends on the space.
   build("", chosen);
 
@@ -155,6 +167,8 @@ async function main(extra: string[]): Promise<number> {
   );
   const leave = useVersion();
   let renewing = false;
+  /** What is added to the environment of the process that takes over. */
+  const added: NodeJS.ProcessEnv = {};
   let status: number;
   try {
     removeUnused(processRuns);
@@ -175,6 +189,17 @@ async function main(extra: string[]): Promise<number> {
         leaveHandover(handover, draft);
         renewing = true;
       },
+      failure,
+      ...(bridge || plugins.length
+        ? {
+            without: (why, draft) => {
+              // Without a text there is nothing to hand over, and this start stays what it was: one that begins no work.
+              if (left || draft) leaveHandover(handover, draft);
+              added[FAILURE_VAR] = why.slice(0, LONGEST_FAILURE);
+              renewing = true;
+            },
+          }
+        : {}),
     };
     const env = { ...handOver(scope.home, mine.token), ...bridge?.env, ...(left?.renewed ? { [RENEWED_VAR]: "1" } : {}) };
     status = await run(program, args, env, undefined, resume);
@@ -186,7 +211,7 @@ async function main(extra: string[]): Promise<number> {
     });
   }
   // The process stays and becomes the newer version, so the terminal and whoever started this command notice nothing.
-  if (renewing) process.execve!(process.execPath, [process.execPath, ...restartCommand(startProgram(), options)], environment);
+  if (renewing) process.execve!(process.execPath, [process.execPath, ...restartCommand(startProgram(), options)], { ...environment, ...added });
   return status;
 }
 

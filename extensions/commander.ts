@@ -2,7 +2,7 @@
 // model when an agent needs it.
 
 import { homedir } from "node:os";
-import { basename } from "node:path";
+import { basename, dirname } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { holdsSpace } from "../src/claim.ts";
@@ -12,9 +12,11 @@ import type { Undecided } from "../src/review.ts";
 import { within } from "../src/guard.ts";
 import { RENEWED_VAR, takeOver } from "../src/launch.ts";
 import { type Near, around, nameSpace } from "../src/neighbors.ts";
+import { installedPlugins, judgePlugin, pluginOf } from "../src/plugins.ts";
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
 import { type Choice, ROLES, type Role, debuggerIncomplete, distinct, isModelName, orderFor, readSettings, settingsFile, settingsText } from "../src/roles.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
+import { tasksPlace } from "../src/tasks.ts";
 import { type Worktree, Worktrees } from "../src/worktrees.ts";
 import { type PaneFacts, oneLine } from "../src/world.ts";
 
@@ -40,6 +42,9 @@ const NAMED_FILES = 8;
 /** A name of a file that a line to the model may hold: path characters only, so that none reads like a sentence. */
 const PLAIN_NAME = /^[\w@./+-]{1,80}$/;
 
+/** The longest call of a plugin's tool that is put to the user; a longer one could hide its end. */
+const LONGEST_CALL = 4_000;
+
 /** How often the logs of the agents are looked at, in milliseconds. This reads small local files and calls no model. */
 const LOOK_EVERY = 1_000;
 
@@ -47,7 +52,7 @@ const LOOK_EVERY = 1_000;
 const OPEN_AGAIN_AFTER = 5_000;
 
 /** What the model is told when a newer version took over before it could answer the last news. */
-const RENEWED = "[note of dgrm, not a message of the user] dgrm was restarted to update it. Go on with the news above.";
+const RENEWED = "[note of dgrm, not a message of the user] dgrm was restarted. Go on with the news above.";
 
 /** The time limit that counts while the settings cannot be read. */
 const LATE_WITHOUT_SETTINGS = { minutes: 30 };
@@ -433,10 +438,26 @@ export default function commander(pi: ExtensionAPI): void {
     }
   });
 
-  // The second lock behind the flags -nbt and --no-mcp: whatever tool finds its way into this pi, only ours may run.
-  pi.on("tool_call", async (event) =>
-    TOOLS.has(event.toolName) ? undefined : { block: true, reason: "The commander has no such tool. It directs agents only." },
-  );
+  // The second lock behind the flags -nbt and --no-mcp: whatever tool finds its way into this pi, only ours may run, and those of the
+  // plugins that the user switched on for the commander. Of these the user allows every call that was not tried with our rules.
+  // TEST:extension.test.ts[plugins]
+  const plugins = installedPlugins(process.env);
+  pi.on("tool_call", async (event, ctx) => {
+    const { toolName: name } = event;
+    const plugin = pluginOf(plugins, pi.getAllTools().find((each) => each.name === name)?.sourceInfo.path);
+    const block = (reason: string) => ({ block: true, reason });
+    if (!plugin) return TOOLS.has(name) ? undefined : block("The commander has no such tool. It directs agents only.");
+    const input = event.input as Record<string, unknown>;
+    // The commander has no files of its own to write, like a planner without a plan.
+    const state = dirname(tasksPlace(process.env, "any"));
+    const verdict = judgePlugin(plugin, name, input, { role: "planner", folder: ctx.cwd, state, pi: process.env.PI_CODING_AGENT_DIR });
+    if (!verdict) return undefined;
+    if ("refuse" in verdict) return block(`Refused: ${verdict.refuse} Do not work around this.`);
+    const what = JSON.stringify(input);
+    if (what.length > LONGEST_CALL) return block("Refused: the call is too long to be judged by the user. Make it shorter.");
+    const allow = await ctx.ui.confirm(`${plugin.name}: ${name}`, `${verdict.ask} May the commander call it with this?\n${what}`);
+    return allow ? undefined : block("The user did not allow this call. Do not try it another way.");
+  });
 
   /**
    * Registers a tool.

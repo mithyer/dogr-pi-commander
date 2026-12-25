@@ -1,5 +1,5 @@
-// The one extension of the user that may come along: it brings the models of Antigravity. Any other one stays out, because it could bring
-// a tool that writes; this one does too, and src/agy.ts is the lock made and tried for it.
+// The extension of the user that brings the models of Antigravity. It is no plugin like the others (see plugins.ts): its models work with
+// tools of their own, and src/agy.ts is the lock made and tried for them.
 
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
@@ -84,6 +84,6 @@ export function bridgeFor(models: Choice[], env: Env): Bridge | undefined {
   const on = readSettings(settingsFile(env)).antigravity;
   const bridge = on ? findBridge(env) : undefined;
   if (bridge || !isAntigravity(models[0]!)) return bridge;
-  const why = on ? "their pi extension is not installed" : "the user has not switched them on behind the Models button of this window";
+  const why = on ? "their pi extension is not installed" : "the user has not switched them on behind the Plugins button of this window";
   throw new Error(`The models of Antigravity cannot be used: ${why}. Tell the user.`);
 }

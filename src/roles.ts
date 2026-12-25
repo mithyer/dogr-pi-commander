@@ -66,6 +66,11 @@ export interface Limits {
   minutes: number;
 }
 
+/** Who can have a plugin of the user's pi: the commander itself, or every agent it starts. */
+export const PLUGIN_USERS = ["commander", "agents"] as const;
+/** One of {@link PLUGIN_USERS}. */
+export type PluginUser = (typeof PLUGIN_USERS)[number];
+
 /** The settings. */
 export interface Settings {
   /** The templates of the user. */
@@ -83,6 +88,8 @@ export interface Settings {
   limits: Limits;
   /** Whether the user switched the models of Antigravity on, which a pi extension brings (see antigravity.ts). */
   antigravity: boolean;
+  /** For whom the user switched which plugins on, by the name pi's settings have for them (see plugins.ts). What is missing is off. */
+  plugins: Record<string, Partial<Record<PluginUser, boolean>>>;
 }
 
 /** What counts when the user set nothing. */
@@ -140,7 +147,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 function checked(found: unknown, place: string): Settings {
   const slots: Settings["slots"] = { commander: {}, planner: {}, coder: {}, debugger: {} };
   const roles: Settings["roles"] = { commander: [], planner: [], coder: [], debugger: [] };
-  const settings: Settings = { templates: [], slots, roles, second: [], limits: { ...LIMITS }, antigravity: false };
+  const settings: Settings = { templates: [], slots, roles, second: [], limits: { ...LIMITS }, antigravity: false, plugins: {} };
   const wrong = (what: string) => new Error(`${place}: ${what}`);
   // A text or a list would otherwise be spread key by key into the file.
   if (!isRecord(found)) throw wrong("the settings have to be an object.");
@@ -152,6 +159,13 @@ function checked(found: unknown, place: string): Settings {
   if (!isRecord(limits)) throw wrong('"limits" has to be an object.');
   if (![undefined, true, false].includes(found.antigravity as any)) throw wrong('"antigravity" has to be true or false.');
   settings.antigravity = found.antigravity === true;
+  const plugins = found.plugins ?? {};
+  if (!isRecord(plugins)) throw wrong('"plugins" has to be an object.');
+  for (const [id, use] of Object.entries(plugins)) {
+    const fits = isRecord(use) && Object.entries(use).every(([who, on]) => PLUGIN_USERS.includes(who as PluginUser) && typeof on === "boolean");
+    if (!fits) throw wrong(`the plugin "${id}" has to have ${PLUGIN_USERS.join(" or ")} with true or false.`);
+    settings.plugins[id] = use as Settings["plugins"][string];
+  }
 
   for (const template of templates) {
     const { id, name, model, thinking } = isRecord(template) ? template : ({} as Record<string, unknown>);
@@ -242,8 +256,8 @@ export function labelOf(template: Template, all: Template[]): string {
  *
  * @param file - the path
  * @param change - any of: `template` (`{id?, model, thinking?, name?}`: without an id a new one, with an id that one is replaced),
- *   `removeTemplate` (an id), `roles` (per role the places to change; `null` empties a place), `limits` (the ones to change) and
- *   `antigravity` (true or false)
+ *   `removeTemplate` (an id), `roles` (per role the places to change; `null` empties a place), `limits` (the ones to change),
+ *   `antigravity` (true or false) and `plugins` (per plugin the switches to change)
  * @returns the settings that count from now on
  * @throws Error when the change or the file has a mistake; nothing is written then
  */
@@ -254,12 +268,13 @@ export function writeSettings(file: string, change: any): Settings {
   const wrong = (what: string) => new Error(`the change: ${what}`);
   if (!isRecord(change)) throw wrong("it has to be an object.");
   // A file may hold parts a newer version wrote; a change may not, a misspelled "role" would look saved and do nothing.
-  const parts = ["template", "removeTemplate", "roles", "limits", "antigravity"];
+  const parts = ["template", "removeTemplate", "roles", "limits", "antigravity", "plugins"];
   const unknown = Object.keys(change).find((key) => !parts.includes(key));
   if (unknown !== undefined) throw wrong(`there is no "${unknown}", only ${parts.join(", ")}.`);
-  const { template, removeTemplate, roles = {}, limits = {}, antigravity } = change as Record<string, any>;
+  const { template, removeTemplate, roles = {}, limits = {}, antigravity, plugins = {} } = change as Record<string, any>;
   if (!isRecord(roles)) throw wrong('"roles" has to be an object.');
   if (!isRecord(limits)) throw wrong('"limits" has to be an object.');
+  if (!isRecord(plugins)) throw wrong('"plugins" has to be an object.');
 
   const found = contentOf(file);
   let templates: any[] = found.templates ?? [];
@@ -280,6 +295,13 @@ export function writeSettings(file: string, change: any): Settings {
   }
   const next = { ...found, templates, roles: seats, limits: { ...found.limits, ...limits } };
   if (antigravity !== undefined) next.antigravity = antigravity;
+  for (const [id, use] of Object.entries(plugins)) {
+    if (!isRecord(use)) throw wrong(`the switches of "${id}" have to be an object.`);
+    // A plugin that is off everywhere leaves nothing behind, so the list does not keep what was removed from pi long ago.
+    const { [id]: old, ...others } = next.plugins ?? {};
+    const switches = Object.entries({ ...old, ...use }).filter(([, on]) => on !== false);
+    next.plugins = { ...others, ...(switches.length ? { [id]: Object.fromEntries(switches) } : {}) };
+  }
   // The result is checked as a whole: a change can be fine by itself and break what was there, like two equal debugger models.
   const after = checked(next, "the change");
   mkdirSync(dirname(file), { recursive: true });
@@ -340,9 +362,12 @@ export function settingsText(settings: Settings, own: string): string {
     if (!roles.debugger.length) return none;
     return `A: ${list(roles.debugger)}; B, which judges what a debugger changed: ${list(second)}`;
   };
+  // Named as pi names them. One that is not installed is left out when an agent starts.
+  const plugins = Object.keys(settings.plugins).filter((id) => settings.plugins[id]!.agents);
   return [
     "Models the user set, the first one is used, the next ones when it fails:",
     ...ROLES.map((role) => `${role}: ${role === "debugger" ? both() : list(roles[role]) || none}`),
     `Limits: ${limits.agents} agents at once, ${limits.rounds} failed reports in a row, ${limits.minutes} minutes per instruction.`,
+    ...(plugins.length ? [`Plugins of pi that the user gave your agents: ${plugins.join(", ")}.`] : []),
   ].join("\n");
 }

@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { cpSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -63,29 +63,46 @@ async function until(true_: () => boolean, what: string, said: () => string): Pr
   assert.ok(true_(), `${what}\n${said().slice(-3000)}`);
 }
 
-test("renew: the newer version goes on in the same terminal, with the conversation and the text that was not sent", async (t) => {
-  const { home, use } = install(t, ["0.2.0", "0.2.1", "0.3.0"]);
+/**
+ * Starts the installed version in a terminal, over a stand-in for pi.
+ *
+ * @param home - the folder of the installed versions
+ * @param options - the options of the start command
+ * @param prepare - gets the folder of this start before it begins and returns more variables
+ * @returns what a test needs to watch and to type
+ */
+function start(t: TestContext, home: string, options: string[], prepare: (dir: string) => object = () => ({})) {
   const r = rig();
   t.after(() => r.remove());
-  // It cannot start, as after a damaged download.
-  writeFileSync(join(home, "0.2.1", "src", "ui", "run.ts"), 'throw new Error("made-up damage");\n');
   const pi = join(r.dir, "pi");
   const fake = fileURLToPath(new URL("fake-rpc-pi.mjs", import.meta.url));
   writeFileSync(pi, `#!/bin/sh\n[ "$1" = --version ] && echo 1.11.0 && exit\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o755 });
   writeFileSync(join(r.dir, "session-1.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "made-up", cwd: r.dir })}\n`);
-
-  const env = { ...r.env, DOGR_PI: pi, DOGR_COMMANDER_CONFIG: "/nowhere/settings.json", XDG_STATE_HOME: join(r.dir, "state"), TERM: "xterm-256color" };
-  const child = spawn("python3", ["-c", TERMINAL, process.execPath, join(home, "current/bin/dgrm.js"), "--thinking", "low"], { env: env as NodeJS.ProcessEnv });
+  // Never the settings and the plugins of the person who runs the test.
+  const own = { DOGR_COMMANDER_CONFIG: join(r.dir, "settings.json"), PI_CODING_AGENT_DIR: join(r.dir, "agent") };
+  const env = { ...r.env, DOGR_PI: pi, ...own, XDG_STATE_HOME: join(r.dir, "state"), TERM: "xterm-256color", ...prepare(r.dir) };
+  const child = spawn("python3", ["-c", TERMINAL, process.execPath, join(home, "current/bin/dgrm.js"), ...options], { env: env as NodeJS.ProcessEnv });
   t.after(() => child.kill());
   let written = "";
   child.stdout.on("data", (data) => (written += data));
   child.stderr.on("data", (data) => (written += data));
   const ended = new Promise((resolve) => child.on("close", resolve));
-  const text = () => stripTerminalSequences(written);
-  const holder = () => JSON.parse(readFileSync(join(r.dir, "doc-dogr-pi-commander.json"), "utf8")).value.spaces["sp-home"];
-  /** How pi was started each time. */
-  const starts = () =>
-    readFileSync(join(r.dir, "rpc.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((record) => record.args);
+  return {
+    ...{ r, child, ended },
+    text: () => stripTerminalSequences(written),
+    clear: () => void (written = ""),
+    holder: () => JSON.parse(readFileSync(join(r.dir, "doc-dogr-pi-commander.json"), "utf8")).value.spaces["sp-home"],
+    /** How pi was started each time. */
+    starts: (): any[] =>
+      readFileSync(join(r.dir, "rpc.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line)).filter((record) => record.args),
+  };
+}
+
+test("renew: the newer version goes on in the same terminal, with the conversation and the text that was not sent", async (t) => {
+  const { home, use } = install(t, ["0.2.0", "0.2.1", "0.3.0"]);
+  // It cannot start, as after a damaged download.
+  writeFileSync(join(home, "0.2.1", "src", "ui", "run.ts"), 'throw new Error("made-up damage");\n');
+  const { r, child, ended, text, clear, holder, starts } = start(t, home, ["--thinking", "low"]);
 
   await until(() => text().includes("dgrm 0.2.0 · first"), "the older version runs", text);
   const { pid } = holder();
@@ -102,7 +119,7 @@ test("renew: the newer version goes on in the same terminal, with the conversati
 
   use("0.3.0");
   await until(() => text().includes("dgrm 0.3.0 is installed. This window still runs 0.2.0."), "the next update is seen", text);
-  written = "";
+  clear();
   child.stdin.write("\x12");
   await until(() => text().includes("dgrm 0.3.0 · first"), "the newer version runs", text);
   await until(() => text().includes("half a text"), "the text is in the box again", text);
@@ -119,4 +136,32 @@ test("renew: the newer version goes on in the same terminal, with the conversati
   assert.equal(await ended, 0, text());
   assert.equal(holder() ?? null, null);
   assert.deepEqual(readdirSync(join(home, "0.3.0", "users")), []);
+});
+
+test("plugins: a broken one does not keep the commander from starting, and the window says so", async (t) => {
+  const { home } = install(t, ["0.2.0"]);
+  const { r, child, ended, text, holder, starts } = start(t, home, [], (dir) => {
+    const plugin = join(dir, "agent/npm/node_modules/made-up");
+    mkdirSync(plugin, { recursive: true });
+    writeFileSync(join(dir, "agent/settings.json"), JSON.stringify({ packages: ["npm:made-up"] }));
+    writeFileSync(join(dir, "settings.json"), JSON.stringify({ plugins: { "npm:made-up": { commander: true } } }));
+    return { FAKE_BROKEN: plugin };
+  });
+  await until(() => /pi did not start with your plugins[^]*made-up failure/.test(text().replace(/\s+/g, " ")), "the reason is shown", text);
+  await until(() => text().includes("dgrm 0.2.0 · first"), "the commander runs", text);
+  const [only, ...others] = starts();
+  assert.deepEqual(others, []);
+  assert.ok(!only.args.join(" ").includes("made-up"));
+  // Nothing was under way, so no work is taken up again.
+  assert.equal(only.renewed, undefined);
+  // The switch stays as the user left it, and the page offers another try.
+  assert.ok(readFileSync(join(r.dir, "settings.json"), "utf8").includes('"commander":true'));
+  child.stdin.write("\x10");
+  await until(() => text().includes("[ Restart the commander to apply this ]"), "another try is offered", text);
+  assert.ok(holder().pid);
+  child.stdin.write("\x1b");
+  await sleep(300);
+  child.stdin.write("\x04");
+  assert.equal(await ended, 0, text());
+  assert.equal(holder() ?? null, null);
 });
