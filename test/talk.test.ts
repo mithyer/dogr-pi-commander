@@ -40,7 +40,7 @@ test("steps: handing out work shows a card, a step and what did not happen", () 
   talk.apply({ type: "tool_execution_start", toolName: "review_skip", args: { task: "c1", reason: "small" } });
   assert.deepEqual(talk.entries, [
     { kind: "plan", saw: "Two places.", plan: "A coder changes both." },
-    { kind: "line", text: "Starting a coder: both", tone: "info" },
+    { kind: "line", text: "Starting a coder: both", tone: "info", beside: true },
     { kind: "line", text: "Not started: the user said no.", tone: "warning" },
   ]);
 });
@@ -55,9 +55,9 @@ test("news: the user reads the facts, not what the model is told", () => {
   talk.apply({ type: "message_end", message: news() });
   talk.apply({ type: "message_end", message: { role: "custom", customType: "commander-retry", content: "go on" } });
   assert.deepEqual(talk.entries, [
-    { kind: "news", text: "coder c1 (both) handed in a report: done.", sense: "good" },
-    { kind: "news", text: "coder c1 (both) waits for the commander to allow a tool call.", sense: "attention" },
-    { kind: "news", text: "coder c1 (both) stopped because its model failed.", sense: "bad" },
+    { kind: "news", text: "coder c1 (both) handed in a report: done.", sense: "good", beside: true },
+    { kind: "news", text: "coder c1 (both) waits for the commander to allow a tool call.", sense: "attention", beside: true },
+    { kind: "news", text: "coder c1 (both) stopped because its model failed.", sense: "bad", beside: true },
   ]);
 });
 

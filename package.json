@@ -1,6 +1,6 @@
 {
   "name": "dogr-pi-commander",
-  "version": "0.3.3",
+  "version": "0.4.0",
   "private": true,
   "description": "A pi extension that directs other pi agents in one Dogr Desktop space and writes nothing itself",
   "license": "Apache-2.0",
@@ -16,7 +16,7 @@
   },
   "scripts": {
     "check": "tsc -p .",
-    "test": "node --test 'test/*.test.ts'"
+    "test": "node --test --test-timeout=120000 --test-force-exit 'test/*.test.ts'"
   },
   "devDependencies": {
     "@earendil-works/pi-coding-agent": "1.11.0",

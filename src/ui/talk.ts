@@ -14,10 +14,10 @@ export type Entry =
   | { kind: "commander"; text: string }
   /** What the commander sees and whom it gives what, said when it hands out work. */
   | { kind: "plan"; saw: string; plan: string }
-  /** What happened to an agent. */
-  | { kind: "news"; text: string; sense: Sense }
-  /** A step, an answer or a notice. `notice` marks those that the history of pi does not hold. */
-  | { kind: "line"; text: string; tone: Tone; notice?: true };
+  /** What happened to an agent. `beside` marks what the side with the agents shows, too. */
+  | { kind: "news"; text: string; sense: Sense; beside?: true }
+  /** A step, an answer or a notice. `notice` marks those that the history of pi does not hold, `beside` is as with news. */
+  | { kind: "line"; text: string; tone: Tone; notice?: true; beside?: true };
 
 /** A question of the program that only the user can answer, and only with a button. */
 export interface Question {
@@ -45,6 +45,9 @@ const UNSAFE = /[\x00-\x08\x0b-\x1f\x7f-\x9f\u202a-\u202e\u2066-\u2069]/g;
 export function clean(text: unknown): string {
   return stripTerminalSequences(String(text ?? "")).replace(/\r\n?/g, "\n").replace(UNSAFE, " ").trim();
 }
+
+/** The steps that show in the block of the agent. */
+const BESIDE = new Set(["agent_start", "agent_send", "agent_answer", "agent_stop"]);
 
 /** The first line of a text. */
 const firstLine = (text: string) => text.split("\n", 1)[0]!;
@@ -211,7 +214,8 @@ export class Talk {
     } else if (message?.role === "custom" && message.customType === "agent-news") {
       // The content is written for the model; the facts for the user are in the details.
       const text = newsLine(message.details);
-      if (text) this.entries.push({ kind: "news", text, sense: senseOf(message.details) });
+      // That an agent takes long is said here alone.
+      if (text) this.entries.push({ kind: "news", text, sense: senseOf(message.details), ...(message.details.late ? {} : { beside: true }) });
     }
   }
 
@@ -220,7 +224,7 @@ export class Talk {
     const [saw, plan] = [clean(args.saw), clean(args.plan)];
     if (saw || plan) this.entries.push({ kind: "plan", saw, plan });
     const text = step(name, args);
-    if (text) this.entries.push({ kind: "line", text, tone: "info" });
+    if (text) this.entries.push({ kind: "line", text, tone: "info", ...(BESIDE.has(name) ? { beside: true } : {}) });
     this.#growing = undefined;
   }
 

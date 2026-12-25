@@ -2,13 +2,14 @@
 
 import {
   type Component,
+  type Focusable,
   Editor,
   type EditorTheme,
+  HStack,
   isAppleTerminalSession,
   isKeyRelease,
   Key,
   Markdown,
-  type MarkdownTheme,
   matchesKey,
   ProcessTerminal,
   ScrollView,
@@ -23,24 +24,23 @@ import {
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { Choice } from "../roles.ts";
+import { AgentBlocks, AgentTurns, titleLine } from "./agents.ts";
 import {
   BAR,
   type Hue,
-  SEAT_HUES,
   block,
   bold,
   ink,
   inverse,
-  italic,
   onBlock,
   setTerminalColors,
-  strikethrough,
-  underline,
 } from "./colors.ts";
 import { VERSION } from "../version.ts";
+import type { Exchange } from "./exchange.ts";
 import { logo } from "./logo.ts";
 import { ModelsPage, type NoticeTone, type Part, type Store } from "./models.ts";
 import type { Entry, Question, Sense, Talk } from "./talk.ts";
+import { MARKDOWN, STATES, marked, named } from "./text.ts";
 
 /** How long a new question ignores keys and clicks, in milliseconds: somebody who was typing must not answer it by accident. */
 const ARM_AFTER = 500;
@@ -54,24 +54,16 @@ const COLORS_WITHIN = 1000;
 /** The least time between two questions for the colors of the terminal, in milliseconds. */
 const COLORS_AGAIN = 2000;
 
-const grey = ink("grey");
+/** The least width of a window that shows the conversation and the agents beside each other. */
+const SPLIT_FROM = 100;
 
-const MARKDOWN: MarkdownTheme = {
-  heading: (text) => bold(ink("yellow")(text)),
-  link: ink("blue"),
-  linkUrl: grey,
-  code: ink("cyan"),
-  codeBlock: ink("green"),
-  codeBlockBorder: grey,
-  quote: grey,
-  quoteBorder: grey,
-  hr: grey,
-  listBullet: ink("violet"),
-  bold,
-  italic,
-  strikethrough,
-  underline,
-};
+/** From this width on the agents get more room than the conversation, so that two blocks fit beside each other. */
+const WIDE_FROM = 160;
+
+/** The columns between the two sides. */
+const SPLIT_GAP = 2;
+
+const grey = ink("grey");
 
 /** The box belongs to the user, so it has the color of the user's texts. */
 const EDITOR: EditorTheme = {
@@ -81,20 +73,6 @@ const EDITOR: EditorTheme = {
 
 /** The color of a piece of news. */
 const SENSES: Record<Sense, Hue> = { good: "green", bad: "red", attention: "yellow", plain: "grey" };
-
-/** The color of what an agent is doing, by the word in the state of the space. */
-const STATES: Record<string, Hue> = {
-  working: "blue",
-  asks: "yellow",
-  silent: "yellow",
-  report: "green",
-  error: "red",
-  gone: "red",
-};
-
-/** A role or the number of a task, such as "coder" or "c1". */
-const NAMES = /\b(?:(planner|coder|debugger)|([pcd])\d+)\b/g;
-const OWNERS: Record<string, keyof typeof SEAT_HUES> = { p: "planner", c: "coder", d: "debugger" };
 
 /** A version that is to take over, and how far the change to it is. */
 export interface Renewal {
@@ -126,38 +104,6 @@ export interface ScreenActions {
   use(choice: Choice): void;
 }
 
-/**
- * Wraps a text behind a mark, so that further lines stand under the first.
- *
- * @param mark - what stands before the first line
- * @param text - the text
- * @param width - the width of the terminal
- * @returns the lines
- */
-function marked(mark: string, text: string, width: number): string[] {
-  const indent = " ".repeat(visibleWidth(mark));
-  return wrapTextWithAnsi(text, Math.max(1, width - indent.length)).map((line, at) => truncateToWidth((at ? indent : mark) + line, width));
-}
-
-/**
- * Gives the names of agents in a text the color of their role.
- *
- * @param text - the text, without styles
- * @param rest - writes everything else
- * @returns the text
- */
-// TEST:ui.test.ts[named]
-export function named(text: string, rest: (text: string) => string = (same) => same): string {
-  let out = "";
-  let from = 0;
-  for (const { 0: name, 1: role, 2: letter, index } of text.matchAll(NAMES)) {
-    if (index > from) out += rest(text.slice(from, index));
-    out += bold(ink(SEAT_HUES[(role ?? OWNERS[letter!]) as keyof typeof SEAT_HUES])(name));
-    from = index + name.length;
-  }
-  return from < text.length ? out + rest(text.slice(from)) : out;
-}
-
 /** Draws the state of the space: its name, and each agent in the color of what it does. */
 function stateLine(busy: boolean, status: string, width: number): string {
   const [space = "", ...agents] = status.split(" · ");
@@ -165,7 +111,10 @@ function stateLine(busy: boolean, status: string, width: number): string {
   return truncateToWidth([...(busy ? [onBlock("violet", ` ${ink("violet")("working")} `)] : []), grey(space), ...parts].join(" "), width);
 }
 
-/** A row of buttons, one below the other when they do not fit beside each other. */
+/** Tells whether the side with the agents shows an entry of the conversation, too. */
+const isBeside = (entry: Entry) => (entry.kind === "news" || entry.kind === "line") && entry.beside === true;
+
+/** A row of buttons, which goes on in the next line when they do not fit beside each other. */
 export class Buttons implements Component {
   /** The button that Enter presses. */
   chosen = 0;
@@ -186,18 +135,19 @@ export class Buttons implements Component {
   }
 
   render(width: number): string[] {
-    const texts = this.labels.map((label) => truncateToWidth(`[ ${label} ]`, width));
-    const together = texts.reduce((sum, text) => sum + visibleWidth(text) + 1, -1);
-    const stacked = together > width;
     this.#places = [];
     let column = 0;
     const lines: string[] = [""];
-    texts.forEach((text, at) => {
-      if (stacked && at) lines.push("");
-      if (stacked) column = 0;
-      else if (at) lines[0] += " ";
-      if (!stacked && at) column++;
+    this.labels.forEach((label, at) => {
+      const text = truncateToWidth(`[ ${label} ]`, width);
       const size = visibleWidth(text);
+      if (column && column + 1 + size > width) {
+        lines.push("");
+        column = 0;
+      } else if (column) {
+        lines[lines.length - 1] += " ";
+        column++;
+      }
       this.#places.push({ y: lines.length - 1, from: column, to: column + size });
       column += size;
       lines[lines.length - 1] += this.#showsChosen && at === this.chosen ? inverse(text) : onBlock(this.hues[at] ?? "grey", text);
@@ -275,18 +225,21 @@ export class Transcript implements Component {
   readonly #talk: Talk;
   /** Tells the height of the window. */
   readonly #rows: () => number;
+  /** Tells whether the agents are shown beside the conversation. */
+  readonly #beside: () => boolean;
   /** The lines of each entry, for the text and width they were made from. */
   #drawn = new WeakMap<Entry, { of: string; lines: string[] }>();
 
-  constructor(talk: Talk, rows: () => number) {
+  constructor(talk: Talk, rows: () => number, beside: () => boolean) {
     this.#talk = talk;
     this.#rows = rows;
+    this.#beside = beside;
   }
 
   render(width: number): string[] {
     const lines = [...logo(this.#talk.about, width, this.#rows(), isAppleTerminalSession()), ""];
     let before: Entry["kind"] | undefined;
-    for (const entry of this.#talk.entries) {
+    for (const entry of this.#beside() ? this.#talk.entries.filter((each) => !isBeside(each)) : this.#talk.entries) {
       // Steps stay together, and so does news; everything else stands apart.
       if (before && !(before === entry.kind && (before === "line" || before === "news"))) lines.push("");
       lines.push(...this.#entry(entry, width));
@@ -336,6 +289,57 @@ function draw(entry: Entry, width: number): string[] {
   }
 }
 
+/**
+ * The conversation at the left and the agents at the right. The widths are set at every drawing, so they follow the window. They are not
+ * left to `grow`: the toolkit shares out what is left again after every entry, so that two equal ones get two thirds and one third.
+ */
+class Sides extends HStack {
+  /**
+   * @param left - the conversation with everything below it
+   * @param right - the agents
+   * @param split - tells for a width of the window whether the agents are shown
+   */
+  constructor(left: Component, right: Component, split: (width: number) => boolean) {
+    super([], { gap: SPLIT_GAP });
+    this.addChild(left, { shrink: 0 });
+    this.addChild(right, { grow: 1, basis: 0, visible: ({ width }) => split(width) });
+    const [side] = this.entries;
+    // The toolkit asks for this right before it shares out the width.
+    side!.visible = ({ width }) => {
+      side!.basis = split(width) ? Math.floor(width * (width < WIDE_FROM ? 0.5 : 0.42)) : width;
+      return true;
+    };
+  }
+}
+
+/** The line above the agents: a button that leads back, when there is a way back, and a text. */
+class Head implements Component {
+  /** Writes the text for the width that is left. */
+  text: (width: number) => string = () => "";
+  readonly #back: Buttons;
+
+  /** @param back - goes back */
+  constructor(back: () => void) {
+    this.#back = new Buttons([], back, false);
+  }
+
+  /** What stands on the button; without it there is none. */
+  set label(label: string | undefined) {
+    this.#back.labels = label ? [label] : [];
+  }
+
+  render(width: number): string[] {
+    const button = this.#back.labels.length ? `${this.#back.render(width)[0]} ` : "";
+    return [truncateToWidth(button + this.text(Math.max(1, width - visibleWidth(button) - 1)), width), ""];
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    return this.#back.labels.length ? this.#back.handleMouse(event) : undefined;
+  }
+
+  invalidate(): void {}
+}
+
 /** The whole window. */
 export class Screen {
   readonly #talk: Talk;
@@ -344,8 +348,22 @@ export class Screen {
   readonly #editor: Editor;
   /** What stands below the conversation. */
   readonly #bottom = new VStack();
-  /** The conversation and what stands below it. */
-  readonly #main: VStack;
+  /** The conversation with what stands below it, and the agents beside it when there is room. */
+  readonly #main: Sides;
+  /** The agents, below their head: all of them, or one. It is the right side, or a page of its own in a narrow window. */
+  readonly #agents = new VStack();
+  readonly #head: Head;
+  readonly #blocks: AgentBlocks;
+  /** The agent that is shown whole. */
+  #whole?: AgentTurns;
+  /** The agents as they were read last. */
+  #exchanges: Exchange[] = [];
+  /** Whether an agent was at work in this conversation. Those that were closed long ago take no room from the conversation. */
+  #directed = false;
+  /** Whether the keys belong to the agents. In a narrow window they are shown then in place of the conversation. */
+  #atAgents = false;
+  /** Whether the agents stood beside the conversation when the window was drawn last. */
+  #wasSplit = false;
   /** The models page, and the window that holds nothing else. */
   readonly #page: ModelsPage;
   readonly #paged: VStack;
@@ -361,6 +379,8 @@ export class Screen {
   #presses: (() => void)[] = [];
   /** The question that is shown. */
   #card?: Card;
+  /** Tells whether the agents stand beside the conversation, in a window of this width or as it is now. */
+  readonly #split: (width?: number) => boolean;
   /** Which button was pressed once and waits to be pressed again, and since when. */
   #armed?: { what: "new" | "quit"; at: number };
   /** When the terminal was asked for its colors; unknown when it does not tell them. */
@@ -396,11 +416,21 @@ export class Screen {
     });
     this.#paged = new VStack([{ component: this.#page, grow: 1, basis: 0 }]);
     this.#status = {
-      render: (width) => [stateLine(this.#talk.busy, this.#talk.status, width)],
+      // The agents have blocks of their own beside the conversation, so only the space is named then.
+      render: (width) => [stateLine(this.#talk.busy, this.#wasSplit ? this.#talk.status.split(" · ")[0]! : this.#talk.status, width)],
       invalidate: () => {},
     };
-    const conversation = new ScrollView(new Transcript(talk, () => terminal.rows), { follow: "end", primary: true, scrollbar: "auto" });
-    this.#main = new VStack([{ component: conversation, grow: 1, basis: 0 }, this.#bottom]);
+    const height = () => terminal.rows;
+    this.#blocks = new AgentBlocks((task) => this.#showWhole(task), height);
+    this.#head = new Head(() => this.#leaveAgents());
+    this.#split = (width = terminal.columns) => this.#directed && width >= SPLIT_FROM;
+    const conversation = new ScrollView(new Transcript(talk, height, () => this.#wasSplit), { follow: "end", primary: true, scrollbar: "auto" });
+    this.#main = new Sides(new VStack([{ component: conversation, grow: 1, basis: 0 }, this.#bottom]), this.#agents, (width) => {
+      const split = this.#split(width);
+      // The window changed its width. What depends on it is made anew, but not in the middle of a drawing.
+      if (split !== this.#wasSplit) queueMicrotask(() => this.update());
+      return split;
+    });
     this.#tui.addInputListener((data) => {
       // Not every terminal tells when its theme changes, and a dark block under the text of a light theme cannot be read.
       if (this.#asked !== undefined && Date.now() - this.#asked >= COLORS_AGAIN) this.#askColors();
@@ -450,10 +480,12 @@ export class Screen {
       waiting: "Restarting when done (Ctrl+R to cancel)",
     };
     const again = this.#pressed("new");
+    const split = (this.#wasSplit = this.#split());
     const buttons: { label: string; hue?: Hue; press: () => void }[] = [
       ...(step ? [{ label: renew[step], hue: "red" as const, press: () => this.#actions.renew() }] : []),
       ...(this.#talk.busy ? [{ label: "Stop (Esc)", hue: "red" as const, press: () => this.#actions.stop() }] : []),
       { label: again ? "Press again to start over" : "New conversation (Ctrl+N)", hue: again ? "yellow" : undefined, press: () => this.#again("new") },
+      ...(this.#exchanges.length && !split ? [{ label: "Agents (Ctrl+T)", press: () => this.#goToAgents() }] : []),
       { label: "Models (Ctrl+O)", press: () => this.#showPage("models") },
       { label: "Plugins (Ctrl+P)", press: () => this.#showPage("plugins") },
     ];
@@ -465,11 +497,72 @@ export class Screen {
     if (step) this.#bottom.addChild(this.#outdated);
     this.#bottom.addChild(this.#buttons);
     this.#bottom.addChild(this.#card ?? this.#editor);
-    // A question has to be seen, so it covers the models page.
+    if (!this.#exchanges.length) this.#atAgents = false;
+    const agents = this.#layAgents(split);
+    // A question has to be seen, so it covers every page and gets the keys.
     const page = this.#open && !this.#card;
-    this.#tui.setLayoutRoot(page ? this.#paged : this.#main);
-    this.#tui.setFocus(page ? this.#page : (this.#card ?? this.#editor));
+    const atAgents = this.#atAgents && !this.#card;
+    this.#tui.setLayoutRoot(page ? this.#paged : atAgents && !split ? this.#agents : this.#main);
+    this.#tui.setFocus(page ? this.#page : atAgents ? agents : (this.#card ?? this.#editor));
     this.#tui.requestRender();
+  }
+
+  /** Puts the agents below their head and returns what takes the keys there. */
+  #layAgents(split: boolean): Component & Focusable {
+    const shown = this.#whole ?? this.#blocks;
+    const keys = this.#atAgents;
+    this.#head.label = this.#whole || !split ? (keys ? "Back (Esc)" : "Back") : undefined;
+    this.#head.text = (width) => {
+      if (this.#whole) return titleLine(this.#whole.exchange, width);
+      return `${bold("Agents")}  ${grey(keys ? "The arrows choose, Enter shows everything" : "Click one to read everything (Ctrl+T)")}`;
+    };
+    this.#agents.clear();
+    this.#agents.addChild(this.#head);
+    this.#agents.addChild(shown.view, { grow: 1, basis: 0 });
+    return shown;
+  }
+
+  /**
+   * Takes the agents of the space.
+   *
+   * @param exchanges - the most urgent first
+   */
+  // TEST:ui.test.ts[agents]
+  set exchanges(exchanges: Exchange[]) {
+    this.#exchanges = exchanges;
+    this.#directed ||= this.#anyAtWork();
+    this.#blocks.exchanges = exchanges;
+    if (this.#whole) {
+      const now = exchanges.find(({ agent }) => agent.task === this.#whole!.exchange.agent.task);
+      if (now) this.#whole.exchange = now;
+      else this.#whole = undefined;
+    }
+    this.update();
+  }
+
+  /** Whether an agent is there that was not closed. */
+  #anyAtWork(): boolean {
+    return this.#exchanges.some(({ agent }) => agent.state !== "gone");
+  }
+
+  /** Shows everything of one agent. */
+  #showWhole(task: string): void {
+    const exchange = this.#exchanges.find(({ agent }) => agent.task === task);
+    if (exchange) this.#whole = new AgentTurns(exchange, () => this.#tui.terminal.rows);
+    this.update();
+  }
+
+  /** Gives the keys to the agents, and shows them where they do not stand beside the conversation. */
+  #goToAgents(): void {
+    this.#atAgents = this.#exchanges.length > 0;
+    this.update();
+  }
+
+  /** Goes from one agent back to all of them, and from there back to the conversation. */
+  #leaveAgents(): void {
+    if (this.#whole) this.#whole = undefined;
+    else this.#atAgents = false;
+    this.update();
   }
 
   /** What stands in the box and was not sent. */
@@ -519,8 +612,10 @@ export class Screen {
   #again(what: "new" | "quit"): void {
     if (this.#pressed(what)) {
       this.#armed = undefined;
-      if (what === "new") this.#actions.restart();
-      else this.#actions.quit();
+      if (what === "new") {
+        this.#directed = this.#anyAtWork();
+        this.#actions.restart();
+      } else this.#actions.quit();
       return;
     }
     this.#armed = { what, at: Date.now() };
@@ -538,6 +633,14 @@ export class Screen {
       if (!matchesKey(data, Key.ctrl("c")) && !part) return undefined;
       this.#showPage(part === this.#open ? undefined : part);
     } else if (part && !this.#card) this.#showPage(part);
+    else if (this.#atAgents && !this.#card) {
+      // As on the pages: every other key belongs to what is shown.
+      if (matchesKey(data, Key.ctrl("t"))) {
+        this.#atAgents = false;
+        this.update();
+      } else if (matchesKey(data, Key.escape) || matchesKey(data, Key.ctrl("c"))) this.#leaveAgents();
+      else return undefined;
+    } else if (matchesKey(data, Key.ctrl("t")) && !this.#card) this.#goToAgents();
     else if (matchesKey(data, Key.ctrl("c"))) {
       if (!this.#card && this.#editor.getText()) {
         this.#editor.setText("");

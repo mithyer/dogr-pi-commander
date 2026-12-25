@@ -9,6 +9,7 @@ import { folderOf } from "../conversation.ts";
 import { installedPlugins, pluginsFor } from "../plugins.ts";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
 import { VERSION } from "../version.ts";
+import { ExchangeReader } from "./exchange.ts";
 import { type Renewal, Screen } from "./screen.ts";
 import { type PiRecord, Talk, clean } from "./talk.ts";
 
@@ -20,6 +21,9 @@ const KEPT = 2000;
 
 /** The time between two looks for a newer version, in milliseconds. */
 const LOOK_EVERY = 5000;
+
+/** The time between two looks at what the commander and its agents said to each other, in milliseconds. */
+const READ_EVERY = 1000;
 
 /** What lets the commander come back as it was, after its terminal restarted or as a newer version. */
 export interface Resume {
@@ -89,10 +93,18 @@ export function asText(text: string): string {
  * @param env - variables to add to the environment
  * @param terminal - where to draw, when it is not the terminal of this process
  * @param resume - given when the commander is to come back after a restart of the terminal
+ * @param tasks - the folder with the tasks of the space, to show its agents
  * @returns the exit status
  */
-// TEST:ui.test.ts[window]
-export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, terminal?: Terminal, resume?: Resume): Promise<number> {
+// TEST:ui.test.ts[window, agents]
+export function runUi(
+  program: string,
+  args: string[],
+  env: NodeJS.ProcessEnv,
+  terminal?: Terminal,
+  resume?: Resume,
+  tasks?: string,
+): Promise<number> {
   return new Promise((resolve, reject) => {
     // Taken before pi starts: a program that inherits it could register a command of its own in place of this one.
     const token = resume ? takeProgramResumeToken() : undefined;
@@ -329,14 +341,24 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
     // The terminal is raw, so Ctrl-C arrives as a key. A signal from outside closes the window and ends pi.
     for (const signal of ["SIGTERM", "SIGHUP", "SIGINT"] as const) process.on(signal, quit);
 
-    const looking = setInterval(look, LOOK_EVERY);
+    const reader = tasks === undefined ? undefined : new ExchangeReader(tasks);
+    /** Shows what was said since the last look. The files are read only, so this window is never in the way of the commander. */
+    const readAgents = () => {
+      try {
+        const exchanges = reader?.read();
+        if (exchanges) screen.exchanges = exchanges;
+      } catch {
+        // The folder cannot be read. The commander needs it, too, and says so.
+      }
+    };
+    const timers = [setInterval(look, LOOK_EVERY), setInterval(readAgents, READ_EVERY)];
     child.on("error", (error) => {
-      clearInterval(looking);
+      timers.forEach(clearInterval);
       close();
       reject(error);
     });
     child.on("close", (code, signal) => {
-      clearInterval(looking);
+      timers.forEach(clearInterval);
       close();
       const status = code ?? 128 + (signal ? constants.signals[signal] : 0);
       // A plugin that does not load ends pi, and without a commander there is no window to switch it off in.
@@ -353,6 +375,7 @@ export function runUi(program: string, args: string[], env: NodeJS.ProcessEnv, t
     if (resume?.draft) screen.draft = resume.draft;
     screen.start();
     look();
+    readAgents();
     // What an earlier conversation held, when pi goes on with one.
     send({ id: "history", type: "get_messages" });
     askState();

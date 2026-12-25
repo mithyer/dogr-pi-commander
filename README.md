@@ -65,6 +65,9 @@ The commander has its own window: the conversation, a card that says what it see
 questions, and a box for plain text. There are no commands. Click the buttons or choose with the arrows and Enter. Escape stops the
 commander, Ctrl+N (twice) starts a new conversation.
 
+At the right stands a block for each agent with the newest of what the commander and it said to each other. Click one, or press Ctrl+T and
+choose, to read everything. In a window of less than 100 columns the button "Agents" shows them instead.
+
 Then say what you want. A small change goes to one coder; for a larger one a planner writes a plan first and you agree to it before a
 coder starts. Each agent opens in a new tab. Before a coder or a debugger starts next to uncommitted changes or a working agent
 of yours, you are asked. `git push`, other risky commands and git commands that remove commits are refused, and nobody can allow

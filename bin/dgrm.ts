@@ -24,6 +24,7 @@ import {
 import { readSettings, settingsFile } from "../src/roles.ts";
 import { pluginsFor } from "../src/plugins.ts";
 import { openScope } from "../src/scope.ts";
+import { tasksPlace } from "../src/tasks.ts";
 import type { Resume, runUi } from "../src/ui/run.ts";
 import { newerInstalled, removeUnused, startProgram, useVersion } from "../src/version.ts";
 
@@ -202,7 +203,7 @@ async function main(extra: string[]): Promise<number> {
         : {}),
     };
     const env = { ...handOver(scope.home, mine.token), ...bridge?.env, ...(left?.renewed ? { [RENEWED_VAR]: "1" } : {}) };
-    status = await run(program, args, env, undefined, resume);
+    status = await run(program, args, env, undefined, resume, tasksPlace(process.env, scope.key));
   } finally {
     leave();
     await releaseSpace(scope.claimDoc(), mine.token).catch((error: Error) => {

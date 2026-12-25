@@ -10,21 +10,26 @@ import { fileURLToPath } from "node:url";
 import { type Terminal, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { readSettings } from "../src/roles.ts";
 import { ModelsPage } from "../src/ui/models.ts";
+import { TaskFolder } from "../src/tasks.ts";
 import { type Resume, asText, records, runUi } from "../src/ui/run.ts";
 import { SEAT_HUES, bold, ink, onBlock, setTerminalColors } from "../src/ui/colors.ts";
-import { Buttons, Card, named } from "../src/ui/screen.ts";
+import { Buttons, Card } from "../src/ui/screen.ts";
+import { named } from "../src/ui/text.ts";
 
 /** A terminal that keeps what is written to it and lets a test press keys. */
 class Memory implements Terminal {
   written = "";
   press: (data: string) => void = () => {};
-  readonly columns = 80;
+  columns = 80;
   readonly rows = 30;
+  /** Tells the window that the size changed. */
+  resized: () => void = () => {};
   readonly kittyProtocolActive = false;
   /** The background it tells when it is asked, as `rrrr/gggg/bbbb`; one that tells nothing has none. */
   background?: string;
-  start(onInput: (data: string) => void): void {
+  start(onInput: (data: string) => void, onResize: () => void): void {
     this.press = onInput;
+    this.resized = onResize;
   }
   write(data: string): void {
     this.written += data;
@@ -79,14 +84,17 @@ function open(t: TestContext, resume?: Resume, background?: string, packages: st
   mkdirSync(agent);
   writeFileSync(join(agent, "settings.json"), JSON.stringify({ packages }));
   for (const name of packages) mkdirSync(join(agent, "npm/node_modules", name.replace("npm:", "")), { recursive: true });
-  const ended = runUi(process.execPath, [pi], { FAKE_DIR: dir, DOGR_COMMANDER_CONFIG: settings, PI_CODING_AGENT_DIR: agent, ...more }, terminal, resume);
+  /** The folder with the tasks of the space. */
+  const tasks = join(dir, "tasks");
+  const ended = runUi(process.execPath, [pi], { FAKE_DIR: dir, DOGR_COMMANDER_CONFIG: settings, PI_CODING_AGENT_DIR: agent, ...more }, terminal, resume, tasks);
   t.after(async () => {
     // Ctrl+D is not taken on the models page. Escape goes one step back, so leave a list, a form and the page.
     for (let step = 0; step < 3; step++) terminal.press("\x1b");
     terminal.press("\x04");
     await ended;
     rmSync(dir, { recursive: true, force: true });
-  });
+    // Without a limit a window that does not close would hold the whole run open and never say which test it was.
+  }, { timeout: 20_000 });
   /** What the stand-in was told so far. */
   const told = (): any[] => {
     try {
@@ -101,7 +109,7 @@ function open(t: TestContext, resume?: Resume, background?: string, packages: st
   };
   /** The settings as they are now. */
   const saved = () => JSON.parse(readFileSync(settings, "utf8"));
-  return { terminal, ended, told, write, saved, settings };
+  return { terminal, ended, told, write, saved, settings, tasks };
 }
 
 test("window: text goes to pi as text, and what comes back is drawn", async (t) => {
@@ -312,6 +320,72 @@ test("window: the blocks have the colors of the terminal, also after its theme c
   second.terminal.press("a");
   await until(() => second.terminal.written.includes(dark), "the dark blocks are drawn");
   second.terminal.press("\x7f");
+});
+
+test("window: the agents stand beside the conversation, or on a page of their own where there is no room", async (t) => {
+  const { terminal, told, write, tasks } = open(t);
+  /** What is drawn after this. */
+  const after = async (act: () => void, look: () => boolean, what: string) => {
+    terminal.written = "";
+    act();
+    await until(look, what);
+  };
+  await until(() => told().length > 1, "pi listens");
+  assert.ok(!terminal.text.includes("Agents (Ctrl+T)"));
+  const task = { role: "coder" as const, title: "CSV export", folder: "/made-up/shop", models: [{ model: "a/b" }], since: 1 };
+  const folder = TaskFolder.create(tasks, task);
+  folder.order({ kind: "instruction", text: "Write the export." });
+  folder.note({ kind: "started", pid: process.pid });
+  folder.note({ kind: "took", order: 0, at: 1 });
+  folder.note({ kind: "busy", by: "commander" });
+  await until(() => terminal.text.includes("Agents (Ctrl+T)"), "a narrow window has a button");
+  assert.ok(!terminal.text.includes("Write the export."));
+  await after(() => terminal.press("\x14"), () => /Back \(Esc\)[^]*→ Write the export\./.test(terminal.text), "the page is there");
+  await after(() => terminal.press("\r"), () => /Commander to c1/.test(terminal.text), "everything of one agent is there");
+  // What is said meanwhile shows without a key.
+  await after(() => folder.note({ kind: "model", model: "c/d", after: "a/b" }), () => terminal.text.includes("Went from a/b to c/d"), "it follows");
+  terminal.press("\x1b");
+  await after(() => terminal.press("\x1b"), () => terminal.text.includes("Agents (Ctrl+T)"), "back to the conversation");
+
+  await after(() => ((terminal.columns = 140), terminal.resized()), () => /Agents +Click one/.test(terminal.text), "a wide window shows both");
+  assert.match(terminal.text, /→ Write the export\./);
+  // The keys still belong to the box.
+  await after(() => write("hello"), () => terminal.text.includes("Heard hello."), "the conversation goes on");
+  // A click on the block shows the whole of it, and one on "Back" leads back.
+  const click = (x: number, y: number) => ["M", "m"].forEach((end) => terminal.press(`\x1b[<0;${x};${y}${end}`));
+  await after(() => click(100, 4), () => terminal.text.includes("Commander to c1"), "the block opens");
+  await after(() => click(75, 1), () => /Agents +Click one/.test(terminal.text), "and closes");
+  await after(() => ((terminal.columns = 80), terminal.resized()), () => terminal.text.includes("Agents (Ctrl+T)"), "the window is narrow again");
+});
+
+test("window: the wheel scrolls the side it is over and never the other one", async (t) => {
+  const { terminal, told, write, tasks } = open(t);
+  terminal.columns = 140;
+  await until(() => told().length > 1, "pi listens");
+  // Both sides are longer than the window.
+  for (let i = 1; i <= 12; i++) {
+    write(`text ${i}`);
+    await until(() => terminal.text.includes(`Heard text ${i}.`), `answer ${i}`);
+  }
+  for (let i = 1; i <= 12; i++) {
+    const folder = TaskFolder.create(tasks, { role: "coder", title: `piece ${i}`, folder: "/made-up", models: [{ model: "a/b" }], since: i });
+    folder.order({ kind: "instruction", text: `Do ${i}.` });
+    folder.note({ kind: "started", pid: process.pid });
+  }
+  await until(() => terminal.text.includes("piece 12"), "the agents are there");
+  /** Turns the wheel by some steps over a column, up or down, and returns what was drawn then. */
+  const wheel = async (x: number, up: boolean) => {
+    terminal.written = "";
+    for (let i = 0; i < 120; i++) terminal.press(`\x1b[<${up ? 64 : 65};${x};10M`);
+    await sleep(200);
+    return terminal.text;
+  };
+  // At its top the right side has nothing to scroll, and the conversation must not scroll in its place.
+  assert.ok(!(await wheel(120, true)).includes("Heard text 1."));
+  const right = await wheel(120, false);
+  assert.ok(right.includes("piece 1 ") && !right.includes("Heard text 1."));
+  const left = await wheel(20, true);
+  assert.ok(left.includes("Heard text 1.") && !left.includes("piece 12"));
 });
 
 test("named: agents have the color of their role, and the text stays the same", () => {

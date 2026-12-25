@@ -1,7 +1,7 @@
 #!/usr/bin/env node
 // Stand-in for pi: notes how it was started, then runs until the file `stop` appears in FAKE_DIR and ends with the status in it.
 // It calls no model.
-import { existsSync, readFileSync, writeFileSync } from "node:fs";
+import { existsSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 
 if (process.argv.includes("--version")) {
@@ -9,7 +9,9 @@ if (process.argv.includes("--version")) {
 } else {
   const dir = process.env.FAKE_DIR;
   const { DOGR_COMMANDER_SPACE: space, DOGR_COMMANDER_MACHINE: machine, DOGR_COMMANDER_TOKEN: token } = process.env;
-  writeFileSync(join(dir, "pi.json"), JSON.stringify({ args: process.argv.slice(2), space, machine, token }));
+  // The test reads this file as soon as it is there, so it has to be whole then.
+  writeFileSync(join(dir, "pi.part"), JSON.stringify({ args: process.argv.slice(2), space, machine, token }));
+  renameSync(join(dir, "pi.part"), join(dir, "pi.json"));
   const timer = setInterval(() => {
     // A test that failed removes its folder without saying stop; this must not stay behind and hold the run open.
     if (!existsSync(dir)) process.exit(1);
