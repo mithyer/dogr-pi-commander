@@ -33,7 +33,7 @@ interface Parts {
 
 /** Every tool the commander has. Adding one that changes anything means updating the tool table in docs/design.md. */
 const TOOLS = new Set([
-  ...["space_status", "project_facts", "agent_start", "agent_send", "agent_answer", "agent_stop", "agent_read", "task_report"],
+  ...["space_status", "project_facts", "agent_start", "agent_send", "agent_reopen", "agent_answer", "agent_stop", "agent_read", "task_report"],
   ...["worktree_add", "worktree_remove", "branch_add", "review_skip", "pane_read"],
 ]);
 
@@ -618,6 +618,24 @@ export default function commander(pi: ExtensionAPI): void {
     return [...here, ...(await scope.elsewhere())].filter((each) => within(each, top)).length;
   };
 
+  /**
+   * Collects why the user is asked before an agent that changes files begins in a folder: others could be changing them, and changes
+   * could end up in a commit.
+   *
+   * @param scope - the space
+   * @param folder - the folder
+   * @param changed - the number of files with changes that are not committed
+   * @returns the reasons as sentences; empty when there is nothing to ask
+   */
+  // TEST:extension.test.ts[branch, reopen]
+  const inTheWay = async (scope: SpaceScope, folder: string, changed = 0): Promise<string[]> => {
+    const working = await usersAt(scope, folder);
+    return [
+      ...(changed ? [`${changed} file(s) in ${folder} have changes that are not committed.`] : []),
+      ...(working ? [`${working} agent(s) of yours are working in ${folder}.`] : []),
+    ];
+  };
+
   /** The parameter that names an agent. */
   const task = { type: "string", description: "The id of the agent's task, for example c1" };
 
@@ -724,13 +742,9 @@ export default function commander(pi: ExtensionAPI): void {
       }
       const refused = role === "coder" ? await unchecked(crew, folder, ctx) : undefined;
       if (refused) return `Not started: ${refused}`;
-      // A coder and a debugger change files. Both ask: others could be changing them, and changes could end up in a commit.
+      // A coder and a debugger change files, so both ask.
       if (role !== "planner") {
-        const working = await usersAt(scope, folder);
-        const reasons = [
-          ...(git?.changed ? [`${git.changed} file(s) in ${folder} have changes that are not committed.`] : []),
-          ...(working ? [`${working} agent(s) of yours are working in ${folder}.`] : []),
-        ];
+        const reasons = await inTheWay(scope, folder, git?.changed);
         if (reasons.length) {
           const title = git?.changed ? "Uncommitted changes" : "Agents at work";
           const go = await ctx.ui.confirm(title, `${reasons.join(" ")} Start a ${role} there anyway?`);
@@ -855,6 +869,49 @@ export default function commander(pi: ExtensionAPI): void {
       await crew.send(params.task, params.instruction);
       wentOn();
       return `Sent to ${params.task}. End your turn now; you are woken when it needs you.`;
+    },
+  );
+
+  tool(
+    "agent_reopen",
+    "Opens one of your agents again whose pi was closed or crashed. It goes on with its own conversation, under the same task, so it " +
+      "knows what it did. Use it when the rest of its work or a correction needs that; for new work start a new agent. When you did not " +
+      "close it yourself, the user is asked first. It works on its own afterwards; you are woken when it needs you.",
+    { ...card, task, instruction: { type: "string", description: "What it does now. It is told that it was closed and has to look at what changed" } },
+    async (parts, params, ctx) => {
+      const { scope, crew } = parts;
+      const { limits } = readSettings(file);
+      // What cannot happen is refused first; only then is the user asked anything.
+      const by = crew.canReopen(params.task, limits);
+      const agent = crew.report(params.task).agent;
+      const { role, title } = agent;
+      const { folder, tree } = placeOf(parts, { checks: params.task }, ctx.cwd);
+      const models = crew.modelsOf(params.task).filter((choice) => usable(ctx, choice));
+      if (!models.length) throw new Error(`pi has no login any more for the models of ${agent.task}. Tell the user, or start a new agent.`);
+
+      const wentOn = await mayGoOn(crew, ctx);
+      if (!wentOn) return "Not opened: the user wants to stop after these failures. Ask how to go on.";
+      const refused = role === "coder" ? await unchecked(crew, folder, ctx) : undefined;
+      if (refused) return `Not opened: ${refused}`;
+      // One question for everything, so that the user does not confirm the same step several times.
+      const git = await scope.folderFacts(folder);
+      const reasons = [
+        ...(by === "user" ? ["You closed it, or its terminal was closed."] : []),
+        ...(role === "planner" ? [] : await inTheWay(scope, folder, git?.changed)),
+      ];
+      if (reasons.length) {
+        const go = await ctx.ui.confirm("Open an agent again", `${reasons.join(" ")} Open ${role} ${agent.task} (${oneLine(title)}) again with its conversation?`);
+        if (!go) return `Not opened: the user does not want ${agent.task} back now. Ask how to go on.`;
+      }
+      if (role !== "planner" && !(await mayShare(scope, folder, ctx))) {
+        return `Not opened: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
+      }
+      const now = await crew.reopen(agent.task, { instruction: params.instruction, models, limits, ...(tree ? { space: tree.space } : {}) });
+      wentOn();
+      return [
+        `Opened ${role} ${now.task} again in terminal ${now.terminal} with ${now.model}, in ${folder}${git ? `, on branch ${git.branch ?? "(none)"}` : ""}.`,
+        "End your turn now; you are woken when it needs you.",
+      ].join("\n");
     },
   );
 

@@ -56,7 +56,7 @@ test("lock: only the tools of the commander may run", async () => {
   }
   assert.deepEqual([...tools.keys()], [
     ...["space_status", "project_facts", "agent_start", "worktree_add", "worktree_remove", "branch_add", "review_skip"],
-    ...["agent_send", "agent_answer", "agent_stop", "agent_read", "pane_read", "task_report"],
+    ...["agent_send", "agent_reopen", "agent_answer", "agent_stop", "agent_read", "pane_read", "task_report"],
   ]);
   for (const toolName of tools.keys()) assert.equal(await ask({ toolName }), undefined, toolName);
 });
@@ -826,4 +826,31 @@ test("other spaces: their agents are listed, and the user decides whether an age
   await theirs.work();
   assert.match(await call("agent_send", { task: "c2", instruction: "report" }), /^Not sent: the user does not want c2/);
   assert.deepEqual(asked, ["Another commander is there"]);
+});
+
+test("reopen: the user is asked about an agent the commander did not close, and not about one it did", async (t) => {
+  const { r, scope, user, asked, call, start } = await inSpace(t, {});
+  await start("coder", "report");
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  await until(() => folder.notes().some((note) => note.kind === "rest"));
+  const session = join(r.dir, "one.jsonl");
+  writeFileSync(session, "made-up");
+  folder.note({ ...folder.notes().find((note) => note.kind === "started")!, session });
+  const again = () => call("agent_reopen", { task: "c1", instruction: "report" });
+  await assert.rejects(again(), /still open/);
+  await call("agent_stop", { task: "c1", how: "end" });
+  await assert.rejects(call("agent_send", { task: "c1", instruction: "more" }), /agent_reopen/);
+  asked.length = 0;
+  assert.match(await again(), /^Opened coder c1 again in terminal t21 with own\/model/);
+  assert.deepEqual(asked, []);
+
+  // The user closes its pi.
+  await until(() => folder.notes().filter((note) => note.kind === "rest").length === 2);
+  process.kill(folder.notes().findLast((note) => note.kind === "started")!.pid, "SIGKILL");
+  folder.note({ kind: "ended" });
+  user.confirm = false;
+  assert.match(await again(), /^Not opened: the user does not want c1 back/);
+  assert.deepEqual(asked, ["Open an agent again"]);
+  user.confirm = true;
+  assert.match(await again(), /^Opened coder c1/);
 });

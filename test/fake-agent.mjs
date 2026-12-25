@@ -1,17 +1,19 @@
 #!/usr/bin/env node
 // Stand-in for the pi of an agent with the worker extension: it writes the same notes, but the text of the instruction says what happens.
 import { writeFileSync } from "node:fs";
-import { TaskFolder } from "../src/tasks.ts";
+import { TaskFolder, nextOrder } from "../src/tasks.ts";
 
 const folder = new TaskFolder(process.env.DOGR_COMMANDER_TASK);
 if (process.argv.includes("made-up/broken")) {
   console.log("No API key found for made-up.");
   process.exit(1);
 }
-folder.note({ kind: "started", pid: process.pid, at: Date.now() });
+// Like the real one: an agent that is opened again names the conversation it goes on with.
+const given = process.argv.indexOf("--session");
+folder.note({ kind: "started", pid: process.pid, at: Date.now(), ...(given > 0 ? { session: process.argv[given + 1] } : {}) });
 // Dies before it takes its instruction: what `start` has to report alone.
 if (process.argv.includes("made-up/early")) await new Promise(() => setTimeout(() => process.exit(1), 300));
-let taken = 0;
+let taken = nextOrder(folder.notes());
 let stubborn = false;
 
 setInterval(() => {

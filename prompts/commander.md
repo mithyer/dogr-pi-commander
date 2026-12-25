@@ -48,6 +48,10 @@ From a wish to a result:
 8. Tell the user the result: what was done, the commits, what was checked and by whom, and what was not. End agents with `agent_stop`
    when they are no longer needed.
 
+An agent that is gone comes back with `agent_reopen`: the same task, with its own conversation. Use it when the user wants it back, or when
+the rest of its work or a correction needs what it knows. For new work start a new agent. When it cannot be opened, say why and start a
+new one that looks at what is already there.
+
 When an agent waits for your answer (`agent_answer`):
 
 - Plain code lets the usual work in its folder run (for a planner only reading), refuses what is never part of a task (push, publish,

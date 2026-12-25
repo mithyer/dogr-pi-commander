@@ -3,7 +3,8 @@
 //
 //   task.json     written by the commander: what the task is
 //   orders.jsonl  written by the commander: what the agent shall do
-//   notes.jsonl   written by the agent's worker extension: what happened
+//   notes.jsonl   written by the agent's worker extension: what happened; the commander adds one line when it opens a closed agent
+//                 again, at a time when no agent is there to write
 //   answers.jsonl written by the commander: whether a tool call that waits may run
 //   seen.json     written by the commander: how many notes it already dealt with
 
@@ -135,7 +136,12 @@ export type Note =
   /** The agent came to rest. */
   | { kind: "rest"; why: Rest; error?: string; at?: number }
   /** pi was closed. */
-  | { kind: "ended" };
+  | { kind: "ended" }
+  /**
+   * The commander opens the closed agent again. What came before says nothing about whether the agent is there, and the orders before
+   * the number `orders` are void: an `end` that was never taken would close the new pi at once.
+   */
+  | { kind: "reopened"; orders: number; at: number };
 
 /** How far the commander got with the notes of a task. */
 export interface Seen {
@@ -153,9 +159,23 @@ export interface Seen {
  * @param notes - its notes
  * @returns the number of the first order it did not take yet
  */
-// TEST:crew.test.ts[news], worker.test.ts[stop and then an instruction]
+// TEST:crew.test.ts[news, reopen], worker.test.ts[stop and then an instruction]
 export function nextOrder(notes: Note[]): number {
-  return notes.reduce((next, note) => (note.kind === "took" ? Math.max(next, note.order + 1) : next), 0);
+  return notes.reduce((next, note) => {
+    if (note.kind === "reopened") return Math.max(next, note.orders);
+    return note.kind === "took" ? Math.max(next, note.order + 1) : next;
+  }, 0);
+}
+
+/**
+ * Keeps the notes since the agent was last opened. Only they tell whether it is there.
+ *
+ * @param notes - its notes
+ * @returns those after the last `reopened`, or all of them
+ */
+// TEST:crew.test.ts[reopen]
+export function sinceOpened(notes: Note[]): Note[] {
+  return notes.slice(notes.findLastIndex((note) => note.kind === "reopened") + 1);
 }
 
 /**
@@ -180,7 +200,7 @@ export function lastInstruction(notes: Note[], orders: Order[]): number {
 export function openQuestion(notes: Note[]): Question | undefined {
   const at = notes.findLastIndex((note) => note.kind === "ask");
   const asked = notes[at] as Extract<Note, { kind: "ask" }> | undefined;
-  const over = notes.slice(at + 1).some((note) => note.kind === "answered" || note.kind === "rest" || note.kind === "started");
+  const over = notes.slice(at + 1).some((note) => note.kind === "answered" || note.kind === "rest" || note.kind === "started" || note.kind === "reopened");
   return asked && !over ? asked.question : undefined;
 }
 
@@ -239,6 +259,23 @@ function readLog<T>(file: string): T[] {
 export function replaceFile(file: string, value: object): void {
   writeFileSync(`${file}.new`, JSON.stringify(value), { mode: 0o600 });
   renameSync(`${file}.new`, file);
+}
+
+/**
+ * Moves a file, also to another disk. A copy gets its name last, so that half of one never counts as the file.
+ *
+ * @param from - where it is
+ * @param to - where it goes; nothing is there yet
+ */
+function moveFile(from: string, to: string): void {
+  try {
+    renameSync(from, to);
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
+    copyFileSync(from, `${to}.new`);
+    renameSync(`${to}.new`, to);
+    rmSync(from);
+  }
 }
 
 /** The folder of one task. */
@@ -309,18 +346,46 @@ export class TaskFolder {
       if (!existsSync(session) || existsSync(kept)) continue;
       try {
         mkdirSync(place, { recursive: true, mode: 0o700 });
-        try {
-          renameSync(session, kept);
-        } catch (error) {
-          if ((error as NodeJS.ErrnoException).code !== "EXDEV") throw error;
-          // The two folders are on different disks. The copy gets its name last, so that half of one never counts as kept.
-          copyFileSync(session, `${kept}.new`);
-          renameSync(`${kept}.new`, kept);
-          rmSync(session);
-        }
+        moveFile(session, kept);
       } catch {
         // Not worth stopping an agent's end or the commander for.
       }
+    }
+  }
+
+  /**
+   * Finds the agent's newest conversation, wherever it is by now. One that pi never wrote to a file does not count.
+   *
+   * @returns where pi had it and where it is, or nothing when there is none any more
+   */
+  // TEST:tasks.test.ts[sessions], crew.test.ts[reopen]
+  lastSession(): { session: string; now: string } | undefined {
+    for (const session of this.sessions().reverse()) {
+      // The kept file goes first: what somebody wrote to the old path later has no beginning.
+      const now = [join(dirname(this.path), "agent-conversations", basename(session)), session].find((path) => existsSync(path));
+      if (now) return { session, now };
+    }
+    return undefined;
+  }
+
+  /**
+   * Brings the agent's newest conversation back to pi's usual folder, where the conversation panels look for it.
+   *
+   * @returns the file to open. It is the kept one when it could not be moved, or when something else stands at the old path by now.
+   * @throws Error when there is none any more
+   */
+  // TEST:tasks.test.ts[sessions], crew.test.ts[reopen]
+  bringBackSession(): string {
+    const found = this.lastSession();
+    if (!found) throw new Error("The conversation of this agent is not there any more.");
+    const { session, now } = found;
+    if (now === session || existsSync(session)) return now;
+    try {
+      mkdirSync(dirname(session), { recursive: true });
+      moveFile(now, session);
+      return session;
+    } catch {
+      return now;
     }
   }
 

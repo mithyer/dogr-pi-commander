@@ -466,3 +466,81 @@ test("decide: a coder's change waits until a check is left out or a debugger is 
   await ran("c.ts");
   assert.deepEqual(waiting(), ["c.ts"]);
 });
+
+/** Gives an agent of the stand-in a conversation, as the real worker extension notes it. */
+function converse(r: Rig, folder: TaskFolder): string {
+  const session = join(r.dir, "pi-sessions", "one.jsonl");
+  mkdirSync(join(r.dir, "pi-sessions"), { recursive: true });
+  writeFileSync(session, "made-up");
+  folder.note({ ...folder.notes().find((note) => note.kind === "started")!, session });
+  return session;
+}
+
+test("reopen: the same task goes on with its own conversation, and old orders are void", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  const limits = { agents: 1, rounds: 3, minutes: 30 };
+  const again = { instruction: "report again", models: [{ model: "made-up/fake" }], limits };
+  await crew.start(wanted(r, "work"));
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  const session = converse(r, folder);
+  assert.throws(() => crew.canReopen("c1", limits), /still open/);
+  await crew.end("c1");
+  assert.ok(!existsSync(session), "it was kept elsewhere");
+  // An order nobody took: it must not close the agent that comes back.
+  folder.order({ kind: "end" });
+  assert.equal(crew.canReopen("c1", limits), "commander");
+
+  const agent = await crew.reopen("c1", again);
+  assert.deepEqual([agent.task, agent.terminal], ["c1", "t21"]);
+  assert.ok(existsSync(session), "it is back where the conversation panels look");
+  const run = readFileSync(join(r.dir, "calls.jsonl"), "utf8").split("\n").findLast((line) => line.includes('"run"'))!;
+  const { args } = JSON.parse(run);
+  assert.equal(args[args.indexOf("--session") + 1], session);
+  assert.equal((await next(crew)).outcome, "done");
+  assert.match(folder.orders().at(-1)!.text!, /^You were closed[^]*report again$/);
+  assert.equal(crew.list()[0]!.state, "report");
+  assert.throws(() => crew.canReopen("c1", limits), /still open/);
+
+  // Closed by somebody else, and then a crash.
+  process.kill(folder.notes().findLast((note) => note.kind === "started")!.pid, "SIGKILL");
+  assert.equal((await next(crew)).agent.state, "gone");
+  assert.equal(crew.canReopen("c1", limits), "nobody");
+  folder.note({ kind: "ended" });
+  assert.equal(crew.canReopen("c1", limits), "user");
+});
+
+test("reopen: refused without a conversation, over a limit and beside a writer; a failed one is gone as before", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  const limits = { agents: 3, rounds: 3, minutes: 30 };
+  await crew.start(wanted(r, "report"));
+  await crew.end("c1");
+  assert.throws(() => crew.canReopen("c1", limits), /conversation of c1 is not there/);
+  await crew.start(wanted(r, "report"));
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c2"));
+  const session = converse(r, folder);
+  await crew.end("c2");
+  await crew.start(wanted(r, "work"));
+  assert.throws(() => crew.canReopen("c2", { ...limits, agents: 1 }), /which is the limit/);
+  await assert.rejects(crew.reopen("c2", { instruction: "x", models: [{ model: "made-up/fake" }], limits }), /c3 .* is working in/);
+  await crew.end("c3");
+  for (const model of ["made-up/broken", "made-up/norun"]) {
+    await assert.rejects(crew.reopen("c2", { instruction: "x", models: [{ model }], limits }), /did not start|no terminal/);
+    assert.deepEqual([crew.list(), crew.news(30), existsSync(session)], [[], [], false]);
+  }
+  assert.equal((await crew.reopen("c2", { instruction: "report", models: [{ model: "made-up/fake" }], limits })).task, "c2");
+});
+
+test("reopen: one that never came up because its commander was closed does not stay open for ever", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  await crew.start(wanted(r, "report"));
+  await crew.end("c1");
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  folder.note({ kind: "reopened", orders: folder.orders().length, at: Date.now() });
+  folder.markSeen({ notes: folder.notes().length, gone: false });
+  assert.notEqual(crew.list()[0]!.state, "gone");
+  folder.note({ kind: "reopened", orders: folder.orders().length, at: Date.now() - 10 * 60_000 });
+  assert.equal(crew.list()[0]!.state, "gone");
+});

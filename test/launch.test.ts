@@ -40,6 +40,8 @@ test("agentCommand: hands on what pi needs, and nothing that could be a secret",
   assert.ok(!command.join(" ").includes("made-up"));
   for (const flag of ["-ne", "-ns", "--no-mcp", "--no-approve"]) assert.ok(command.includes(flag), flag);
   assert.deepEqual(command.slice(-8), ["--append-system-prompt", "/a.md", "--append-system-prompt", "/c.md", "--model", "a/b", "--thinking", "high"]);
+  const again = agentCommand({ ...start, prompts: [...start.prompts], session: "/s/one.jsonl" }, {});
+  assert.deepEqual(again.slice(-2), ["--session", "/s/one.jsonl"]);
 });
 
 test("withPreferred: the model that was set, unless the person decided otherwise", () => {

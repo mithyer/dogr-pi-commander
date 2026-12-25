@@ -72,8 +72,8 @@ export function turnsOf(notes: Note[], orders: Order[]): Turn[] {
   const turns: Turn[] = [];
   /** The questions by their number, so that an answer finds its own. */
   const asked = new Map<number, Turn>();
-  const given = (order: Order | undefined, waits = false) => {
-    if (order?.kind === "instruction") turns.push({ kind: "order", text: clean(order.text), ...(waits ? { word: "not taken yet" } : {}) });
+  const given = (order: Order | undefined, word?: string) => {
+    if (order?.kind === "instruction") turns.push({ kind: "order", text: clean(order.text), ...(word ? { word } : {}) });
     else if (order?.kind === "stop") turns.push({ kind: "event", text: "The commander interrupted it" });
   };
   let taken = 0;
@@ -82,6 +82,14 @@ export function turnsOf(notes: Note[], orders: Order[]): Turn[] {
       case "took":
         given(orders[note.order]);
         taken = Math.max(taken, note.order + 1);
+        break;
+      case "reopened":
+        // What it had not taken when it was closed is void.
+        for (const order of orders.slice(taken, note.orders)) if (order.kind === "instruction") given(order, "never taken");
+        taken = Math.max(taken, note.orders);
+        for (const turn of asked.values()) turn.word = "not answered";
+        asked.clear();
+        turns.push({ kind: "event", text: "Opened again" });
         break;
       case "report":
         turns.push(reported(note.report));
@@ -124,7 +132,7 @@ export function turnsOf(notes: Note[], orders: Order[]): Turn[] {
       }
     }
   }
-  for (const order of orders.slice(taken)) given(order, true);
+  for (const order of orders.slice(taken)) given(order, "not taken yet");
   return turns;
 }
 
@@ -157,7 +165,7 @@ const rank = ({ asks, state }: AgentFacts) => (asks ? 0 : state === "working" ? 
 export class ExchangeReader {
   /** The folder with the tasks of the space, see `tasksPlace`. */
   readonly #place: string;
-  /** The agents that the commander knows to be gone, by the folder of their task. Nothing is said there any more. */
+  /** The agents that the commander knows to be gone, by the folder of their task. Nothing is said there unless they are opened again. */
   readonly #over = new Map<string, Exchange>();
   /** What was read last. */
   #last = "[]";
@@ -175,9 +183,10 @@ export class ExchangeReader {
    */
   read(): Exchange[] | undefined {
     const found = TaskFolder.all(this.#place).flatMap((folder): Exchange[] => {
-      const known = this.#over.get(folder.path);
-      if (known) return [known];
       try {
+        const known = this.#over.get(folder.path);
+        if (known && folder.seen().gone) return [known];
+        this.#over.delete(folder.path);
         const exchange = { agent: factsOfTask(folder), turns: turnsOf(folder.notes(), folder.orders()) };
         if (folder.seen().gone) this.#over.set(folder.path, exchange);
         return [exchange];

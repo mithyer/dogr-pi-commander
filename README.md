@@ -61,6 +61,9 @@ look at them, run this in the project:
 pi --session-dir ~/.local/state/dogr-pi-commander/<space>/agent-conversations --resume
 ```
 
+An agent that is closed can come back: ask the commander to open it again. It goes on with its own conversation under the same task. You
+are asked first when it was not the commander that closed it. This works as long as the files of its task are there, which is 30 days.
+
 The commander has its own window: the conversation, a frame that says what it sees and who it gives what, floating windows with buttons
 for questions, and a box for plain text. Click the buttons or choose with the arrows and Enter. Escape stops the commander.
 

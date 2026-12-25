@@ -155,6 +155,8 @@ get through, but only another check like the one above can say so.
   can take one up. When its pi closes, the worker extension moves them to
   `~/.local/state/dogr-pi-commander/<space>/agent-conversations`. After a crash the commander does it: within a second when it
   runs, else when it starts next. They are kept for good, also when the files of the task are removed.
+- An agent that is opened again (`agent_reopen`, section 5) gets its conversation back in pi's usual folder until its pi closes again. When
+  something else stands at the old path by then, pi opens the kept file where it is.
 - A conversation of the user that was opened in an agent's pane with `/resume`, and a fork of it, is not touched.
 - Not covered: when an agent crashed while no commander ran and the user has its conversation open in their own pi at the moment the
   next commander starts, the file moves away under that pi. What is said after that lands in a file without its beginning.
@@ -183,7 +185,7 @@ In a terminal, `dgrm` therefore runs pi with `--mode rpc` as its child and draws
 | Spacing | As in pi (asked, 2026-12-25). Every text begins in the same column, whether it stands on a block, in a frame or on nothing; only marks stand before it. An empty line stands before everything except between the short grey steps, and a block has one of its own above and below its text. Blocks say who speaks, so there are no headings with names, and a warning is colored text without a block. An empty line stands between two rows of buttons on the pages. The size of the letters and the height of a line belong to the terminal; a program cannot change them. |
 | Conversation | What the user and the commander wrote; each tool call is one short line. The model's thinking is not shown. |
 | Agents | At the right of the conversation (asked, 2026-12-25), see below. |
-| See and plan | `agent_start` and `agent_send` require `saw` and `plan`, which are shown in a frame before the step. |
+| See and plan | `agent_start`, `agent_send` and `agent_reopen` require `saw` and `plan`, which are shown in a frame before the step. |
 | Questions | Every question of plain code (section 8) is a floating window in the middle with buttons, clicked or chosen with the arrows (asked, 2026-12-25: a long one used to push its buttons out of the window). A long text scrolls and the buttons stay. The harmless choice is last; Enter takes it at the start and Escape always does. It takes nothing for a moment after it appeared, and a click beside it is no answer; the wheel there still scrolls the conversation. The parameters of a plugin's call stand below each other, further lines of a text indented, so that no text can pass for another parameter. |
 | Box | Plain text, in a frame. A single word behind a slash is a command of the window (below); a text that only begins with one, such as a path, goes to the commander with a space before it, so that no command of pi runs. |
 | Keys and buttons | Below the box stand only the buttons that something can be done with right now. Escape stops the run; Ctrl+O opens the settings; Ctrl+T goes to the agents and back, and Shift with the arrows moves the line there; Ctrl+C closes at the second press and Ctrl+D on an empty box. |
@@ -337,7 +339,7 @@ same files, so it reads what the other ones keep about their tasks (the owner's 
   (`space.json`).
 - **What it learns:** of the open tasks in the same repository the name of the space, whether it is the same checkout, the branch,
   and the task, role, title, state and changed file names. No screen, conversation, report or question; it cannot command them.
-- **Block:** while a coder or debugger of another commander is in a checkout, `agent_start` (coder, debugger) and `agent_send` to
+- **Block:** while a coder or debugger of another commander is in a checkout, `agent_start` and `agent_reopen` (coder, debugger) and `agent_send` to
   such an agent there ask the user first; the model is told to use a worktree instead. A yes holds for those tasks and is not kept
   across a restart. `branch_add` asks every time, because the branch changes for the other ones too. A worktree and a planner are
   not asked about.
@@ -360,6 +362,7 @@ kept outside the repository.
 | `review_skip` | Leaves out the check of a coder's change and shows the user why (section 4) | the task files | yes |
 | `agent_start` | Starts the pi of a role with a task and the models of that role | `shell run`; before it a fixed `git status` through `shell exec` | yes |
 | `agent_send` | Gives an instruction to one of its agents | the worker extension | yes |
+| `agent_reopen` | Opens a closed agent again under its task, with its conversation (below) | `shell run`; the kept conversation is moved back | yes |
 | `agent_answer` | Allows or refuses one tool call of an agent that waits (section 8) | the worker extension | yes |
 | `agent_stop` | Interrupts or ends one of its agents | the worker extension; `shell kill` when it does not react | yes |
 | `project_facts` | Fixed read-only git questions: status, and the commits with their files, since a task began if wanted. A long answer is cut and says so | `shell exec` | yes |
@@ -368,6 +371,18 @@ kept outside the repository.
 | `branch_add` | Makes a new branch in the home folder and switches to it (section 7) | `shell exec` with a fixed command | yes |
 
 It asks the user by simply writing in its own pane, so there is no tool for that.
+
+### Opening a closed agent again (owner's decision of 2026-12-25)
+
+| Point | Rule |
+|---|---|
+| What comes back | The same task with a new pi that continues the conversation file (`--session`), so reports, commits and checks stay with it. It gets the worker extension, the tools of its role and the first of its models that has a login. |
+| Who decides | The commander calls `agent_reopen`. Plain code asks the user when somebody else than the commander closed the agent. One that the commander closed or that crashed is opened without that question. |
+| Checks | Those of a new start: the limit of agents, one writer per folder, unchecked changes, failures in a row, files that are not committed, other commanders. |
+| Not possible | After 30 days, when the files of the task are removed, or when its conversation, its folder or its worktree is gone. |
+| Orders from before | They are void: the commander adds `reopened` to the notes while no agent is there to write. An `end` that was never taken would close the new pi at once. |
+| Instruction | Plain code puts before it that the agent was closed and has to look at what changed. |
+| Not covered | A conversation that the user has open in a pi of their own at that moment is not noticed; both would write to one file. |
 
 Absent on purpose: a shell, editing or writing files, free `exec`, free `doc set`. Commits are made by the coder, on the
 branch the commander decided on (section 7). A merge of a new branch into the user's branch is done by an agent, and only after the
@@ -484,7 +499,7 @@ talk -> goal and acceptance -> user agrees -> plan -> code -> check -> report
 ### Worktree or not (asked; the details are proposed)
 
 The commander decides which tasks run at the same time. Plain code then holds one rule whatever the model decided: **one agent at a time
-changes a folder**. `agent_start` and `agent_send` refuse a second one. A coder that rests is not in the way of the debugger that checks
+changes a folder**. `agent_start`, `agent_send` and `agent_reopen` refuse a second one. A coder that rests is not in the way of the debugger that checks
 its work. A planner is in the way only while a call runs that it was allowed to change files with, and such a call cannot be allowed while
 another agent works in that folder (section 8).
 

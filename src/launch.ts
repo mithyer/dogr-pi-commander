@@ -123,6 +123,8 @@ export interface AgentStart {
   bridge?: Bridge;
   /** The folders of the plugins that the user switched on for the agents. */
   plugins?: string[];
+  /** The file of the conversation to go on with, for an agent that is opened again. */
+  session?: string;
 }
 
 /**
@@ -155,6 +157,7 @@ export function agentCommand(start: AgentStart, env: Env): string[] {
     ...(plugins.length ? [] : ["--tools", [...agentTools(start.role, start.readOnly), ...(start.bridge?.tools ?? [])].join(",")]),
     ...[...start.prompts, ...(start.bridge ? [start.bridge.prompt] : [])].flatMap((prompt) => ["--append-system-prompt", prompt]),
     ...["--model", start.choice.model, ...(start.choice.thinking ? ["--thinking", start.choice.thinking] : [])],
+    ...(start.session ? ["--session", start.session] : []),
   ];
 }
 

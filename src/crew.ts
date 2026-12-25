@@ -11,13 +11,21 @@ import { pluginsFor } from "./plugins.ts";
 import { type Unchecked, type Work, runsOf, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
 import type { Choice, Limits, Role } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
-import { type Note, type Order, type Report, type Rest, type Task, TaskFolder, lastInstruction, nextOrder, tasksPlace, type Question, openQuestion } from "./tasks.ts";
+import { type Note, type Order, type Report, type Rest, type Task, TaskFolder, lastInstruction, nextOrder, tasksPlace, type Question, openQuestion, sinceOpened } from "./tasks.ts";
 
 /** How long an agent may take to come up, in milliseconds. */
 const START_LIMIT = 30_000;
 
 /** How long an agent may take to close itself before its program is ended, in milliseconds. */
 const END_LIMIT = 6_000;
+
+/** How long an agent that is opened again may give no sign before it counts as gone: its commander was closed in the middle of it. */
+const REOPEN_LIMIT = 2 * START_LIMIT;
+
+/** Stands before the first instruction of an agent that was opened again. */
+const REOPENED =
+  "You were closed and are open again, with your conversation so far. A step that was cut off is not finished. Files, branches and " +
+  "commits may have changed since, also by others: look at what is there before you go on.";
 
 /** How much of a plan the commander reads, in characters. */
 const LONGEST_PLAN = 30_000;
@@ -115,7 +123,8 @@ export interface Changes {
  */
 // TEST:crew.test.ts[planner writes]
 function changesNow(folder: TaskFolder): boolean {
-  const notes = folder.notes();
+  // A call that was cut off when the agent was closed is over, although nobody noted its end.
+  const notes = sinceOpened(folder.notes());
   const last = (kind: Note["kind"]) => notes.findLastIndex((note) => note.kind === kind);
   if (last("before") > last("after")) return true;
   const open = openQuestion(notes);
@@ -189,6 +198,18 @@ export interface StartWanted {
   checks?: string;
   /** What the folder was like before the work. */
   git?: FolderFacts;
+}
+
+/** What the commander asks for when it opens a closed agent again. */
+export interface ReopenWanted {
+  /** The first instruction. */
+  instruction: string;
+  /** The space of the worktree it works in; left out for the home space. */
+  space?: string;
+  /** The models of its task that can be used now, in their order; at least one. */
+  models: Choice[];
+  /** The limits of the user. */
+  limits: Limits;
 }
 
 /** The agents of one space. */
@@ -308,23 +329,87 @@ export class Crew {
   }
 
   /**
-   * Starts the pi of a task that was just written and waits until it takes its instruction.
+   * Makes sure that a closed agent can be opened again, so that nobody is asked anything about one that cannot.
+   *
+   * @param id - the id of its task
+   * @param limits - the limits of the user
+   * @returns who closed it: the commander, somebody else (the user, or whatever closed its terminal), or nobody, when its pi crashed
+   * @throws Error when it is still there, when its conversation or folder is gone, when a limit is reached, or when another agent is
+   *   changing the folder
+   */
+  // TEST:crew.test.ts[reopen]
+  canReopen(id: string, limits: Limits): "commander" | "user" | "nobody" {
+    const kept = this.#find(id);
+    const { role, folder } = kept.task();
+    if (factsOfTask(kept).state !== "gone") throw new Error(`The agent of ${id} is still open. Use agent_send.`);
+    if (!kept.lastSession()) throw new Error(`The conversation of ${id} is not there any more. Start a new agent.`);
+    if (!existsSync(folder)) throw new Error(`The folder ${id} worked in is not there any more: ${folder}. Start a new agent.`);
+    this.room(role, folder, limits);
+    const notes = kept.notes();
+    const from = notes.findLast((note) => note.kind === "reopened")?.orders ?? 0;
+    if (kept.orders().slice(from).some((order) => order.kind === "end")) return "commander";
+    return sinceOpened(notes).some((note) => note.kind === "ended") ? "user" : "nobody";
+  }
+
+  /**
+   * Names the models of a task.
+   *
+   * @param id - its id
+   * @returns the models in their order
+   */
+  modelsOf(id: string): Choice[] {
+    return this.#find(id).task().models;
+  }
+
+  /**
+   * Opens a closed agent again: the same task, with a new pi that goes on with the conversation.
+   *
+   * @param id - the id of its task
+   * @param wanted - the instruction, the space when the folder is a worktree, the models and the limits
+   * @returns the agent, which is working by then
+   * @throws Error when it cannot be opened (see `canReopen`) or when pi does not come up; the task counts as gone then, as before
+   */
+  // TEST:crew.test.ts[reopen]
+  async reopen(id: string, wanted: ReopenWanted): Promise<AgentFacts> {
+    this.canReopen(id, wanted.limits);
+    const kept = this.#find(id);
+    const { terminal: _, ...task } = kept.task();
+    // Everything that can fail comes before the first change.
+    const bridge = bridgeFor(wanted.models, this.#parts.env);
+    const plugins = pluginsFor("agents", this.#parts.env).map((plugin) => plugin.folder);
+    const brief = await this.#brief(task, `${REOPENED}\n\n${wanted.instruction}`);
+    this.#starting.add(id);
+    try {
+      const session = kept.bringBackSession();
+      kept.save({ ...task, models: wanted.models });
+      kept.note({ kind: "reopened", orders: kept.orders().length, at: Date.now() });
+      kept.markSeen({ notes: kept.notes().length, gone: false });
+      return await this.#bringUp(kept, { ...task, ...wanted }, brief, plugins, bridge, session);
+    } finally {
+      this.#starting.delete(id);
+    }
+  }
+
+  /**
+   * Starts the pi of a task that was just written or is opened again, and waits until it takes its instruction.
    *
    * @param kept - the files of the task
-   * @param wanted - what `start` was asked for
+   * @param wanted - where it works and with which models
    * @param brief - the first instruction with what plain code added to it
    * @param plugins - the folders of the plugins that come along
    * @param bridge - the extension its models need, if any
+   * @param session - the conversation to go on with, for an agent that is opened again
    * @returns the facts of the agent
    * @throws Error when pi does not come up; the task counts as gone then
    */
-  // TEST:crew.test.ts[start, broken start]
+  // TEST:crew.test.ts[start, broken start, reopen]
   async #bringUp(
     kept: TaskFolder,
-    wanted: StartWanted,
+    wanted: Pick<StartWanted, "role" | "folder" | "space" | "models">,
     brief: { text: string; reviews?: string[] },
     plugins: string[],
     bridge?: Bridge,
+    session?: string,
   ): Promise<AgentFacts> {
     const { role, folder, space, models } = wanted;
     const { id, reviewer, readOnly } = kept.task();
@@ -335,7 +420,7 @@ export class Crew {
 
     const { pi, extension, env } = this.#parts;
     const prompts = ["agent", reviewer ? "reviewer" : role].map((name) => join(this.#parts.prompts, `${name}.md`));
-    const command = agentCommand({ pi, extension, prompts, role, readOnly, task: kept.path, choice: models[0]!, bridge, plugins }, env);
+    const command = agentCommand({ pi, extension, prompts, role, readOnly, task: kept.path, choice: models[0]!, bridge, plugins, session }, env);
     let terminal: string;
     try {
       terminal = await this.#scope.startAgent(id, role, folder, command, space);
@@ -349,7 +434,7 @@ export class Crew {
     kept.save({ ...kept.task(), terminal });
 
     for (const end = Date.now() + START_LIMIT; Date.now() < end; await wait(200)) {
-      if (kept.notes().some((note) => note.kind === "took")) return factsOfTask(kept);
+      if (sinceOpened(kept.notes()).some((note) => note.kind === "took")) return factsOfTask(kept);
       if (!(await this.#scope.terminalExists(terminal))) break;
     }
     // Its screen says why, for example that the model has no login. It is read before the terminal is closed.
@@ -740,7 +825,7 @@ export class Crew {
   /** Finds a task whose agent is still there. */
   #here(id: string): TaskFolder {
     const folder = this.#find(id);
-    if (factsOfTask(folder).state === "gone") throw new Error(`The agent of ${id} is gone. Start a new one.`);
+    if (factsOfTask(folder).state === "gone") throw new Error(`The agent of ${id} is gone. Open it again with agent_reopen, or start a new one.`);
     return folder;
   }
 }
@@ -759,10 +844,15 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
   const lastAt = (kind: Note["kind"]) => notes.findLastIndex((note) => note.kind === kind);
   const failedModels = notes.flatMap((note) => (note.kind === "model" && !note.back ? [note.after] : []));
   const orders = folder.orders();
-  const { pid, at } = last("started") ?? {};
   const rest = last("rest");
-  // Without a process id the agent is still coming up; `start` watches over that.
-  const gone = folder.seen().gone || lastAt("ended") > lastAt("started") || (pid !== undefined && !processRuns(pid, at));
+  // Whether it is there is told only by what was noted since it was last opened.
+  const now = sinceOpened(notes);
+  const nowAt = (kind: Note["kind"]) => now.findLastIndex((note) => note.kind === kind);
+  const { pid, at } = (now[nowAt("started")] as Extract<Note, { kind: "started" }> | undefined) ?? {};
+  const reopened = last("reopened");
+  // Without a process id the agent is still coming up; `start` and `reopen` watch over that.
+  const never = pid === undefined && reopened !== undefined && Date.now() - reopened.at > REOPEN_LIMIT;
+  const gone = folder.seen().gone || never || nowAt("ended") > nowAt("started") || (pid !== undefined && !processRuns(pid, at));
   // An instruction that was taken after the last rest means that the run is about to begin.
   const justTook = lastInstruction(notes, orders) > lastAt("rest");
   const working = waits(notes, orders) || !rest || lastAt("busy") > lastAt("rest") || justTook;
@@ -774,7 +864,8 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
     title: task.title,
     terminal: task.terminal ?? "",
     folder: task.folder,
-    model: last("model")?.model ?? task.models[0]!.model,
+    // An agent that was opened again began with the first model once more.
+    model: (now[nowAt("model")] as Extract<Note, { kind: "model" }> | undefined)?.model ?? task.models[0]!.model,
     failedModels,
     ...(task.plan ? { plan: task.plan } : {}),
     ...(task.checks ? { checks: task.checks } : {}),

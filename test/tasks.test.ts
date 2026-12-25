@@ -48,6 +48,15 @@ test("sessions: the agent's conversations are kept next to the tasks, and a kept
   writeFileSync(session, "rest");
   folder.keepSessions();
   assert.deepEqual([readFileSync(session, "utf8"), readFileSync(kept, "utf8")], ["rest", "whole"]);
+  // Something stands at the old place, so the kept one is opened where it is.
+  assert.equal(folder.bringBackSession(), kept);
+  rmSync(session);
+  assert.equal(folder.bringBackSession(), session);
+  assert.deepEqual([existsSync(kept), readFileSync(session, "utf8")], [false, "whole"]);
+  // The newest one that was written counts: pi writes no file for a conversation in which nothing was said.
+  folder.note({ kind: "started", pid: 1, session: join(at, "..", "never.jsonl") });
+  assert.equal(folder.bringBackSession(), session);
+  folder.keepSessions();
   folder.remove();
   assert.ok(existsSync(kept), "it outlives the files of its task");
   assert.deepEqual(TaskFolder.all(at), []);

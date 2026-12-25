@@ -47,7 +47,7 @@ export function clean(text: unknown): string {
 }
 
 /** The steps that show in the block of the agent. */
-const BESIDE = new Set(["agent_start", "agent_send", "agent_answer", "agent_stop"]);
+const BESIDE = new Set(["agent_start", "agent_send", "agent_reopen", "agent_answer", "agent_stop"]);
 
 /** The first line of a text. */
 export const firstLine = (text: string) => text.split("\n", 1)[0]!;
@@ -67,6 +67,7 @@ function step(name: string, args: PiRecord): string | undefined {
     project_facts: "Looked at the project",
     agent_start: `Starting a ${clean(role)}: ${clean(title)}`,
     agent_send: `Sending ${clean(task)} a new instruction`,
+    agent_reopen: `Opening ${clean(task)} again`,
     agent_answer: `Answering the question of ${clean(task)}`,
     agent_stop: `Stopping ${clean(task)}`,
     agent_read: `Looking at the screen of ${clean(task)}`,

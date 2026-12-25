@@ -64,6 +64,13 @@ test("latest: the last instruction, the number of answered questions and the new
   assert.deepEqual(latest([]), []);
 });
 
+test("turns: an agent that was opened again, with the instruction it had never taken", () => {
+  const turns = turnsOf([{ kind: "took", order: 0, at: 1 }, ask(1, "made-up"), { kind: "ended" }, { kind: "reopened", orders: 3, at: 2 }], [order("one"), order("two"), { kind: "end" }, order("three")]);
+  assert.deepEqual(turns.map(({ text, word }) => [text, word]), [
+    ...[["one", undefined], ["bash: made-up", "not answered"], ["two", "never taken"], ["Opened again", undefined], ["three", "not taken yet"]],
+  ]);
+});
+
 test("reader: the newest comes first among equals, also with more than nine of a role", (t) => {
   const place = mkdtempSync(join(tmpdir(), "dgrm-exchange-"));
   t.after(() => rmSync(place, { recursive: true, force: true }));
@@ -93,6 +100,10 @@ test("reader: urgent agents come first, a broken task is left out, and nothing i
   const titles = () => reader.read()?.map(({ agent }) => agent.title);
   assert.deepEqual(titles(), ["asks", "works", "rests", "gone"]);
   assert.equal(reader.read(), undefined, "nothing changed");
+  gone.note({ kind: "reopened", orders: 0, at: Date.now() });
+  gone.markSeen({ notes: 1, gone: false });
+  assert.equal(reader.read()?.find(({ agent }) => agent.title === "gone")?.agent.state, "working", "it was opened again");
+  gone.markSeen({ notes: 1, gone: true });
   asks.note({ kind: "answered", id: 1, allow: true, by: "commander" });
   assert.deepEqual(titles(), ["asks", "works", "rests", "gone"]);
   writeFileSync(join(works.path, "task.json"), "{");

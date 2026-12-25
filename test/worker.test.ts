@@ -44,20 +44,27 @@ async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ mo
   if (role === "planner") folder.save({ ...folder.task(), plan: join(folder.path, "plan.md") });
   const crew = new Crew({ key: "x" } as SpaceScope, { pi: "/made-up/pi", extension: "/made-up/worker.ts", prompts: "/made-up", env: state });
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
-  const [program, ...args] = agentCommand(
-    { pi: at("../node_modules/.bin/pi"), extension: at("../extensions/worker.ts"), prompts: [at("../prompts/agent.md"), at("../prompts/coder.md")], role: "coder", task: folder.path, choice: models[0]!, plugins },
-    { PATH: process.env.PATH, PI_CODING_AGENT_DIR: join(dir, "pi") },
-  );
-  // RPC mode is pi without a screen. It stays open like the normal one, and its prompt command counts as typed by a person.
-  const child: ChildProcess = spawn(program!, [...args, "--mode", "rpc"], {
-    cwd: work,
-    env: { HOME: dir, PI_OFFLINE: "1", DOGR_COMMANDER_START_WAIT: "3000", DOGR_COMMANDER_ANSWER_WAIT: "4000" },
-    stdio: ["pipe", "ignore", "pipe"],
-  });
+  /** Starts pi for the task; with the file of a conversation it goes on with that one. */
+  const open = (session?: string): ChildProcess => {
+    const [program, ...args] = agentCommand(
+      { pi: at("../node_modules/.bin/pi"), extension: at("../extensions/worker.ts"), prompts: [at("../prompts/agent.md"), at("../prompts/coder.md")], role: "coder", task: folder.path, choice: models[0]!, plugins, session },
+      { PATH: process.env.PATH, PI_CODING_AGENT_DIR: join(dir, "pi") },
+    );
+    // RPC mode is pi without a screen. It stays open like the normal one, and its prompt command counts as typed by a person.
+    const child: ChildProcess = spawn(program!, [...args, "--mode", "rpc"], {
+      cwd: work,
+      env: { HOME: dir, PI_OFFLINE: "1", DOGR_COMMANDER_START_WAIT: "3000", DOGR_COMMANDER_ANSWER_WAIT: "4000" },
+      stdio: ["pipe", "ignore", "pipe"],
+    });
+    child.stderr!.on("data", (part) => (errors += part));
+    children.push(child);
+    return child;
+  };
   let errors = "";
-  child.stderr!.on("data", (part) => (errors += part));
+  const children: ChildProcess[] = [];
+  const child = open();
   t.after(() => {
-    child.kill("SIGKILL");
+    for (const each of children) each.kill("SIGKILL");
     model.close();
     rmSync(dir, { recursive: true, force: true });
     if (errors) t.diagnostic(errors.slice(0, 600));
@@ -68,7 +75,7 @@ async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ mo
     // The time of a rest is checked nowhere, so it is left out of the comparisons.
     return folder.notes().slice(1).map((note) => (note.kind === "rest" ? (({ at: _, ...others }) => others)(note) as Note : note));
   };
-  return { crew, folder, work, dir, model, child, rest, type: (message: string) => child.stdin!.write(`${JSON.stringify({ type: "prompt", message })}\n`) };
+  return { crew, folder, work, dir, model, child, open, rest, type: (message: string) => child.stdin!.write(`${JSON.stringify({ type: "prompt", message })}\n`) };
 }
 
 const DONE: Answer = { tool: "report", args: { outcome: "done", summary: "made the file", commits: [], checks: [{ command: "ls", passed: true }] } };
@@ -107,6 +114,32 @@ test("report: an instruction is carried out and handed over", async (t) => {
   folder.order({ kind: "instruction", text: "And now the rest." });
   assert.deepEqual((await rest(2)).slice(4).map((note) => note.kind), ["took", "busy", "report", "rest"]);
   assert.match(model.requests[2]!, /Its second line/);
+});
+
+test("reopen: the real pi goes on with the conversation that was kept", async (t) => {
+  const { crew, folder, model, child, open, rest } = await agent(t, [DONE, DONE]);
+  folder.order({ kind: "instruction", text: "The first made-up words." });
+  await rest();
+  child.kill("SIGTERM");
+  await until(() => folder.notes().some((note) => note.kind === "ended"));
+  await until(() => child.exitCode !== null || child.signalCode !== null);
+  folder.keepSessions();
+  const { session, now } = folder.lastSession()!;
+  assert.notEqual(now, session);
+
+  // What `Crew.reopen` does around the terminal. The old order must not reach the new pi.
+  folder.order({ kind: "end" });
+  assert.equal(folder.bringBackSession(), session);
+  folder.note({ kind: "reopened", orders: folder.orders().length, at: Date.now() });
+  open(session);
+  folder.order({ kind: "instruction", text: "The second ones." });
+  await rest(2);
+  assert.match(model.requests[1]!, /The first made-up words[^]*The second ones/);
+  assert.equal(JSON.parse(model.requests[1]!).model, "fake");
+  assert.equal(crew.list()[0]!.state, "report");
+  const started = folder.notes().filter((note) => note.kind === "started");
+  assert.deepEqual(started.map((note) => note.session), [session, session]);
+  assert.match(readFileSync(session, "utf8"), /The first made-up words[^]*The second ones/);
 });
 
 test("refused: a write outside of the folder does not happen and is noted", async (t) => {
