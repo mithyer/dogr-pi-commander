@@ -177,6 +177,18 @@ test("commands: those that leave the task are refused", () => {
   }
 });
 
+test("rtk: the command behind it counts, however it is started", () => {
+  for (const command of [
+    ...["rtk git push", "rtk -v git push origin main", "rtk run git push", "rtk proxy git push", "rtk proxy dgrs shell ls"],
+    ...["rtk err git push", "rtk err 'git push'", "rtk test bash -c 'git push'", "rtk summary \"npm test && git push\"", "npm test && rtk git push"],
+  ]) {
+    assert.equal(outcome("bash", { command }), "refuse", command);
+  }
+  for (const command of ["rtk git status", "rtk ls", "rtk grep 'git push' src", "rtk err npm test", "rtk proxy git log"]) {
+    assert.equal(outcome("bash", { command }), "run", command);
+  }
+});
+
 test("git: what reads and the usual work of a coder run", () => {
   for (const command of [
     "git --version",

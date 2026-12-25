@@ -36,6 +36,13 @@ const WRAPPERS = new Set([
   "chronic",
 ]);
 
+/**
+ * Commands of `rtk` that run what is named behind them. Its other ones are named after the program they run, as in `rtk git push`.
+ * Those of the second list may put the words together again and give them to a shell.
+ */
+const RTK_RUNS = new Set(["run", "bypass", "proxy"]);
+const RTK_SHELLS = new Set(["err", "test", "summary"]);
+
 /** Shells whose `-c` text is checked like a command of its own. */
 const SHELLS = new Set(["sh", "bash", "zsh", "dash"]);
 
@@ -55,7 +62,7 @@ const REMOTE = new Set(["fetch", "pull", "clone", "ls-remote"]);
 /** Every program that is looked at, so that it is also found behind a wrapper. */
 const CHECKED = new Set([
   ...[...STEERING, ...SHELLS, ...MANAGERS, ...NETWORK],
-  ...["git", "gh", "rm", "rmdir", "sudo", "doas", "eval", "rsync", "brew", "security", "crontab", "launchctl"],
+  ...["rtk", "git", "gh", "rm", "rmdir", "sudo", "doas", "eval", "rsync", "brew", "security", "crontab", "launchctl"],
 ]);
 
 /** Places with passwords and keys, below the home folder. No agent reads or writes them, and nobody can allow it. */
@@ -529,18 +536,53 @@ function refuseRemoval(words: string[], folder: string, at: string | undefined):
 }
 
 /**
+ * Finds the command that `rtk` runs. It shortens the output of other programs, and a plugin of pi puts it in front of commands by itself.
+ *
+ * @param words - the words of one command
+ * @param start - the position behind `rtk`
+ * @returns the position of the program, or the text that a shell gets
+ */
+function behindRtk(words: string[], start: number): { at: number; text?: string } {
+  let at = words.findIndex((word, i) => i >= start && !word.startsWith("-"));
+  if (at < 0) return { at: words.length };
+  const kind = words[at]!;
+  if (RTK_SHELLS.has(kind)) {
+    // Whether the words keep their quotes on the way depends on the version, so the text holds both readings.
+    const rest = words.slice(at + 1);
+    return { at, text: `${rest.join(" ")}\n${rest.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" ")}` };
+  }
+  if (!RTK_RUNS.has(kind)) return { at };
+  for (at++; at < words.length; at++) {
+    const word = words[at]!;
+    const joined = /^(?:--command=|-c)([^]+)$/.exec(word)?.[1];
+    if (joined !== undefined) return { at, text: joined };
+    if (word === "-c" || word === "--command") return { at, text: words[at + 1] ?? "" };
+    if (word === "--shell") at++;
+    // One word with spaces in it is a whole command.
+    else if (/\s/.test(word)) return { at, text: words.slice(at).join(" ") };
+    else if (!word.startsWith("-")) return { at };
+  }
+  return { at };
+}
+
+/**
  * Finds where the command really begins, behind variables, words of the shell and programs that start another one.
  *
  * @param words - the words of one command
- * @returns the position of the program, and whether it gets further words from `xargs`
+ * @returns the position of the program, whether it gets further words from `xargs`, and the text when a shell gets one from `rtk`
  */
-function program(words: string[]): { from: number; piped: boolean } {
+function program(words: string[]): { from: number; piped: boolean; inner?: string } {
   let from = 0;
   let piped = false;
   while (from < words.length) {
     const word = words[from]!;
     if (/^\w+=/.test(word) || KEYWORDS.has(word)) {
       from++;
+    } else if (basename(word) === "rtk") {
+      const { at, text } = behindRtk(words, from + 1);
+      if (text !== undefined) return { from, piped, inner: text };
+      if (at >= words.length) break;
+      from = at;
     } else if (WRAPPERS.has(basename(word))) {
       piped ||= basename(word) === "xargs";
       // Options of these programs differ too much to be read, so the first program that is looked at counts.
@@ -652,13 +694,15 @@ function refuseShell(text: string, work: Work, asks: string[], start: string | u
   /** The folders that `pushd` remembered. */
   const stack: (string | undefined)[] = [];
   for (const { words, targets } of splitShell(text)) {
-    const { from, piped } = program(words);
+    const { from, piped, inner } = program(words);
     const name = basename(words[from] ?? "");
     const rest = words.slice(from + 1);
     /** The folder before this command, which its own words start from. */
     const here = at;
     let reason: string | undefined;
-    if (name === "cd" || name === "pushd") {
+    if (inner !== undefined) {
+      reason = refuseShell(inner, work, asks, at);
+    } else if (name === "cd" || name === "pushd") {
       const target = rest.find((word) => !word.startsWith("-")) ?? "~";
       if (name === "pushd") stack.push(at);
       at = at === undefined || target.includes("$") || rest.includes("-") ? undefined : absolute(target, at);
@@ -706,6 +750,28 @@ function refuseShell(text: string, work: Work, asks: string[], start: string | u
     }
   }
   return undefined;
+}
+
+/**
+ * Says why a text is refused as a shell command, whoever would allow it.
+ *
+ * @param text - the text
+ * @param work - the work
+ * @returns the reason, or undefined when nothing in it is refused for good
+ */
+export function refusedCommand(text: string, work: Work): string | undefined {
+  return refuseShell(text, work, []);
+}
+
+/**
+ * Judges reading a file or a folder.
+ *
+ * @param path - the path as written, from the work folder on
+ * @param work - the work
+ * @returns why it is refused or has to be allowed first, or undefined when it may be read
+ */
+export function judgeRead(path: string, work: Work): Verdict | undefined {
+  return judgePath(absolute(path, work.folder), work, false);
 }
 
 /**
