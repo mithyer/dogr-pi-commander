@@ -156,6 +156,8 @@ export interface Ask {
   ask: string;
   /** Set for a planner when the call changes files or may do so. Everybody else changes files anyway. */
   writes?: true;
+  /** Names what the user can allow the commander for good instead of this one call. Without it every call has to be looked at. */
+  always?: string;
 }
 
 /** Why a tool call does not simply run: it is refused for good, or somebody has to allow it first. */

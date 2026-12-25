@@ -6,7 +6,7 @@ import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { Env } from "./backend.ts";
 import { type Verdict, type Work, judge, judgeRead, judgeShell, refusedCommand, within } from "./guard.ts";
-import { type PluginUser, readSettings, settingsFile } from "./roles.ts";
+import { type PluginUser, isToolName, readSettings, settingsFile } from "./roles.ts";
 
 /** Says what stands against one call of a tool that was tried; nothing when it may run. */
 type Check = (input: Record<string, unknown>, work: Work) => Verdict | undefined;
@@ -68,7 +68,7 @@ const strictest = (verdicts: (Verdict | undefined)[]) =>
   verdicts.find((each) => each && "refuse" in each) ?? verdicts.find((each) => each && "writes" in each) ?? verdicts.find(Boolean);
 
 /** Asks about a call of which nobody can tell what it does. A planner changes nothing by itself, so for it that is said as well. */
-const unclear = (ask: string, { role }: Work): Verdict => ({ ask, ...(role === "planner" ? { writes: true as const } : {}) });
+const unclear = (ask: string, { role }: Work): Extract<Verdict, { ask: string }> => ({ ask, ...(role === "planner" ? { writes: true as const } : {}) });
 
 /** A command counts like one of the agent's own shell. What code in another language does cannot be told. */
 const execute: Check = ({ language, code, file, background }, work) => {
@@ -116,6 +116,12 @@ const KNOWN: Record<string, { note: string; free?: Record<string, Check> }> = {
   "pi-retry-plus": { note: "Changes how a run goes on after a failure. dgrm does that, too, so the two can get in each other's way." },
   "billion-context": { note: "Changes the conversation that the model sees. A report can suffer from it." },
 };
+
+/** The tools of pi. A plugin may put its own in the place of one of them. */
+const OF_PI = ["read", "bash", "edit", "write", "grep", "find", "ls"];
+
+/** The plugin that reaches every tool of every MCP server through a few tools of its own. */
+const GATEWAY = "pi-mcp-adapter";
 
 /** Parameters whose text is run as a command by many tools. */
 const COMMANDS = /^(commands?|cmd|code|script)$/i;
@@ -220,6 +226,30 @@ export function listCall(input: Record<string, unknown>): string {
 }
 
 /**
+ * Names what the user would allow for good by allowing calls like this one.
+ *
+ * @param plugin - the plugin
+ * @param tool - the name of the tool
+ * @param input - its parameters
+ * @returns the name, or undefined when every call has to be looked at: a command or code is another one each time, and what stands in
+ *   the place of a tool of pi could read or write any file
+ */
+function lasting({ name }: Plugin, tool: string, input: Record<string, unknown>): string | undefined {
+  if (OF_PI.includes(tool) || commandsIn(input).length) return undefined;
+  let what: string | undefined = tool;
+  if (name === GATEWAY) {
+    // A text in the place of the parameters could hide a command from the line above.
+    if (typeof input.args === "string") return undefined;
+    // Allowing the gateway itself would allow every tool behind it, so the one that is called is named. The plugin looks at the
+    // parameters in this order: with an `action` it would not call the tool that is named beside it.
+    const mode = ["action", "cancelTask", "tool", "connect", "describe", "search"].find((key) => input[key]);
+    if (mode === "tool") what = `${tool}: ${input.server ? `${input.server}/` : ""}${input.tool}`;
+    else if (tool === "mcp") what = mode === "describe" || mode === "search" ? `mcp ${mode}` : undefined;
+  }
+  return isToolName(what) ? what : undefined;
+}
+
+/**
  * Judges a call of a tool that a plugin brought.
  *
  * @param plugin - the plugin
@@ -232,7 +262,7 @@ export function listCall(input: Record<string, unknown>): string {
 export function judgePlugin(plugin: Plugin, tool: string, input: Record<string, unknown>, work: Work): Verdict | undefined {
   if (Object.hasOwn(plugin.free, tool)) return plugin.free[tool]!(input, work);
   // A plugin may put its own tool in the place of one of pi. What is refused there stays refused.
-  if (["read", "bash", "edit", "write", "grep", "find", "ls"].includes(tool)) {
+  if (OF_PI.includes(tool)) {
     const verdict = judge(tool, input, work);
     if (verdict && "refuse" in verdict) return verdict;
   }
@@ -241,5 +271,6 @@ export function judgePlugin(plugin: Plugin, tool: string, input: Record<string, 
     const refuse = refusedCommand(text, work);
     if (refuse) return { refuse };
   }
-  return unclear(`${tool} belongs to the plugin ${plugin.name}, and nobody tried it with these rules.`, work);
+  const always = lasting(plugin, tool, input);
+  return { ...unclear(`${tool} belongs to the plugin ${plugin.name}, and nobody tried it with these rules.`, work), ...(always ? { always } : {}) };
 }

@@ -59,9 +59,26 @@ with an `-e` of its own.
 | Whose tool is it? | pi names the file a tool comes from. A tool from the folder of a plugin is judged as that plugin's, whatever it is called, also when it takes the place of a tool of pi. |
 | Which tools run without a question? | Those in the table `KNOWN`, each with a check of its parameters. A tool belongs there only after it was read and tried: it must not write or hand over files, and a command it runs is judged like one of the agent's own shell. |
 | Everything else | Asked about at every call: the commander decides for its agents, the user for the commander. Texts under a name such as `command` or `code` are judged as commands before that, so that nobody is asked about something that is refused anyway. |
+| Can the user allow a tool for good? | For the commander, yes (below). |
 | Which tools of pi does an agent have then? | The same as before. `--tools` would need the names of the plugin's tools, so with plugins the worker extension switches the others off when the session starts, and the guard refuses them as well. |
 | Order | Plugins are loaded before ours, which therefore sees a call as a plugin changed it. |
 | A plugin that does not load | pi ends before it answers. The start command then becomes a start without plugins, once, and the window says why; the switches stay as they are. An agent that does not start is reported with its screen. |
+
+**Always allow** (asked, 2026-12-25; the limits are ours). The question about a tool that nobody tried has a third button. It allows that
+tool for the commander from then on, with whatever parameters, and the page **Permissions** of `/setting` lists what was allowed and takes
+it back. It counts at once and for every commander on this computer, like all settings; agents ask the commander as before.
+
+| Case | Rule |
+|---|---|
+| What is allowed | One tool of one plugin, in the settings as `"allowed": {"npm:name": ["tool"]}`. It has a key of its own because an older `dgrm`, which can run beside a newer one, refuses unknown values below `plugins`. |
+| `pi-mcp-adapter` | One tool reaches every tool of every MCP server, so what is allowed is the MCP tool that the call names, as `mcp: server/tool`. Installing or connecting a server is asked about every time. |
+| A call with a command or code, also inside of other parameters | No such button, and what was allowed does not count for it: it is another command each time. |
+| A plugin's tool in the place of one of pi, such as `bash` or `write` | No such button |
+| A tool that was tried and asks about something special, such as a page behind a login | No such button |
+| What nobody may allow, such as `git push` | Refused before anybody looks at what was allowed |
+
+- "Yes" stands between "Always allow" and "No", so that one step from the button chosen at first still allows a single call.
+- A call that may run anyway has no limit on its length. That limit is there because the user has to read what they allow.
 
 **`context-mode`** (owner's decision of 2026-12-25). A planner asked 21 times in one task, and 20 of them were commands such as `git log`
 through `ctx_execute`. These calls count like the same command in the agent's own shell now:

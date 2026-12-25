@@ -26,7 +26,7 @@ test("read: what is missing is filled in, and a mistake is named", (t) => {
     ...{ templates: [], slots: { commander: {}, planner: {}, coder: {}, debugger: {} }, roles: NONE, second: [] },
     limits: { agents: 3, rounds: 3, minutes: 30 },
     antigravity: false,
-    plugins: {},
+    plugins: {}, allowed: {},
   });
   writeSettings(file, { template: { model: "a/b" } });
   const templates = [{ id: "m1", model: "a/b" }];
@@ -101,6 +101,25 @@ test("write: a misspelled part, a change that is not an object and a mistake wri
   ];
   for (const change of wrong) assert.throws(() => writeSettings(file, change), /^Error: the change: /, JSON.stringify(change));
   assert.ok(!existsSync(file));
+});
+
+test("allow: a tool is allowed for good and taken back, and only a plain name can be one", (t) => {
+  const file = place(t);
+  const allow = (plugin: unknown, tool: unknown, on: unknown = true) => writeSettings(file, { allow: { plugin, tool, on } }).allowed;
+  assert.deepEqual(readSettings(file).allowed, {});
+  allow("npm:one", "compress");
+  allow("npm:one", "compress");
+  assert.deepEqual(allow("npm:two", "mcp: notes/find"), { "npm:one": ["compress"], "npm:two": ["mcp: notes/find"] });
+  assert.deepEqual(allow("npm:one", "compress", false), { "npm:two": ["mcp: notes/find"] });
+  assert.deepEqual(allow("npm:one", "never there", false), { "npm:two": ["mcp: notes/find"] });
+  for (const [plugin, tool, on] of [["", "x", true], ["npm:one", "two\nlines", true], ["npm:one", "", true], ["npm:one", "x", "yes"]]) {
+    assert.throws(() => allow(plugin, tool, on), /"allow" has to name/);
+  }
+  assert.throws(() => writeSettings(file, { allow: "compress" }), /"allow" has to name/);
+  for (const allowed of [[], { "npm:one": "compress" }, { "npm:one": [1] }]) {
+    writeFileSync(file, JSON.stringify({ allowed }));
+    assert.throws(() => readSettings(file), /allowed/, JSON.stringify(allowed));
+  }
 });
 
 test("write: another writer's temporary file does not get in the way", (t) => {

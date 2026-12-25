@@ -14,7 +14,7 @@ import { RENEWED_VAR, STOP_ALL, takeOver } from "../src/launch.ts";
 import { type Near, around, nameSpace } from "../src/neighbors.ts";
 import { installedPlugins, judgePlugin, listCall, pluginOf } from "../src/plugins.ts";
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
-import { type Choice, ROLES, type Role, debuggerIncomplete, distinct, isModelName, orderFor, readSettings, settingsFile, settingsText } from "../src/roles.ts";
+import { type Choice, ROLES, type Role, debuggerIncomplete, distinct, isModelName, orderFor, readSettings, settingsFile, settingsText, writeSettings } from "../src/roles.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
 import { tasksPlace } from "../src/tasks.ts";
 import { type Worktree, Worktrees } from "../src/worktrees.ts";
@@ -44,6 +44,9 @@ const PLAIN_NAME = /^[\w@./+-]{1,80}$/;
 
 /** The longest call of a plugin's tool that is put to the user; a longer one could hide its end. */
 const LONGEST_CALL = 4_000;
+
+/** The button that allows a tool of a plugin for good. */
+const ALWAYS = "Always allow";
 
 /** How often the logs of the agents are looked at, in milliseconds. This reads small local files and calls no model. */
 const LOOK_EVERY = 1_000;
@@ -495,6 +498,15 @@ export default function commander(pi: ExtensionAPI): void {
   // plugins that the user switched on for the commander. Of these the user allows every call that was not tried with our rules.
   // TEST:extension.test.ts[plugins]
   const plugins = installedPlugins(process.env);
+  /** Tells whether the user allowed a tool for good. The settings are read every time, so that taking it back counts at once. */
+  const allowedForGood = (plugin: string, tool: string): boolean => {
+    try {
+      return readSettings(file).allowed[plugin]?.includes(tool) ?? false;
+    } catch {
+      // With a mistake in the settings the user is asked; `look` shows the mistake.
+      return false;
+    }
+  };
   pi.on("tool_call", async (event, ctx) => {
     const { toolName: name } = event;
     const plugin = pluginOf(plugins, pi.getAllTools().find((each) => each.name === name)?.sourceInfo.path);
@@ -506,9 +518,25 @@ export default function commander(pi: ExtensionAPI): void {
     const verdict = judgePlugin(plugin, name, input, { role: "planner", folder: ctx.cwd, state, pi: process.env.PI_CODING_AGENT_DIR });
     if (!verdict) return undefined;
     if ("refuse" in verdict) return block(`Refused: ${verdict.refuse} Do not work around this.`);
+    const { always } = verdict;
+    if (always && allowedForGood(plugin.id, always)) return undefined;
     if (JSON.stringify(input).length > LONGEST_CALL) return block("Refused: the call is too long to be judged by the user. Make it shorter.");
-    const allow = await ctx.ui.confirm(`${plugin.name}: ${name}`, `${verdict.ask} May the commander call it with this?\n\n${listCall(input)}`);
-    return allow ? undefined : block("The user did not allow this call. Do not try it another way.");
+    const title = `${plugin.name}: ${name}`;
+    const question = `${verdict.ask} May the commander call it with this?`;
+    const no = block("The user did not allow this call. Do not try it another way.");
+    if (!always) return (await ctx.ui.confirm(title, `${question}\n\n${listCall(input)}`)) ? undefined : no;
+    const covers = `"${ALWAYS}" lets every commander on this computer call ${always} from now on, whatever it is called with. /setting takes it back.`;
+    // The window shows the first line as the title. The harmless button is last, and the one beside it allows no more than this call.
+    const answer = await ctx.ui.select(`${title}\n${question}\n\n${covers}\n\n${listCall(input)}`, [ALWAYS, "Yes", "No"]);
+    if (answer === ALWAYS) {
+      try {
+        writeSettings(file, { allow: { plugin: plugin.id, tool: always, on: true } });
+      } catch (error) {
+        // This call is allowed all the same; only the next one is asked about again.
+        ctx.ui.notify(`Could not be saved: ${(error as Error).message}`, "error");
+      }
+    }
+    return answer === ALWAYS || answer === "Yes" ? undefined : no;
   });
 
   /**

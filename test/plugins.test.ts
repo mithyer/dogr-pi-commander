@@ -163,6 +163,34 @@ test("judge: any other tool is asked about, and brings nothing that nobody can a
   assert.equal(outcome(plugin, "constructor"), "ask");
 });
 
+test("always: a tool can be allowed for good, but no command, no tool of pi and no gateway as a whole", () => {
+  const always = (name: string, tool: string, input: Record<string, unknown> = {}) => {
+    const verdict = judgePlugin({ id: `npm:${name}`, name, folder: "/made-up/x", note: "", free: {} }, tool, input, work);
+    assert.ok(verdict && "ask" in verdict, `${tool} is asked about`);
+    return verdict.always;
+  };
+  assert.equal(always("x", "compress", { content: "a" }), "compress");
+  // The next command is another one.
+  assert.equal(always("x", "run", { command: "ls" }), undefined);
+  assert.equal(always("x", "run", { steps: [{ code: "1" }] }), undefined);
+  assert.equal(always("x", "bash", {}), undefined);
+  assert.equal(always("x", "write", { path: "/made-up/app/a" }), undefined);
+  assert.equal(always("x", "two\nlines"), undefined);
+  // One tool behind the gateway is not all of them.
+  const mcp = (input: Record<string, unknown>, tool = "mcp") => always("pi-mcp-adapter", tool, input);
+  assert.equal(mcp({ tool: "find", args: { text: "a" } }), "mcp: find");
+  assert.equal(mcp({ tool: "find", server: "notes" }), "mcp: notes/find");
+  assert.equal(mcp({ tool: "find" }, "mcp__notes"), "mcp__notes: find");
+  assert.equal(mcp({}, "mcp__notes__find"), "mcp__notes__find");
+  assert.equal(mcp({ search: "a" }), "mcp search");
+  // The plugin installs a server here and does not look at the tool.
+  assert.equal(mcp({ action: "install", url: "https://example.com", tool: "find" }), undefined);
+  for (const input of [{}, { connect: "notes" }, { server: "notes" }, { cancelTask: "a", tool: "find" }]) assert.equal(mcp(input), undefined, JSON.stringify(input));
+  assert.equal(mcp({ tool: "run", args: { command: "ls" } }), undefined);
+  assert.equal(mcp({ tool: "run", args: '{"command":"ls"}' }), undefined);
+  assert.equal(mcp({ tool: "find\nYes" }), undefined);
+});
+
 test("judge: a tool belongs to the plugin whose folder it comes from", () => {
   const plugin: Plugin = { id: "npm:x", name: "x", folder: "/made-up/x", note: "", free: {} };
   assert.equal(pluginOf([plugin], "/made-up/x/src/index.ts"), plugin);

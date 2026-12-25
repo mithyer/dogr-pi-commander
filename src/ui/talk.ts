@@ -250,7 +250,10 @@ export class Talk {
             ]
           : (record.options as string[]).map((value) => ({ label: clean(value), reply: answer({ value }) }));
       if (!choices.length) return cancel;
-      this.questions.push({ id, title: clean(record.title), message: clean(record.message), choices });
+      // A choice has no text besides its title, so further lines of that are the message.
+      const title = clean(record.title);
+      const message = method === "confirm" ? clean(record.message) : title.slice(firstLine(title).length).trim();
+      this.questions.push({ id, title: method === "confirm" ? title : firstLine(title), message, choices });
     } else if (method === "notify") {
       this.#notice(clean(record.message), record.notifyType ?? "info");
     } else if (method === "setStatus") {

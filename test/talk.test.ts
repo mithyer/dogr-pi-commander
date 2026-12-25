@@ -68,6 +68,10 @@ test("requests: the harmless button is last, and no dialog asks for text", () =>
   assert.deepEqual(talk.questions.map((question) => question.choices.map(({ label }) => label)), [["Yes", "No"], ["this one", "Do not read"]]);
   assert.deepEqual(talk.questions[0]!.choices[1]!.reply, { type: "extension_ui_response", id: "1", confirmed: false });
   assert.deepEqual(talk.questions[1]!.choices[0]!.reply, { type: "extension_ui_response", id: "2", value: "this one" });
+  // A choice has only a title, so its further lines are the message.
+  talk.apply({ type: "extension_ui_request", id: "4", method: "select", title: "x: note\nMay it?\n\ntext: a", options: ["Yes", "No"] });
+  const { title, message } = talk.questions.pop()!;
+  assert.deepEqual([title, message, talk.questions[1]!.message], ["x: note", "May it?\n\ntext: a", ""]);
   talk.answered(talk.questions[0]!, "No");
   assert.equal(talk.questions.length, 1);
   for (const method of ["input", "editor"]) {

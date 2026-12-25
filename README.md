@@ -169,6 +169,7 @@ it is off at first; each plugin has one switch for the commander and one for its
 |---|---|---|
 | A change counts | For those that start from then on | After a restart, which a button on the page does once nothing is under way |
 | A call that is asked about | The commander allows or refuses it | You do, with a button |
+| "Always allow" | Not there: the commander decides about every call | Allows that tool from then on. The page **Permissions** lists such tools and takes it back |
 
 - These tools were tried with the rules of `dgrm` and run without a question: searching the web and reading pages (`pi-web-access`), and
   finding files and text in the project (`@ff-labs/pi-fff`). A page behind your login, a file of this computer that would be handed to a
@@ -177,6 +178,8 @@ it is off at first; each plugin has one switch for the commander and one for its
   means it may read, and you are asked about the rest. Code in another language is always asked about.
 - Every call of any other tool is asked about first, however harmless it is. What nobody may allow, such as `git push`, is also refused
   in the text of a command that such a tool would run.
+- "Always allow" covers one tool with whatever it is called, for every commander on this computer. Behind `pi-mcp-adapter` it covers one MCP
+  tool, never all of them. A call that carries a command or code has no such button and is asked about every time.
 - The rules look at what a tool is called with, not at what the plugin does. A plugin is a program with your rights: switch on only what
   you trust. This is no sandbox.
 - When a broken plugin keeps pi from starting, the commander starts without plugins and says why.

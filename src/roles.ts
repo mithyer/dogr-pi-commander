@@ -90,6 +90,8 @@ export interface Settings {
   antigravity: boolean;
   /** For whom the user switched which plugins on, by the name pi's settings have for them (see plugins.ts). What is missing is off. */
   plugins: Record<string, Partial<Record<PluginUser, boolean>>>;
+  /** Which tools of which plugins the commander may call without asking the user, because the user allowed them for good. */
+  allowed: Record<string, string[]>;
 }
 
 /** What counts when the user set nothing. */
@@ -104,6 +106,16 @@ const LIMITS: Limits = { agents: 3, rounds: 3, minutes: 30 };
 export function isModelName(model: unknown): model is string {
   // Some providers have names that move to the newest version, written with `~`.
   return typeof model === "string" && /^[\w.][\w.-]*\/[\w.:@/+~-]+$/.test(model);
+}
+
+/**
+ * Tells whether a text can name a tool that is allowed for good. A model may have written it, and the user reads it in a list.
+ *
+ * @param tool - the text
+ * @returns true for one short line without special characters
+ */
+export function isToolName(tool: unknown): tool is string {
+  return typeof tool === "string" && /^[\w.:/@ -]{1,120}$/.test(tool);
 }
 
 /**
@@ -147,7 +159,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 function checked(found: unknown, place: string): Settings {
   const slots: Settings["slots"] = { commander: {}, planner: {}, coder: {}, debugger: {} };
   const roles: Settings["roles"] = { commander: [], planner: [], coder: [], debugger: [] };
-  const settings: Settings = { templates: [], slots, roles, second: [], limits: { ...LIMITS }, antigravity: false, plugins: {} };
+  const settings: Settings = { templates: [], slots, roles, second: [], limits: { ...LIMITS }, antigravity: false, plugins: {}, allowed: {} };
   const wrong = (what: string) => new Error(`${place}: ${what}`);
   // A text or a list would otherwise be spread key by key into the file.
   if (!isRecord(found)) throw wrong("the settings have to be an object.");
@@ -165,6 +177,12 @@ function checked(found: unknown, place: string): Settings {
     const fits = isRecord(use) && Object.entries(use).every(([who, on]) => PLUGIN_USERS.includes(who as PluginUser) && typeof on === "boolean");
     if (!fits) throw wrong(`the plugin "${id}" has to have ${PLUGIN_USERS.join(" or ")} with true or false.`);
     settings.plugins[id] = use as Settings["plugins"][string];
+  }
+  const allowed = found.allowed ?? {};
+  if (!isRecord(allowed)) throw wrong('"allowed" has to be an object.');
+  for (const [id, tools] of Object.entries(allowed)) {
+    if (!Array.isArray(tools) || !tools.every(isToolName)) throw wrong(`what is allowed of the plugin "${id}" has to be a list of tools.`);
+    settings.allowed[id] = tools;
   }
 
   for (const template of templates) {
@@ -257,7 +275,8 @@ export function labelOf(template: Template, all: Template[]): string {
  * @param file - the path
  * @param change - any of: `template` (`{id?, model, thinking?, name?}`: without an id a new one, with an id that one is replaced),
  *   `removeTemplate` (an id), `roles` (per role the places to change; `null` empties a place), `limits` (the ones to change),
- *   `antigravity` (true or false) and `plugins` (per plugin the switches to change)
+ *   `antigravity` (true or false), `plugins` (per plugin the switches to change) and `allow` (`{plugin, tool, on}`: whether the
+ *   commander may call that tool without a question)
  * @returns the settings that count from now on
  * @throws Error when the change or the file has a mistake; nothing is written then
  */
@@ -268,10 +287,10 @@ export function writeSettings(file: string, change: any): Settings {
   const wrong = (what: string) => new Error(`the change: ${what}`);
   if (!isRecord(change)) throw wrong("it has to be an object.");
   // A file may hold parts a newer version wrote; a change may not, a misspelled "role" would look saved and do nothing.
-  const parts = ["template", "removeTemplate", "roles", "limits", "antigravity", "plugins"];
+  const parts = ["template", "removeTemplate", "roles", "limits", "antigravity", "plugins", "allow"];
   const unknown = Object.keys(change).find((key) => !parts.includes(key));
   if (unknown !== undefined) throw wrong(`there is no "${unknown}", only ${parts.join(", ")}.`);
-  const { template, removeTemplate, roles = {}, limits = {}, antigravity, plugins = {} } = change as Record<string, any>;
+  const { template, removeTemplate, roles = {}, limits = {}, antigravity, plugins = {}, allow } = change as Record<string, any>;
   if (!isRecord(roles)) throw wrong('"roles" has to be an object.');
   if (!isRecord(limits)) throw wrong('"limits" has to be an object.');
   if (!isRecord(plugins)) throw wrong('"plugins" has to be an object.');
@@ -301,6 +320,15 @@ export function writeSettings(file: string, change: any): Settings {
     const { [id]: old, ...others } = next.plugins ?? {};
     const switches = Object.entries({ ...old, ...use }).filter(([, on]) => on !== false);
     next.plugins = { ...others, ...(switches.length ? { [id]: Object.fromEntries(switches) } : {}) };
+  }
+  if (allow !== undefined) {
+    const { plugin, tool, on } = isRecord(allow) ? allow : ({} as Record<string, unknown>);
+    if (typeof plugin !== "string" || !plugin || !isToolName(tool) || typeof on !== "boolean") {
+      throw wrong('"allow" has to name a plugin and a tool, with "on" as true or false.');
+    }
+    const { [plugin]: old = [], ...others } = (next.allowed ?? {}) as Record<string, string[]>;
+    const tools = [...old.filter((each) => each !== tool), ...(on ? [tool] : [])];
+    next.allowed = { ...others, ...(tools.length ? { [plugin]: tools } : {}) };
   }
   // The result is checked as a whole: a change can be fine by itself and break what was there, like two equal debugger models.
   const after = checked(next, "the change");

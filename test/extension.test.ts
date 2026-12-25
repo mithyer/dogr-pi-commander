@@ -11,6 +11,7 @@ import { nameSpace } from "../src/neighbors.ts";
 import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
+import { readSettings, writeSettings } from "../src/roles.ts";
 import { crewRig, repository, until } from "./fixture.ts";
 import { agent as answered, lines, session, user } from "./sessions.ts";
 
@@ -69,10 +70,23 @@ test("plugins: the user allows what a plugin of the commander does, and nobody a
   const before = process.env.PI_CODING_AGENT_DIR;
   process.env.PI_CODING_AGENT_DIR = dir;
   t.after(() => (before === undefined ? delete process.env.PI_CODING_AGENT_DIR : (process.env.PI_CODING_AGENT_DIR = before)));
-  const { handlers } = load([["run", join(folder, "index.ts")], ["stray", "/elsewhere/index.ts"]]);
+  // The answer "Always allow" is written into the settings, which must not be those of the user.
+  const settings = join(dir, "commander.json");
+  const own = process.env.DOGR_COMMANDER_CONFIG;
+  process.env.DOGR_COMMANDER_CONFIG = settings;
+  t.after(() => (own === undefined ? delete process.env.DOGR_COMMANDER_CONFIG : (process.env.DOGR_COMMANDER_CONFIG = own)));
+  const { handlers } = load([["run", join(folder, "index.ts")], ["note", join(folder, "index.ts")], ["stray", "/elsewhere/index.ts"]]);
   const asked: string[] = [];
   let allowed = true;
-  const ctx = { cwd: "/made-up/app", ui: { confirm: async (title: string, text: string) => (asked.push(`${title}\n${text}`), allowed) } };
+  /** The button that is pressed when a tool can be allowed for good, and what else the window was told. */
+  let pressed: string | undefined = "Yes";
+  const told: string[] = [];
+  const ui = {
+    confirm: async (title: string, text: string) => (asked.push(`${title}\n${text}`), allowed),
+    select: async (title: string, options: string[]) => (asked.push(`${title}\n[${options.join("|")}]`), pressed),
+    notify: (text: string) => told.push(text),
+  };
+  const ctx = { cwd: "/made-up/app", ui };
   const call = (toolName: string, input: object) => handlers.get("tool_call")!({ toolName, input }, ctx);
   assert.equal(await call("run", { command: "ls" }), undefined);
   assert.match(asked[0]!, /made-up: run[^]*\ncommand: ls$/);
@@ -82,6 +96,30 @@ test("plugins: the user allows what a plugin of the commander does, and nobody a
   assert.match((await call("run", { text: "x".repeat(5_000) })).reason, /too long/);
   assert.equal((await call("stray", {})).block, true);
   assert.equal(asked.length, 2, "what is refused is not put to the user");
+
+  // A tool without a command can be allowed for good. The harmless button is last.
+  assert.equal(await call("note", { text: "a" }), undefined);
+  assert.match(asked[2]!, /^made-up: note\n[^]*every commander on this computer call note from now on[^]*\ntext: a\n\[Always allow\|Yes\|No\]$/);
+  for (pressed of ["No", undefined]) assert.match((await call("note", { text: "a" })).reason, /user did not allow/);
+  assert.equal(asked.length, 5, "a yes counts for one call");
+  pressed = "Always allow";
+  assert.equal(await call("note", { text: "a" }), undefined);
+  pressed = "No";
+  // Nobody has to read it any more, so it may be long.
+  assert.equal(await call("note", { text: "x".repeat(5_000) }), undefined);
+  assert.equal(asked.length, 6);
+  assert.match((await call("note", { text: "a", command: "git push" })).reason, /^Refused/);
+  assert.match((await call("note", { command: "ls" })).reason, /user did not allow/, "a command is asked about all the same");
+  assert.deepEqual(readSettings(settings).allowed, { "npm:made-up": ["note"] });
+  // Taken back in the settings it counts at once.
+  writeSettings(settings, { allow: { plugin: "npm:made-up", tool: "note", on: false } });
+  assert.match((await call("note", { text: "a" })).reason, /user did not allow/);
+  // What cannot be saved counts for this call only, and the user hears of it.
+  writeFileSync(settings, "{");
+  pressed = "Always allow";
+  assert.equal(await call("note", { text: "a" }), undefined);
+  assert.match(told[0]!, /Could not be saved/);
+  assert.equal(told.length, 1);
 });
 
 test("cards: handing out work says what is seen and who gets what", () => {

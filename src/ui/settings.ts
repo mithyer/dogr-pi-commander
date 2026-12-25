@@ -88,7 +88,7 @@ const LIMIT_WIDTH = Math.max(...Object.values(LIMIT_TEXTS).map(({ name }) => nam
 const LIMIT_REST = 4 + 2 + 17;
 
 /** The pages of the settings, in the order of their tabs. */
-const PARTS = { models: "Models", limits: "Limits", plugins: "Plugins", about: "About" };
+const PARTS = { models: "Models", limits: "Limits", plugins: "Plugins", allowed: "Permissions", about: "About" };
 
 /** One of the pages. */
 export type Part = keyof typeof PARTS;
@@ -128,6 +128,7 @@ export class SettingsWindow extends Steps {
       models: () => this.#overview(),
       limits: (width) => this.#limits(width),
       plugins: () => this.#plugins(),
+      allowed: () => this.#allowed(),
       about: () => this.#about(),
     };
     this.begin({
@@ -277,6 +278,28 @@ export class SettingsWindow extends Steps {
     const more = this.#antigravity(settings);
     if (!installed.length && !gone.length && !more.length) rows.push("", grey("  Nothing is installed. Install a plugin with pi, for example: pi install npm:pi-web-access"));
     return [...rows, ...more];
+  }
+
+  /** What the user allowed for good, each with a button that takes it back. */
+  #allowed(): Row[] {
+    const { allowed } = this.#store.read();
+    const installed = this.#store.plugins();
+    const rows: Row[] = [
+      heading("Always allowed"),
+      grey("Tools of plugins that every commander on this computer calls without asking you. Your agents are not affected: the commander decides for them."),
+    ];
+    // In a fixed order: what is allowed next must not move the others.
+    for (const id of Object.keys(allowed).sort()) {
+      const plugin = installed.find((each) => each.id === id);
+      rows.push("", `  ${bold(plugin?.name ?? id)}${plugin ? "" : yellow("  not installed in pi any more")}`);
+      for (const [at, tool] of [...allowed[id]!].sort().entries()) {
+        // As with the templates: buttons right below each other look like one.
+        if (at) rows.push("");
+        rows.push({ lead: `    ${tool.padEnd(34)} `, buttons: [{ label: "Ask me again", press: () => void this.#write({ allow: { plugin: id, tool, on: false } }) }] });
+      }
+    }
+    if (rows.length === 2) rows.push("", grey('  Nothing yet. When you are asked about a tool of a plugin, the button "Always allow" puts it here.'));
+    return rows;
   }
 
   /** The switch for the models of Antigravity. Who neither has them nor uses them sees nothing of it. */

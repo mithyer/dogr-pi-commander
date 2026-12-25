@@ -188,6 +188,27 @@ test("plugins: each has a switch for the agents and one for the commander", (t) 
   assert.ok(!text().includes("two"));
 });
 
+test("permissions: what is allowed for good is listed, and one click takes it back", (t) => {
+  const empty = open(t);
+  empty.page.open("allowed");
+  assert.match(empty.text(), /Nothing yet/);
+
+  const { page, lines, text, click, saved, state } = open(t, JSON.stringify({ allowed: { "npm:two": ["send"], "npm:one": ["note", "find"] } }));
+  state.plugins = [{ id: "npm:one", name: "one", folder: "/made-up/one", note: "", free: {} }];
+  page.open("allowed");
+  // In a fixed order, and what is gone from pi can still be taken back.
+  const order = ["one", "find", "note", "npm:two"].map((name) => lines().findIndex((line) => line.includes(` ${name} `)));
+  assert.deepEqual(order, [...order].sort((a, b) => a - b));
+  assert.ok(order[0]! > 0);
+  assert.match(text(), /npm:two +not installed in pi any more/);
+  click("Ask me again", "note");
+  assert.deepEqual(saved().allowed, { "npm:two": ["send"], "npm:one": ["find"] });
+  click("Ask me again", "send");
+  click("Ask me again", "find");
+  assert.deepEqual(saved().allowed, {});
+  assert.match(text(), /Nothing yet/);
+});
+
 test("antigravity: the switch is there for who has the extension, and says what it takes", (t) => {
   const { page, text, click, saved, state } = open(t);
   page.open("plugins");
@@ -224,14 +245,14 @@ test("window: a settings file with a mistake is named, and a low window follows 
 
 test("tabs: Tab and the arrows go around, a click opens one, and the window keeps its size", (t) => {
   const { lines, text, press, click, state } = open(t, undefined, 30);
-  const TITLES = [/Templates/, /Agents at once/, /Plugins of your pi/, /Where things are kept/];
+  const TITLES = [/Templates/, /Agents at once/, /Plugins of your pi/, /Always allowed/, /Where things are kept/];
   for (const title of [...TITLES, TITLES[0]!]) {
     assert.match(text(), title);
     assert.equal(lines().length, 30);
     press("\t");
   }
   press("\x1b[Z", "\x1b[Z");
-  assert.match(text(), TITLES[3]!);
+  assert.match(text(), TITLES[4]!);
   // About has no button below the tabs, so the keys are on these.
   press(RIGHT, RIGHT);
   assert.match(text(), TITLES[1]!);
