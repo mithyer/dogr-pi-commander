@@ -68,6 +68,9 @@ commander, Ctrl+N (twice) starts a new conversation.
 At the right stands a block for each agent with the newest of what the commander and it said to each other. Click one, or press Ctrl+T and
 choose, to read everything. In a window of less than 100 columns the button "Agents" shows them instead.
 
+It tells the terminal whether it works, waits for you or is done, and it counts as working as long as one of its agents does. A terminal
+that understands the Program Status Protocol (OSC 7501), such as those of Dogr Desktop, can so call you once for all of them.
+
 Then say what you want. A small change goes to one coder; for a larger one a planner writes a plan first and you agree to it before a
 coder starts. Each agent opens in a new tab. Before a coder or a debugger starts next to uncommitted changes or a working agent
 of yours, you are asked. `git push`, other risky commands and git commands that remove commits are refused, and nobody can allow

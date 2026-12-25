@@ -7,7 +7,7 @@ import { basename, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { type Terminal, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { type ProgramStatus, type Terminal, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { readSettings } from "../src/roles.ts";
 import { ModelsPage } from "../src/ui/models.ts";
 import { TaskFolder } from "../src/tasks.ts";
@@ -48,7 +48,11 @@ class Memory implements Terminal {
   clearScreen(): void {}
   setTitle(): void {}
   setProgress(): void {}
-  setProgramStatus(): void {}
+  /** What the window reported about the commander. */
+  readonly statuses: ProgramStatus[] = [];
+  setProgramStatus(status: ProgramStatus): void {
+    this.statuses.push(status);
+  }
   /** Everything that was drawn, without colors and positions. */
   get text(): string {
     return stripTerminalSequences(this.written);
@@ -146,6 +150,23 @@ test("window: a question needs a button, a moment after it appeared", async (t) 
   terminal.press("\r");
   await until(() => terminal.text.includes("Thank you."), "pi was answered");
   assert.deepEqual(answers(), [{ type: "extension_ui_response", id: "q1", confirmed: true }]);
+});
+
+test("window: the terminal is told what the commander does", async (t) => {
+  const { terminal, told, write, tasks } = open(t);
+  const states = () => terminal.statuses.map(({ state }) => state);
+  await until(() => told().length > 1, "pi listens");
+  assert.deepEqual(terminal.statuses, [{ app: "dgrm", state: "idle" }]);
+  write("ask");
+  await until(() => states().at(-1) === "blocked", "the question is reported");
+  assert.deepEqual(terminal.statuses.at(-1), { app: "dgrm", state: "blocked", kind: "question", message: "New branch" });
+  await sleep(600);
+  terminal.press("\r");
+  await until(() => states().at(-1) !== "blocked", "the answer is reported");
+  // An agent works for it, so it is at work although its own turn is over.
+  const folder = TaskFolder.create(tasks, { role: "coder", title: "Export", folder: "/made-up/shop", models: [{ model: "local/strong" }], since: 1 });
+  folder.note({ kind: "started", pid: process.pid });
+  await until(() => states().at(-1) === "working", "the work of the agent is reported");
 });
 
 test("window: starting over needs the key twice; stopping answers the question with the harmless button", async (t) => {

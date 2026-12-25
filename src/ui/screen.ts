@@ -12,6 +12,7 @@ import {
   Markdown,
   matchesKey,
   ProcessTerminal,
+  type ProgramStatus,
   ScrollView,
   type Terminal,
   type TerminalColors,
@@ -465,6 +466,16 @@ export class Screen {
 
   stop(): void {
     this.#tui.stop();
+  }
+
+  /**
+   * Tells the terminal what the commander does. A terminal that does not know such reports gets none, and the end of the window takes
+   * the last one back.
+   *
+   * @param status - the status
+   */
+  report(status: ProgramStatus): void {
+    this.#tui.terminal.setProgramStatus(status);
   }
 
   /** Brings the window up to date with the conversation. */

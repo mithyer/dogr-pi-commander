@@ -200,6 +200,26 @@ without the desktop. The price: it is in English only, and a commander has to ru
 **Checked** on herdr-core with a made-up model, backend and agent: the window draws, a click on a button answers the question, a
 text that begins with a slash reaches the model, and Ctrl+D ends the commander.
 
+**What it tells the terminal** (asked on 2026-12-25): the window reports the state of the commander with the Program Status Protocol
+(OSC 7501, `src/ui/status.ts`), so that Dogr Desktop can show it and send one notification for the commander in place of one for every
+agent. pi in `--mode rpc` reports nothing itself.
+
+| Reported | When |
+|---|---|
+| `blocked` | A question to the user is open in the window |
+| `working` | The commander works, or an agent it directs does: it ends its turn after it handed out work |
+| `done` | It and its agents rest after a run |
+| `error` | Its model failed and no other one went on |
+| `idle` | At the start, after the user interrupted it, and in a new conversation |
+
+- `done` and `error` are reported only after five seconds. The commander rests for a moment between the report of an agent and the turn
+  that reads it, and between a model that failed and the next one.
+- It reports as `dgrm`, not as `pi`. Whoever knows pi would look for its conversation in the folder and could find that of an agent.
+- A question that the commander writes as plain text while agents work is not told apart from work. It counts once all of them rest.
+
+**Checked** on herdr-core 0.1.23 with a stand-in for pi: the core named the program `dgrm` and showed `blocked` while a question was open,
+and `done` five seconds after the answer.
+
 ### Coming back (owner's decision of 2026-12-24)
 
 A space and its commander belong together: what is bound is the **conversation**, not a process that must always run.

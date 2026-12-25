@@ -50,7 +50,7 @@ export function clean(text: unknown): string {
 const BESIDE = new Set(["agent_start", "agent_send", "agent_answer", "agent_stop"]);
 
 /** The first line of a text. */
-const firstLine = (text: string) => text.split("\n", 1)[0]!;
+export const firstLine = (text: string) => text.split("\n", 1)[0]!;
 
 /**
  * Says what a tool call of the commander does.

@@ -11,6 +11,7 @@ import { type Choice, isModelName, readSettings, settingsFile, writeSettings } f
 import { VERSION } from "../version.ts";
 import { ExchangeReader } from "./exchange.ts";
 import { type Renewal, Screen } from "./screen.ts";
+import { StatusReporter } from "./status.ts";
 import { type PiRecord, Talk, clean } from "./talk.ts";
 
 /** How long pi gets to end by itself before it is ended, in milliseconds. */
@@ -184,6 +185,7 @@ export function runUi(
       send(choice.reply);
       talk.answered(question, choice.label);
       screen.update();
+      tellStatus();
     };
     /** Whether the user said something that pi has not begun to work on. */
     let asked = false;
@@ -283,6 +285,14 @@ export function runUi(
       terminal,
     );
 
+    const status = new StatusReporter((now) => screen.report(now));
+    /** Whether an agent of the commander works. */
+    let agentsWork = false;
+    /** Tells the terminal what the commander does now. */
+    const tellStatus = () => {
+      if (!ending) status.update(talk.questions[0]?.title, agentsWork);
+    };
+
     /** Takes the answers that belong to the models page; tells whether it was one. */
     const forModels = (record: PiRecord): boolean => {
       if (record.command === "get_available_models") {
@@ -328,6 +338,8 @@ export function runUi(
           const reply = talk.apply(record);
           if (reply) send(reply);
         }
+        status.take(record);
+        tellStatus();
         screen.update();
         renewWhenIdle();
       }),
@@ -346,7 +358,10 @@ export function runUi(
     const readAgents = () => {
       try {
         const exchanges = reader?.read();
-        if (exchanges) screen.exchanges = exchanges;
+        if (!exchanges) return;
+        screen.exchanges = exchanges;
+        agentsWork = exchanges.some(({ agent }) => agent.state === "working");
+        tellStatus();
       } catch {
         // The folder cannot be read. The commander needs it, too, and says so.
       }
@@ -354,17 +369,19 @@ export function runUi(
     const timers = [setInterval(look, LOOK_EVERY), setInterval(readAgents, READ_EVERY)];
     child.on("error", (error) => {
       timers.forEach(clearInterval);
+      status.stop();
       close();
       reject(error);
     });
     child.on("close", (code, signal) => {
       timers.forEach(clearInterval);
+      status.stop();
       close();
-      const status = code ?? 128 + (signal ? constants.signals[signal] : 0);
+      const result = code ?? 128 + (signal ? constants.signals[signal] : 0);
       // A plugin that does not load ends pi, and without a commander there is no window to switch it off in.
-      if (!ending && status !== 0 && !heard && resume?.without) resume.without(clean(said), screen.draft);
-      else if (!ending && status !== 0 && said) process.stderr.write(`${clean(said)}\n`);
-      resolve(status);
+      if (!ending && result !== 0 && !heard && resume?.without) resume.without(clean(said), screen.draft);
+      else if (!ending && result !== 0 && said) process.stderr.write(`${clean(said)}\n`);
+      resolve(result);
     });
 
     tellTerminal(resume?.argv);
@@ -376,6 +393,7 @@ export function runUi(
     screen.start();
     look();
     readAgents();
+    tellStatus();
     // What an earlier conversation held, when pi goes on with one.
     send({ id: "history", type: "get_messages" });
     askState();
