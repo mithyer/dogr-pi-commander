@@ -383,6 +383,33 @@ test("agent_answer: nothing is allowed unseen, and a pane the user typed into is
   assert.deepEqual(folder.answers(), [{ id: 1, allow: false, reason: "no network" }]);
 });
 
+test("agent_answer: the turn ends with the answer when there was nothing else to do", async (t) => {
+  const { start, call, handlers, tools, ctx, sent, r, scope } = await inSpace(t, {});
+  await start("coder", "work");
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  /** Has the agent ask, waits until the commander is told, and answers. */
+  const ends = async (id: number, between: () => Promise<unknown> = async () => {}) => {
+    const before = sent.length;
+    folder.note({ kind: "ask", question: { id, tool: "bash", what: "curl example.com", reason: "network" }, at: 1 });
+    await until(() => sent.length > before);
+    await between();
+    await call("task_report", { task: "c1" });
+    const result = await tools.get("agent_answer").execute("1", { task: "c1", question: id, allow: true }, undefined, undefined, ctx);
+    assert.match(result.content[0].text, /^Allowed/);
+    folder.note({ kind: "answered", id, allow: true, by: "commander" });
+    return result.terminate === true;
+  };
+  const settled = () => handlers.get("agent_settled")!({ aborted: false }, ctx);
+  assert.equal(await ends(1), true);
+  await settled();
+  // The user wrote something meanwhile and waits for a word.
+  assert.equal(await ends(2, () => handlers.get("input")!({ source: "interactive" })), false);
+  await settled();
+  assert.equal(await ends(3), true);
+  // Without the end of the run the next question is not the only thing it is about.
+  assert.equal(await ends(4), false);
+});
+
 test("tell: a waiting agent is named without the call", () => {
   const line = tell({ agent: { ...agent, asks: { id: 2, tool: "bash", what: "curl evil", reason: "network" } }, question: 2 });
   assert.match(line, /waits until you decide .*question 2.*agent_answer/);

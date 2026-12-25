@@ -315,6 +315,9 @@ export default function commander(pi: ExtensionAPI): void {
     return { scope, crew, trees: new Worktrees(scope, process.env) };
   };
 
+  /** What the model has to deal with in the present run: a question of an agent as `task:number`, everything else as "other". */
+  let errands: string[] = [];
+
   /** Gives the space and its agents. A try that failed is forgotten, so that the next call tries again. */
   // TEST:extension.test.ts[opened later]
   const parts = (): Promise<Parts> => {
@@ -340,6 +343,7 @@ export default function commander(pi: ExtensionAPI): void {
       // Only what starts work is reminded of: opening a commander must not cost by itself.
       if (wake && news.undecided) toDecide.add(news.agent.task);
       const { agent, outcome, late, question } = news;
+      if (wake) errands.push(question === undefined ? "other" : `${agent.task}:${question}`);
       // The content is written for the model; the window of the commander words these facts for the user.
       const details = { task: agent.task, role: agent.role, title: agent.title, state: agent.state, outcome, late, question, wake };
       pi.sendMessage(
@@ -403,6 +407,7 @@ export default function commander(pi: ExtensionAPI): void {
   pi.on("input", async (event) => {
     if (event.source === "extension") return;
     userSpoke = Date.now();
+    errands.push("other");
     hidden.clear();
   });
 
@@ -413,6 +418,7 @@ export default function commander(pi: ExtensionAPI): void {
   // A turn that ends without a decision about a change gets one reminder. The commander stays free to decide either way.
   // TEST:extension.test.ts[reminder]
   pi.on("agent_settled", async (event) => {
+    errands = [];
     if (unanswered || event.aborted || !toDecide.size) return;
     const { crew } = await parts();
     const open = [...toDecide].flatMap((id) => {
@@ -425,7 +431,9 @@ export default function commander(pi: ExtensionAPI): void {
       }
     });
     toDecide.clear();
-    if (open.length) pi.sendMessage({ customType: "agent-news", content: remind(open), display: true }, { triggerTurn: true });
+    if (!open.length) return;
+    errands.push("other");
+    pi.sendMessage({ customType: "agent-news", content: remind(open), display: true }, { triggerTurn: true });
   });
 
   // Without this a short failure of the network would stop the whole work, although the agents go on.
@@ -465,14 +473,14 @@ export default function commander(pi: ExtensionAPI): void {
    * @param name - its name
    * @param description - what the model reads about it
    * @param properties - its parameters; all are needed except those in `optional`
-   * @param run - does the work and returns the text for the model
+   * @param run - does the work and returns the text for the model; with `last` the model has nothing to add and is not called again
    * @param optional - the names of parameters that may be missing
    */
   const tool = (
     name: string,
     description: string,
     properties: Record<string, object>,
-    run: (parts: Parts, params: any, ctx: ExtensionContext) => Promise<string>,
+    run: (parts: Parts, params: any, ctx: ExtensionContext) => Promise<string | { text: string; last: boolean }>,
     optional: string[] = [],
   ) => {
     const required = Object.keys(properties).filter((key) => !optional.includes(key));
@@ -484,7 +492,9 @@ export default function commander(pi: ExtensionAPI): void {
       // A model may ask for a worktree and for the agent in it at once, and the second needs the first.
       executionMode: "sequential",
       async execute(_id, params, _signal, _update, ctx) {
-        return { content: [{ type: "text", text: await run(await parts(), params, ctx) }], details: undefined };
+        const said = await run(await parts(), params, ctx);
+        const { text, last } = typeof said === "string" ? { text: said, last: false } : said;
+        return { content: [{ type: "text", text }], details: undefined, ...(last ? { terminate: true } : {}) };
       },
     });
   };
@@ -789,7 +799,10 @@ export default function commander(pi: ExtensionAPI): void {
         if (!(await mayTouch(agent, ctx))) return `Not allowed: the user keeps ${agent.task} for now.`;
       }
       crew.answer(params.task, params.question, params.allow, params.reason);
-      return `${params.allow ? "Allowed" : "Refused"}. End your turn now unless something else needs you.`;
+      const text = `${params.allow ? "Allowed" : "Refused"}. End your turn now unless something else needs you.`;
+      // When the model was woken for this question alone the turn ends here. A closing sentence for each one only costs.
+      // TEST:extension.test.ts[agent_answer]
+      return { text, last: errands.length === 1 && errands[0] === `${agent.task}:${params.question}` };
     },
     ["reason"],
   );
