@@ -14,9 +14,10 @@ import { SettingsWindow } from "../src/ui/settings.ts";
 import { TaskFolder } from "../src/tasks.ts";
 import { type Resume, asText, records, runUi } from "../src/ui/run.ts";
 import { SEAT_HUES, bold, ink, onBlock, setTerminalColors } from "../src/ui/colors.ts";
-import { Buttons, Card, Transcript, leftWidth } from "../src/ui/screen.ts";
+import { Buttons, Card, Transcript, UpdateLine, leftWidth } from "../src/ui/screen.ts";
 import { Talk } from "../src/ui/talk.ts";
 import { named } from "../src/ui/text.ts";
+import { VERSION } from "../src/version.ts";
 
 /** A terminal that keeps what is written to it and lets a test press keys. */
 class Memory implements Terminal {
@@ -362,7 +363,7 @@ test("window: a newer version takes over when the work is done, unless the user 
     tryNewer: async () => (tried++ ? undefined : "It is made up."),
     renew: (draft) => drafts.push(draft),
   });
-  await until(() => terminal.text.includes("dgrm 99.0.0 is installed. This window still runs"), "the notice is there");
+  await until(() => terminal.text.includes("Update dgrm 99.0.0 is installed."), "the notice is there");
   assert.ok(terminal.text.includes("[ Restart dgrm (Ctrl+R) ]"));
   const press = async (label: string) => {
     terminal.written = "";
@@ -683,4 +684,28 @@ test("transcript: every text begins in the same column, and only steps stand clo
   setTerminalColors({ background: { r: 255, g: 255, b: 255 } });
   // Each block has an empty line of its own above and below its text.
   assert.deepEqual(gaps(), [0, 3, 1, 2, 3, 4, 3, 0]);
+});
+
+test("update line: the button stands behind the text, and a click finds it at every width", () => {
+  let pressed = 0;
+  const line = new UpdateLine(() => pressed++);
+  assert.deepEqual(line.render(100), []);
+  line.renewal = { version: "99.0.0", step: "offered" };
+  for (const [width, lines, said] of [[100, 1, true], [60, 1, false], [40, 2, false]] as const) {
+    const drawn = line.render(width).map(stripTerminalSequences);
+    assert.equal(drawn.length, lines, `${width}`);
+    assert.match(drawn[0]!, /Update dgrm 99\.0\.0 is installed\./);
+    assert.equal(drawn[0]!.includes("still runs"), said);
+    assert.ok(drawn.every((each) => each.length <= width));
+    const y = drawn.length - 1;
+    const x = drawn[y]!.indexOf("Restart dgrm (Ctrl+R)");
+    const before = pressed;
+    line.handleMouse({ type: "click", button: "left", x, y } as any);
+    assert.equal(pressed, before + 1, `${width}`);
+    line.handleMouse({ type: "click", button: "left", x: x - 6, y } as any);
+    assert.equal(pressed, before + 1, "beside it nothing happens");
+  }
+  // The same version starts again only for its plugins, and that is no update.
+  line.renewal = { version: VERSION, step: "waiting" };
+  assert.match(line.render(130).map(stripTerminalSequences).join("\n"), /Plugins The commander starts again to change its plugins\. .*Restarting when done/);
 });

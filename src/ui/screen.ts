@@ -45,6 +45,7 @@ import type { Exchange } from "./exchange.ts";
 import { FRAME, Inset, buttonText, frame, pill, thumbStyle } from "./frame.ts";
 import { logo } from "./logo.ts";
 import { SessionsWindow } from "./sessions.ts";
+import { VERSION } from "../version.ts";
 import { type Renewal, SettingsWindow, type Store, renewLabel, renewText } from "./settings.ts";
 import type { NoticeTone, Steps } from "./steps.ts";
 import type { Entry, Question, Sense, Talk } from "./talk.ts";
@@ -180,6 +181,51 @@ export class Buttons implements Component {
     if (at < 0) return undefined;
     this.#press(at);
     return { handled: true };
+  }
+
+  invalidate(): void {}
+}
+
+/** Says in one line that another version can take over, with the button for it right behind. It is news and no fault, so it is not red. */
+// TEST:ui.test.ts[update line]
+export class UpdateLine implements Component {
+  /** The version it tells about. Without one nothing is drawn. */
+  renewal?: Renewal;
+  readonly #button: Buttons;
+  /** Where the button was drawn. */
+  #at = { x: 0, y: 0 };
+
+  /** @param press - called when the button is pressed */
+  constructor(press: () => void) {
+    this.#button = new Buttons([], press, false);
+  }
+
+  render(width: number): string[] {
+    if (!this.renewal) return [];
+    this.#button.labels = [renewLabel(this.renewal)];
+    // Once it was pressed there is nothing left to do, so the color goes.
+    this.#button.hues = [this.renewal.step === "offered" ? "blue" : "grey"];
+    const [button = ""] = this.#button.render(width);
+    const whole = renewText(this.renewal);
+    // The same version only starts again, for its plugins.
+    const word = pill("blue", this.renewal.version === VERSION ? "Plugins" : "Update");
+    const line = (text: string) => `${word} ${text}`;
+    const fits = (text: string) => visibleWidth(line(text)) + 2 + visibleWidth(button) <= width;
+    // Where there is little room the version that runs is left out before the button gets a line of its own.
+    const short = whole.replace(/ This window .*$/, "");
+    const text = [whole, short].find(fits);
+    if (text !== undefined) {
+      this.#at = { x: visibleWidth(line(text)) + 2, y: 0 };
+      return [`${line(text)}  ${button}`];
+    }
+    // Under the text when there is room: right below the word the two blocks would look like one.
+    const indent = visibleWidth(word) + 1;
+    this.#at = { x: indent + visibleWidth(button) <= width ? indent : 0, y: 1 };
+    return [truncateToWidth(line(short), width, "…"), " ".repeat(this.#at.x) + button];
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    return this.#button.handleMouse({ ...event, x: event.x - this.#at.x, y: event.y - this.#at.y });
   }
 
   invalidate(): void {}
@@ -565,6 +611,8 @@ export class Screen {
   renewal?: Renewal;
   /** Says so above the buttons. */
   readonly #outdated: Component;
+  /** The line inside of it. */
+  readonly #update: UpdateLine;
   readonly #buttons: Buttons;
   /** The buttons in their place. */
   readonly #row: Component;
@@ -633,12 +681,8 @@ export class Screen {
       this.update();
     });
     this.#buttons = new Buttons([], (at) => this.#presses[at]?.(), false);
-    this.#outdated = {
-      render: (width) => {
-        return block("red", wrapTextWithAnsi(bold(ink("red")(renewText(this.renewal!))), Math.max(1, width - 2 * BAR)), width);
-      },
-      invalidate: () => {},
-    };
+    this.#update = new UpdateLine(() => this.#actions.renew());
+    this.#outdated = new Inset(this.#update, BAR - 1);
     this.#settings = new SettingsWindow(store, {
       use: (choice) => this.#actions.use(choice),
       restart: () => {
@@ -756,7 +800,6 @@ export class Screen {
     const { renewal } = this;
     const split = (this.#wasSplit = this.#split());
     const buttons: { label: string; hue?: Hue; press: () => void }[] = [
-      ...(renewal ? [{ label: renewLabel(renewal), hue: "red" as const, press: () => this.#actions.renew() }] : []),
       ...(this.#talk.busy ? [{ label: "Stop (Esc)", hue: "red" as const, press: () => this.#actions.stop() }] : []),
       ...(this.#exchanges.length && !split ? [{ label: "Agents (Ctrl+T)", press: () => this.#goToAgents() }] : []),
     ];
@@ -767,7 +810,12 @@ export class Screen {
     // The newest text must not touch the line with the state.
     this.#bottom.addChild(new Spacer(1));
     this.#bottom.addChild(this.#status);
-    if (renewal) this.#bottom.addChild(this.#outdated);
+    this.#update.renewal = renewal;
+    if (renewal) {
+      // Its word must not touch the one of the state.
+      this.#bottom.addChild(new Spacer(1));
+      this.#bottom.addChild(this.#outdated);
+    }
     this.#bottom.addChild(this.#box);
     this.#bottom.addChild(this.#row);
     if (!this.#exchanges.length) this.#atAgents = false;

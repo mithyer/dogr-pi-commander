@@ -293,7 +293,7 @@ under it, and several commanders of different spaces can run at once. So nothing
 |---|---|
 | Files | `install.sh` gives every version a folder and points the link `current` at the newest; `dgrm` on the `PATH` leads through it. |
 | Who uses a version | `dgrm` and every agent leave a file named after their process id in `users` of the version they run from. Their names in `ps` do not tell: pi sets its own. An older version goes when none of these processes runs. |
-| Notice | The window reads the installed version every five seconds, without the network, and shows a red line and the button "Restart dgrm (Ctrl+R)" when it is newer. An older installed version is no news. |
+| Notice | The window reads the installed version every five seconds, without the network, and shows one line above the box, with the button "Restart dgrm (Ctrl+R)" in it, when it is newer. It is blue: news, not a fault (asked, 2026-12-25). An older installed version is no news. |
 | Restart | The new version is tried first (`dgrm --check` with the same Node.js); when it does not start, the old one stays and says why. While the commander works or a question is open the button waits, and a second press takes it back. |
 | The change | The window closes pi, gives the space back and becomes the new version (`execve`): the same process in the same terminal. `handover.json`, next to the tasks, carries the text that was not sent. |
 | After it | The agents never stopped. News that came during the change wakes the commander, other than after an ordinary start, which only shows it. |
