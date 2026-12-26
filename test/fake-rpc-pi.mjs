@@ -18,7 +18,7 @@ if (process.env.FAKE_BROKEN && process.argv.includes(process.env.FAKE_BROKEN)) {
 note({ args: process.argv.slice(2), renewed: process.env.DOGR_COMMANDER_RENEWED });
 let rest = "";
 /** Opens a card of an extension. */
-const card = () => send({ type: "extension_ui_request", id: "q1", method: "confirm", title: "New branch", message: "Switch anyway?" });
+const card = (title = "New branch") => send({ type: "extension_ui_request", id: "q1", method: "confirm", title, message: "Switch anyway?" });
 /** Ends the tool call with which the commander asks the user. */
 const askUser = () => {
   const option = (label) => ({ label, what: `It is ${label}.`, pros: ["good"], cons: ["bad"] });
@@ -64,6 +64,8 @@ process.stdin.on("data", (piece) => {
     else if (record.type === "extension_ui_response") say("Thank you.");
     else if (record.type === "prompt" && record.message === "ask") {
       card();
+    } else if (record.type === "prompt" && record.message === "ask after failures") {
+      card("Several failures");
     } else if (record.type === "prompt" && record.message === "ask later") {
       later(card);
     } else if (record.type === "prompt" && record.message === "ask me") {

@@ -10,6 +10,10 @@ export const LEAVE = "Leave them and ";
 /** The button that keeps every conversation of the user unread. The others of that question name one each, the newest first. */
 export const NOT_READ = "Do not read";
 
+/** The title of the question whether the work goes on after too many failures. It always waits for the user: nothing else stops agents that
+ * fail again and again. */
+export const FAILURES = "Several failures";
+
 /** How the message begins with which the window answers the form in place of the user. */
 const ALONE = "[note of dgrm, not a message of the user] The user did not answer this form";
 
@@ -27,11 +31,14 @@ export interface Wait {
 /**
  * Finds the button that agrees to a question and to nothing beyond it: never one that allows something for good or for the session.
  *
+ * @param title - the title of the question
  * @param labels - what stands on the buttons
- * @returns the number of the button, or undefined when none of them is known to agree, as in a question of a plugin
+ * @returns the number of the button, or undefined when the question waits for the user: the one about failures, and one with no button that
+ *   is known to agree, as in a question of a plugin
  */
 // TEST:unattended.test.ts[agreesAt]
-export function agreesAt(labels: string[]): number | undefined {
+export function agreesAt(title: string, labels: string[]): number | undefined {
+  if (title === FAILURES) return undefined;
   const at = labels.findIndex((label) => label === YES || label.startsWith(LEAVE));
   if (at >= 0) return at;
   return labels.length > 1 && labels.at(-1) === NOT_READ ? 0 : undefined;

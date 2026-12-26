@@ -883,7 +883,7 @@ export class Screen {
       this.#counter = undefined;
     }
     const wait = (card || form) && this.#unattended()?.[card ? "confirmations" : "form"];
-    const at = card && agreesAt(card.question.choices.map(({ label }) => label));
+    const at = card && agreesAt(card.question.title, card.question.choices.map(({ label }) => label));
     const about = card ? (at === undefined ? undefined : card.question) : form && this.#talk.asked;
     const left = this.#countdown.look(about, wait || { on: false, seconds: 0 });
     const anew = "A key or the mouse starts the time anew.";

@@ -248,6 +248,20 @@ test("unattended: the form is sent with the advice, but not while the user has p
   await until(() => terminal.statuses.at(-1)?.state !== "blocked", "nobody is waited for any more");
 });
 
+test("unattended: whether the work goes on after failures waits for the user", async (t) => {
+  const { terminal, told, write, settings } = open(t);
+  attend(settings, { confirmations: { on: true, seconds: 1 } });
+  await until(() => told().length > 1, "pi listens");
+  write("ask after failures");
+  await until(() => terminal.text.includes("Several failures"), "the question is drawn");
+  await sleep(2_500);
+  assert.deepEqual(ofType(told, "extension_ui_response"), []);
+  assert.ok(!terminal.text.includes("Without you"), "no time is shown");
+  terminal.press("\x1b");
+  await until(() => ofType(told, "extension_ui_response").length > 0, "the user answers");
+  assert.equal(ofType(told, "extension_ui_response")[0].confirmed, false);
+});
+
 test("unattended: what the user begins in the window waits for the user", async (t) => {
   const { terminal, told, write, settings } = open(t);
   attend(settings, { confirmations: { on: true, seconds: 1 } });

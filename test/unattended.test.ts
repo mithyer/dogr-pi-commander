@@ -2,18 +2,20 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Countdown, LEAVE, NOT_READ, YES, agreesAt, clock, duration } from "../src/unattended.ts";
+import { Countdown, FAILURES, LEAVE, NOT_READ, YES, agreesAt, clock, duration } from "../src/unattended.ts";
 
 test("agreesAt: the button that goes on, and never one that allows more than this once", () => {
-  assert.equal(agreesAt([YES, "No"]), 0);
-  assert.equal(agreesAt(["Always allow", YES, "No"]), 1);
-  assert.equal(agreesAt(["Allow this session", YES, "No"]), 1);
-  assert.equal(agreesAt(["Commit, then start", `${LEAVE}start`, "Do not start"]), 1);
-  assert.equal(agreesAt([`${LEAVE}start`, "Do not start"]), 0);
-  assert.equal(agreesAt(["1. newest", "2. older", NOT_READ]), 0);
+  assert.equal(agreesAt("made-up", [YES, "No"]), 0);
+  assert.equal(agreesAt("made-up", ["Always allow", YES, "No"]), 1);
+  assert.equal(agreesAt("made-up", ["Allow this session", YES, "No"]), 1);
+  assert.equal(agreesAt("made-up", ["Commit, then start", `${LEAVE}start`, "Do not start"]), 1);
+  assert.equal(agreesAt("made-up", [`${LEAVE}start`, "Do not start"]), 0);
+  assert.equal(agreesAt("made-up", ["1. newest", "2. older", NOT_READ]), 0);
   // A question of a plugin: nobody knows which of its buttons does what.
-  assert.equal(agreesAt(["Delete all", "Cancel"]), undefined);
-  assert.equal(agreesAt([NOT_READ]), undefined);
+  assert.equal(agreesAt("made-up", ["Delete all", "Cancel"]), undefined);
+  assert.equal(agreesAt("made-up", [NOT_READ]), undefined);
+  // Only the user lets the work go on after too many failures.
+  assert.equal(agreesAt(FAILURES, [YES, "No"]), undefined);
 });
 
 test("times: seconds and minutes as they are read", () => {

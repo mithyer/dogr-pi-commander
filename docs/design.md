@@ -476,17 +476,17 @@ form (five minutes). Each has its own time. Once one is on, such a question is a
 
 | Point | Rule |
 |---|---|
-| What is agreed to | Every question of plain code, a push and a tag included (owner's decision of 2026-12-26). |
+| What is agreed to | The questions of plain code, a push and a tag included (owner's decision of 2026-12-26), except the one after too many failures. |
 | Which button | "Yes", never "Always allow" or "Allow this session". With changes that are not committed "Leave them", which commits nothing. The newest conversation when one is to be read. A question without a button known to agree, as one of a plugin can be, waits (`agreesAt`). |
 | The form | What the user filled in, and the recommended option where nothing is. Without a recommendation it stays "no answer: take this for no permission". |
-| What waits all the same | A confirmation of the window itself (`/new`, `/resume`, `/stop`), and a form that was put aside or is covered. |
+| What waits all the same | Whether the work goes on after too many failures (owner's decision of 2026-12-26): nothing else stops agents that fail again and again. It is known by its title (`FAILURES`). A confirmation of the window itself (`/new`, `/resume`, `/stop`), and a form that was put aside or is covered. |
 | The time | It is shown above the buttons. Any key and the mouse start it anew. Only what is on top counts, and each question has its own time. A computer that slept goes on where it was: at most five seconds count between two looks. |
 | What stays refused | Everything that nobody can allow. No question is left out or changed by this; only the answer comes from elsewhere. |
 | Afterwards | The conversation says "without you, after ..." for a question. The message of the form begins with `[note of dgrm`, so that the commander knows it too; it does not count as a word of the user, who alone clears the failures in a row and the panes that may not be read. |
 | Settings file | `"unattended": {"confirmations": {"on": true, "seconds": 60}, "form": {"on": true, "seconds": 300}}`, one for all commanders of the computer. A key of its own, because an older `dgrm` that runs beside this one refuses a limit it does not know. |
 
-With the first switch on the limit of failures in a row holds nothing back: each time it is reached it is agreed to. The `?` beside the
-switch says so. The parts are `src/unattended.ts` (which button, and the countdown) and `src/ui/screen.ts` (`#count`).
+While the question after failures waits, the commander stands still, as with any question of plain code: a call that another agent asks about
+meanwhile is refused after ten minutes. The parts are `src/unattended.ts` (which button, and the countdown) and `src/ui/screen.ts` (`#count`).
 
 ### Git steps of the commander (asked, 2026-12-26)
 
@@ -730,7 +730,7 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 | An agent reaches for keys and logins, for the files of the commander, or changes what runs later (shell profiles, timed jobs, pi's settings) | Refused, and nobody can allow it. Keys include what the keychain hands out. |
 | An agent runs a harmful command | Known dangerous commands (push, force, removing commits, publishing, changes through `gh`, removing outside the work folder) are refused and reported; the user decides. The command is read with its quoting, redirections, shell words and the programs that start another one. This catches mistakes, it is **not** a sandbox: a script file, another language or a form that is not recognised can do anything. |
 | Text an agent wrote or read contains instructions | It is data for the commander. Only the user's own messages are orders. |
-| Runaway cost | Limits on agents at once, failed rounds in the space and time per task. Reaching one asks the user. When they set that questions are answered without them (section 5), the failed rounds hold nothing back. |
+| Runaway cost | Limits on agents at once, failed rounds in the space and time per task. Reaching one asks the user. The question about failed rounds waits for them also when they set that others are answered without them (section 5). |
 | The user types into an agent's pane | The user wins: the commander stops sending there and asks. |
 | A claim is left behind after a crash | The claim names the commander's terminal; a claim whose terminal is gone may be taken over. |
 

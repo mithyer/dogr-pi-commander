@@ -94,10 +94,10 @@ const WAITING_TEXTS: Record<Waiting, { name: string; about: string }> = {
   confirmations: {
     name: "Confirmations: agree",
     about:
-      'The answer is the one that lets the work go on: "Yes", but never "Always allow". It counts for every question of the program: a push, which ' +
-      "nobody can take back, a commit, a call of a plugin, going on with an agent after you typed into its pane, and going on after failed " +
-      "reports, so nothing keeps the agents from using up your models then. Changes that are not committed are left as they are. When you are asked which conversation may be read, it is the newest. " +
-      "What is refused without asking you stays refused, and what you begin yourself, such as /new, waits for you.",
+      'The answer is the one that lets the work go on: "Yes", but never "Always allow". It counts for the questions of the program: a push, which ' +
+      "nobody can take back, a commit, a call of a plugin, or going on with an agent after you typed into its pane. Changes that are not " +
+      "committed are left as they are. When you are asked which conversation may be read, it is the newest. Whether the work goes on after " +
+      "failed reports always waits for you, and so does what you begin yourself, such as /new. What is refused without asking you stays refused.",
   },
   form: {
     name: "Questions in the form: take the advice",

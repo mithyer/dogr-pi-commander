@@ -19,7 +19,7 @@ import { installedPlugins, judgePlugin, listCall, pluginOf } from "../src/plugin
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
 import { purpose, purposeIn } from "../src/purpose.ts";
 import { ASK_PARAMETERS, ASK_USER, checkQuestions } from "../src/questions.ts";
-import { LEAVE, NOT_READ, YES, isAlone } from "../src/unattended.ts";
+import { FAILURES, LEAVE, NOT_READ, YES, isAlone } from "../src/unattended.ts";
 import { type Choice, ROLES, type Role, debuggerIncomplete, distinct, isModelName, orderFor, readSettings, settingsFile, settingsText, writeSettings } from "../src/roles.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
 import { differences, snapshot } from "../src/snapshot.ts";
@@ -348,7 +348,7 @@ export default function commander(pi: ExtensionAPI): void {
   const mayGoOn = async (crew: Crew, ask: Ask): Promise<(() => void) | undefined> => {
     const failed = crew.failedRounds(userSpoke);
     if (failed < readSettings(file).limits.rounds) return () => {};
-    if (!(await ask("Several failures", `${failed} results in a row are failures. Let the agents go on?`))) return undefined;
+    if (!(await ask(FAILURES, `${failed} results in a row are failures. Let the agents go on?`))) return undefined;
     const at = Date.now();
     return () => void (userSpoke = Math.max(userSpoke, at));
   };

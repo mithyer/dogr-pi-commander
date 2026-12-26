@@ -235,6 +235,7 @@ test("unattended: both switches are off at first, and the time is set beside the
   assert.match(row(second), /after 10 s/);
   click("?", first);
   assert.match(text(), /a push, which nobody can take back/);
+  assert.match(text().replace(/[│\s]+/g, " "), /after failed reports always waits for you/);
   // The keys are on the question mark still; the switch is the first button of the row.
   press("\x1b[D", ENTER);
   assert.equal(saved().unattended.confirmations.on, true);

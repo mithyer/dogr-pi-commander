@@ -221,12 +221,13 @@ Every question waits until you answer it. If you want the work to go on while yo
 
 | Switch | What happens after the time |
 |---|---|
-| Confirmations | The answer is the one that lets the work go on: "Yes", but never "Always allow". This covers **every** question of the program, also a push, a commit and going on after failed reports. Changes that are not committed are left as they are |
+| Confirmations | The answer is the one that lets the work go on: "Yes", but never "Always allow". This covers the questions of the program, **also a push** and a commit. Changes that are not committed are left as they are |
 | Questions in the form | The form is sent with what you filled in and otherwise with what the commander recommends. Where it recommends nothing, it decides itself, but may not take that for a permission |
 
 The time that is left stands above the buttons, and any key or the mouse starts it anew. The conversation shows what was answered without
-you. What is refused without asking you stays refused. Questions about what you begin yourself, such as `/new`, and a form that you put
-aside wait for you. Think of the cost: with the first switch on, nothing stops agents that fail again and again.
+you. What is refused without asking you stays refused. Some questions always wait for you: whether the work goes on after several failed
+reports, so that agents that fail again and again do not use up your models, what you begin yourself, such as `/new`, and a form that
+you put aside.
 
 In the settings file it is `"unattended": {"confirmations": {"on": true, "seconds": 60}, "form": {"on": true, "seconds": 300}}`.
 
