@@ -89,7 +89,7 @@ that understands the Program Status Protocol (OSC 7501), such as those of Dogr D
 Then say what you want. A small change goes to one coder; for a larger one a planner writes a plan first and you agree to it before a
 coder starts. Each agent opens in a new tab. Before a coder or a debugger starts next to uncommitted changes, you choose
 once whether to commit them first or to leave them; next to a working agent of yours the task gets a worktree. Every question begins
-with what the step is for. `git push`, other risky commands and git commands that remove commits are refused, and nobody can allow
+with what the step is for. A `git push` of an agent, other risky commands and git commands that remove commits are refused, and nobody can allow
 reaching for keys and logins. Git commands beyond the usual work, such as amend, rebase, reset, switching or merging branches, wait
 for the commander.
 Reading or writing outside the folder and using the network wait until the commander allows the call;
@@ -103,6 +103,10 @@ where you ran `dgrm` does not reach the agents: log in with `/login` in pi, or s
 The coder commits on the branch that is checked out, or on a new one the commander agreed on with you. Tasks that change files at the
 same time get a worktree each, except the first: a folder `~/.dogr/worktrees/<repository>/<branch>` with a branch of its own. The
 commander asks before such a branch is merged and removes the folder afterwards; the branch stays.
+
+Small git steps the commander takes itself, without an agent: push a branch or a tag, commit files that are left over, fetch and move
+forward, switch the branch and make a tag. Before each push and each commit you see the commits or files and decide. It never forces a
+push and never merges.
 
 ### Checks
 

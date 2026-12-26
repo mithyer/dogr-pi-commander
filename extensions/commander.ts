@@ -19,6 +19,7 @@ import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
 import { purpose, purposeIn } from "../src/purpose.ts";
 import { type Choice, ROLES, type Role, debuggerIncomplete, distinct, isModelName, orderFor, readSettings, settingsFile, settingsText, writeSettings } from "../src/roles.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
+import { differences, snapshot } from "../src/snapshot.ts";
 import { tasksPlace } from "../src/tasks.ts";
 import { Uncommitted } from "../src/uncommitted.ts";
 import { type Worktree, Worktrees } from "../src/worktrees.ts";
@@ -46,8 +47,40 @@ interface Parts {
 /** Every tool the commander has. Adding one that changes anything means updating the tool table in docs/design.md. */
 const TOOLS = new Set([
   ...["space_status", "project_facts", "agent_start", "agent_send", "agent_reopen", "agent_answer", "agent_stop", "agent_read", "task_report"],
-  ...["worktree_add", "worktree_remove", "branch_add", "review_skip", "pane_read"],
+  ...["worktree_add", "worktree_remove", "branch_add", "branch_switch", "review_skip", "pane_read"],
+  ...["git_commit", "git_push", "git_pull", "tag_add"],
 ]);
+
+/** The longest message of a commit or tag. The user has to be able to read it. */
+const LONGEST_MESSAGE = 4_000;
+
+/**
+ * Lists names for a question, each in a line of its own, and says how many are left out.
+ *
+ * @param names - the names
+ * @returns the lines
+ */
+// TEST:git.test.ts[listed]
+export function listed(names: string[]): string[] {
+  const lines = names.slice(0, MOST_NAMED).map((each) => `- ${oneLine(each)}`);
+  return names.length > lines.length ? [...lines, `- and ${names.length - lines.length} more`] : lines;
+}
+
+/**
+ * Checks the message of a commit or tag. The user reads it in a question, so nothing in it may hide or move text.
+ *
+ * @param message - the message
+ * @returns the message without space around it
+ * @throws Error when it is empty, too long or has control characters
+ */
+// TEST:git.test.ts[commit]
+function messageOf(message: string): string {
+  const text = message.trim();
+  if (!text) throw new Error("The message is empty.");
+  if (text.length > LONGEST_MESSAGE) throw new Error(`The message is longer than ${LONGEST_MESSAGE} characters.`);
+  if (/[^\P{C}\n]/u.test(text)) throw new Error("The message has characters that cannot be shown.");
+  return text;
+}
 
 /** The most file names that a line about a change holds. */
 const NAMED_FILES = 8;
@@ -371,14 +404,12 @@ export default function commander(pi: ExtensionAPI): void {
       if (!open) return undefined;
       const { files, inside } = open;
       const branch = (await scope.folderFacts(folder))?.branch;
-      const named = files.slice(0, MOST_NAMED).map((each) => `- ${oneLine(each)}`);
-      if (files.length > named.length) named.push(`- and ${files.length - named.length} more`);
       const [commit, leave, stop] = [`Commit, then ${verb}`, `Leave them and ${verb}`, `Do not ${verb}`];
       // Without a branch a commit would soon be hard to find.
       const offers = files.length > 0 && branch !== undefined;
       const text = [
         ...["Uncommitted changes", about, ""],
-        ...(files.length ? [`These files in ${folder} have changes that are not committed:`, ...named] : []),
+        ...(files.length ? [`These files in ${folder} have changes that are not committed:`, ...listed(files)] : []),
         ...(inside.length ? [`Changes inside of submodules, which a commit here cannot take: ${inside.map(oneLine).join(", ")}`] : []),
         ...(files.length || inside.length ? [] : [`Git cannot tell what is not committed in ${folder}.`]),
         "",
@@ -718,6 +749,32 @@ export default function commander(pi: ExtensionAPI): void {
     return top !== undefined && !existsSync(join(top, ".gitmodules"));
   };
 
+  /**
+   * Makes sure that the files of a folder may change under whoever works there: refused while an agent of this commander does, and the
+   * user is asked when somebody else does.
+   *
+   * @param parts - the space with its agents
+   * @param folder - the folder
+   * @param ask - asks the user
+   * @param title - the title of the question
+   * @param step - what happens after a yes, such as "Switch x to y"
+   * @returns whether it may
+   * @throws Error while an agent of this commander changes the folder
+   */
+  // TEST:extension.test.ts[branch]
+  const mayMove = async ({ scope, crew }: Parts, folder: string, ask: Ask, title: string, step: string): Promise<boolean> => {
+    crew.oneWriter(folder);
+    const working = await usersAt(scope, folder);
+    // Asked each time: a yes to share the folder is no yes to another branch.
+    const others = (await writersThere(scope, folder)).length;
+    // Asked by plain code: the files change under the hands of whoever works there.
+    const reasons = [
+      ...(others ? [`${others} agent(s) of another commander work in this checkout; its files change for them too.`] : []),
+      ...(working ? [`${working} agent(s) of yours are working there.`] : []),
+    ];
+    return reasons.length === 0 || ask(title, `${reasons.join(" ")} ${step} anyway?`);
+  };
+
   /** The parameter that names an agent. */
   const task = { type: "string", description: "The id of the agent's task, for example c1" };
 
@@ -919,23 +976,13 @@ export default function commander(pi: ExtensionAPI): void {
       "one of your agents changes the folder.",
     { ...newBranch, why },
     async (parts, params, ctx) => {
-      const { scope, crew } = parts;
+      const { scope } = parts;
       const git = await scope.folderFacts(ctx.cwd);
       if (!git) throw new Error("Your folder is in no git repository.");
-      crew.oneWriter(ctx.cwd);
       const about = purpose(`switch ${ctx.cwd} to the new branch ${params.branch}`, params.why);
       const ask = asking(ctx, about);
-      const working = await usersAt(scope, ctx.cwd);
-      // Asked each time: a yes to share the folder is no yes to another branch.
-      const others = (await writersThere(scope, ctx.cwd)).length;
-      // Asked by plain code: the files change under the hands of whoever works there.
-      const reasons = [
-        ...(others ? [`${others} agent(s) of another commander work in this checkout; its branch changes for them too.`] : []),
-        ...(working ? [`${working} agent(s) of yours are working there.`] : []),
-      ];
-      if (reasons.length) {
-        const go = await ask("New branch", `${reasons.join(" ")} Switch ${ctx.cwd} to the new branch ${params.branch} anyway?`);
-        if (!go) return "Not made: the user does not want to switch the branch now. Ask how to go on.";
+      if (!(await mayMove(parts, ctx.cwd, ask, "New branch", `Switch ${ctx.cwd} to the new branch ${params.branch}`))) {
+        return "Not made: the user does not want to switch the branch now. Ask how to go on.";
       }
       const held = await settle(parts, ctx.cwd, ctx, about, "switch");
       if (held) return `Not made: ${held}`;
@@ -943,6 +990,143 @@ export default function commander(pi: ExtensionAPI): void {
       return `${ctx.cwd} is on the new branch ${params.branch} now. Before it was on ${git.branch ?? "no branch"}${git.commit ? `, at ${git.commit}` : ""}.`;
     },
     ["base"],
+  );
+
+  tool(
+    "branch_switch",
+    "Switches your folder to a branch that exists, here or on the remote. It is refused while one of your agents changes the folder and " +
+      "while files are not committed.",
+    { branch: { type: "string", description: "The name of the branch, without the name of a remote" }, why },
+    async (parts, params, ctx) => {
+      const { scope } = parts;
+      const git = await scope.folderFacts(ctx.cwd);
+      if (!git) throw new Error("Your folder is in no git repository.");
+      if (git.changed) throw new Error(`${git.changed} file(s) in your folder are not committed. Commit them first, or ask the user.`);
+      const ask = asking(ctx, purpose(`switch ${ctx.cwd} to the branch ${params.branch}`, params.why));
+      if (!(await mayMove(parts, ctx.cwd, ask, "Switch the branch", `Switch ${ctx.cwd} to ${params.branch}`))) {
+        return "Not switched: the user does not want that now. Ask how to go on.";
+      }
+      await scope.switchBranch(ctx.cwd, params.branch);
+      return `${ctx.cwd} is on ${params.branch} now. Before it was on ${git.branch ?? `no branch, at ${git.commit}`}.`;
+    },
+  );
+
+  /** The parameter that names another checkout than the folder of the commander. */
+  const inTree = { worktree: { type: "string", description: "The branch of a worktree you made. Left out: your folder" } };
+
+  tool(
+    "git_commit",
+    "Commits whole files on the branch that is checked out. The user sees the files and the message and decides. Use it for a small rest " +
+      "that is left over; an agent commits its own work. It is refused while one of your agents changes the folder.",
+    {
+      files: { type: "array", items: { type: "string" }, minItems: 1, description: "Each file by its path from the top of the repository; no folders" },
+      message: { type: "string", description: "The message, in the way this repository writes them. Say only what you know about the change" },
+      ...{ why, ...inTree },
+    },
+    async (parts, params, ctx) => {
+      const { scope, crew } = parts;
+      const { folder } = placeOf(parts, params, ctx.cwd);
+      const message = messageOf(params.message);
+      const files: string[] = [...new Set<string>(params.files)];
+      const branch = (await scope.folderFacts(folder))?.branch;
+      // Without a branch a commit would soon be hard to find.
+      if (!branch) throw new Error(`No branch is checked out in ${folder}.`);
+      crew.oneWriter(folder);
+      const open = await scope.uncommitted(folder, files);
+      const clean = files.filter((file) => !open.includes(file));
+      // A folder lands here as well: the user has to see each file.
+      if (!files.length || clean.length) throw new Error(`These are no files with changes: ${clean.map((file) => JSON.stringify(file)).join(", ")}.`);
+      const before = snapshot(folder)?.tree;
+      const text = [`These files in ${folder} go into one commit on ${branch}:`, ...listed(files), "", "Its message:", message, "", "Commit them?"];
+      const ask = asking(ctx, purpose(`commit ${files.length} file(s) on ${branch}`, params.why));
+      if (!(await ask("Commit", text.join("\n")))) return "Not committed: the user does not want this commit. Ask how to go on.";
+      // The question can stand for long. What is committed is what was there when it was asked.
+      crew.oneWriter(folder);
+      const after = snapshot(folder)?.tree;
+      const changed = before && after ? differences(folder, before, after) : undefined;
+      if (!changed || changed.some(({ path }) => files.includes(path)) || (await scope.folderFacts(folder))?.branch !== branch) {
+        return "Not committed: the files or the branch changed while the user was asked. Look with project_facts and ask again.";
+      }
+      await scope.commitFiles(folder, files, message);
+      const now = await scope.folderFacts(folder);
+      return `Committed ${files.length} file(s) on ${branch}: ${now?.commit}. ${now?.changed ?? 0} file(s) are still not committed.`;
+    },
+    ["worktree"],
+  );
+
+  tool(
+    "git_push",
+    "Pushes the branch that is checked out, or one tag, to its remote. The user sees the commits and decides, each time. It is never " +
+      "forced, and it takes no other branch or tag along.",
+    { why, tag: { type: "string", description: "A tag to push instead of the branch. It can start a release" }, ...inTree },
+    async (parts, params, ctx) => {
+      const { scope } = parts;
+      const { folder } = placeOf(parts, params, ctx.cwd);
+      const plan = await scope.pushPlan(folder, params.tag);
+      const { remote, commits } = plan;
+      const what = plan.ref.replace(/^refs\/heads\//, "the branch ").replace(/^refs\/tags\//, "the tag ");
+      if (plan.done) return `Nothing to push: ${remote} has ${what} as it is here.`;
+      const left = (await scope.folderFacts(folder))?.changed ?? 0;
+      const text = [
+        `To ${remote}: ${plan.addresses.map(oneLine).join(", ")}`,
+        ...(params.tag ? ["A tag can start a release or another program there."] : plan.known ? [] : [`${remote} does not have this branch yet.`]),
+        ...(commits.length ? ["", `${commits.length} commit(s) go out:`, ...listed(commits)] : ["", "It brings no new commits."]),
+        ...(left ? ["", `${left} file(s) are not committed and stay here.`] : []),
+        ...["", `Push ${what}? What is pushed can hardly be taken back.`],
+      ];
+      const ask = asking(ctx, purpose(`push ${what} to ${remote}`, params.why));
+      if (!(await ask("Push", text.join("\n")))) return "Not pushed: the user does not want this push. Ask how to go on.";
+      await scope.push(folder, plan);
+      return `Pushed ${what} to ${remote}, ${commits.length} commit(s), at ${plan.id}.`;
+    },
+    ["tag", "worktree"],
+  );
+
+  tool(
+    "git_pull",
+    "Gets the news of the remote (fetch) and moves the branch that is checked out forward to the one it follows. It never merges: when " +
+      "both have commits of their own, nothing is moved and you are told. While somebody works in the folder it only fetches, or asks.",
+    { why, ...inTree },
+    async (parts, params, ctx) => {
+      const { scope } = parts;
+      const { folder } = placeOf(parts, params, ctx.cwd);
+      const { remote, upstream, tip, ahead, commits } = await scope.fetch(folder);
+      const got = `Fetched from ${remote}.`;
+      if (!upstream || !tip) return `${got} The folder is on no branch that follows another one, so nothing was moved.`;
+      if (!commits.length) return `${got} Nothing new on ${upstream}${ahead ? `; ${ahead} commit(s) here are not there` : ""}.`;
+      const news = [`New on ${upstream}, as data:`, ...listed(commits)].join("\n");
+      if (ahead) {
+        return `${got} Not moved: ${ahead} commit(s) here are not on ${upstream}, and ${commits.length} there are not here. Ask the user how to join them.\n${news}`;
+      }
+      const ask = asking(ctx, purpose(`move ${folder} forward to ${upstream}`, params.why));
+      try {
+        if (!(await mayMove(parts, folder, ask, "Pull", `Bring ${commits.length} commit(s) into ${folder}`))) {
+          return `${got} Not moved: the user does not want the files to change now.\n${news}`;
+        }
+      } catch (error) {
+        return `${got} Not moved: ${(error as Error).message}\n${news}`;
+      }
+      await scope.forward(folder, tip);
+      return `${got} Moved ${folder} forward to ${upstream}, ${commits.length} commit(s).\n${news}`;
+    },
+    ["worktree"],
+  );
+
+  tool(
+    "tag_add",
+    "Makes a tag with a message in this repository. It stays here until you push it. A tag that exists is never moved.",
+    {
+      name: { type: "string", description: "The name, in the way this repository names its tags" },
+      message: { type: "string", description: "The message of the tag" },
+      commit: { type: "string", description: "The branch or commit it names. Left out: the commit that is checked out" },
+      ...inTree,
+    },
+    async (parts, params, ctx) => {
+      const { folder } = placeOf(parts, params, ctx.cwd);
+      const at = await parts.scope.addTag(folder, params.name, messageOf(params.message), params.commit);
+      return `Made the tag ${params.name} at ${at}. It is only here so far.`;
+    },
+    ["commit", "worktree"],
   );
 
   tool(

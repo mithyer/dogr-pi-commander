@@ -18,8 +18,45 @@ export interface FolderFacts {
   changed: number;
 }
 
+/** What a push would send. The commit is fixed here, so that what the user agreed to is what goes out. */
+export interface PushPlan {
+  /** The name of the remote. */
+  remote: string;
+  /** Its addresses, without a login that stands in them. */
+  addresses: string[];
+  /** The full name of the branch or tag, here and there. */
+  ref: string;
+  /** The id of what is sent: a commit, or the object of a tag. */
+  id: string;
+  /** The commits the remote does not have yet, as far as this repository knows, the newest first. */
+  commits: string[];
+  /** Whether the remote has the branch already. */
+  known: boolean;
+  /** Whether the remote has exactly this, so that nothing is left to send. */
+  done: boolean;
+}
+
+/** How a branch stands to the one it follows, after a fetch. */
+export interface Behind {
+  /** The remote that was asked. */
+  remote: string;
+  /** The branch it follows; missing when it follows none. */
+  upstream?: string;
+  /** The commit that one is at. */
+  tip?: string;
+  /** How many commits only the own branch has. */
+  ahead: number;
+  /** The commits only the other one has, the newest first. */
+  commits: string[];
+}
+
 /** The longest time a command that changes a repository may take, in seconds. A large one needs time to check out its files. */
 const LONG = 120;
+/** The longest time a push or fetch may take, in seconds. The hook before a push may run the tests of the project. */
+const NETWORK = 600;
+
+/** Takes the login out of the addresses in a text: it would reach the model and the screen. */
+const withoutLogin = (text: string) => text.replace(/(\w:\/\/)[^/\s@]*@/g, "$1");
 
 /** The document with the claims of all spaces of a machine. Dogr Desktop follows it by this name. */
 const CLAIMS = "dogr-pi-commander";
@@ -371,6 +408,150 @@ export class SpaceScope {
   }
 
   /**
+   * Switches a folder to a branch that exists here, or to one that only a remote has, which then gets a branch here that follows it.
+   *
+   * @param folder - the folder
+   * @param branch - the name of the branch
+   * @throws Error with the words of git, for example when another worktree has the branch
+   */
+  // TEST:git.test.ts[switch]
+  async switchBranch(folder: string, branch: string): Promise<void> {
+    await this.#change(folder, ["switch", "--quiet", refName(branch)]);
+  }
+
+  /**
+   * Makes a tag with a message. One that is there already is never moved.
+   *
+   * @param folder - a folder in the repository
+   * @param name - the name of the tag
+   * @param message - its message
+   * @param commit - the branch or commit it names; the current commit when left out
+   * @returns the id of the commit it names
+   * @throws Error with the words of git, for example when the tag is there already
+   */
+  // TEST:git.test.ts[tag]
+  async addTag(folder: string, name: string, message: string, commit?: string): Promise<string> {
+    const at = await this.#idOf(folder, `${commit === undefined ? "HEAD" : refName(commit)}^{commit}`);
+    if (!at) throw new Error("There is no such commit to tag.");
+    await this.#change(folder, ["tag", "-a", "-m", message, refName(name), at]);
+    return at;
+  }
+
+  /**
+   * Finds out what a push would send, and asks the remote what it has. Nothing is changed.
+   *
+   * @param folder - a folder in the checkout
+   * @param tag - the tag to send; the branch that is checked out when left out
+   * @returns what would be sent
+   * @throws Error when there is nothing to name, or when only a forced push could send it
+   */
+  // TEST:git.test.ts[push]
+  async pushPlan(folder: string, tag?: string): Promise<PushPlan> {
+    const branch = (await this.folderFacts(folder))?.branch;
+    if (tag === undefined && !branch) throw new Error("No branch is checked out there, so there is none to push.");
+    const ref = tag === undefined ? `refs/heads/${branch}` : `refs/tags/${refName(tag)}`;
+    const id = await this.#idOf(folder, ref);
+    if (!id) throw new Error(tag === undefined ? "The branch has no commit yet." : `There is no tag ${tag} here.`);
+    const remote = await this.#remoteOf(folder, branch);
+    const urls = await this.#git(folder, ["remote", "get-url", "--push", "--all", remote]);
+    const addresses = withoutLogin(urls.stdout).split("\n").filter(Boolean);
+
+    const listed = await this.#change(folder, ["ls-remote", "--", remote, ref], NETWORK);
+    // git also lists names that only end like this one.
+    const there = listed.split("\n").map((line) => line.split("\t")).find(([, name]) => name === ref)?.[0];
+    const plan = { remote, addresses, ref, id, known: there !== undefined };
+    if (there === id) return { ...plan, commits: [], done: true };
+    if (there && tag !== undefined) throw new Error(`${remote} has another tag ${tag} already. A tag is never moved.`);
+    if (there && (await this.#git(folder, ["merge-base", "--is-ancestor", there, id])).code !== 0) {
+      throw new Error(`${remote} has commits on ${branch} that are not in your branch. Get them first (git_pull); a push is never forced.`);
+    }
+    const range = there ? [`${there}..${id}`] : [id, "--not", `--remotes=${remote}`];
+    return { ...plan, commits: await this.#commits(folder, range), done: false };
+  }
+
+  /**
+   * Sends what a plan names, and nothing else. It is never forced: git refuses when the remote changed in between.
+   *
+   * @param folder - the folder the plan was made for
+   * @param plan - the plan
+   * @throws Error with the words of git, for example when a hook refuses
+   */
+  // TEST:git.test.ts[push]
+  async push(folder: string, plan: PushPlan): Promise<void> {
+    // The settings of the user could add tags or push submodules, which nobody was asked about.
+    const only = ["--no-follow-tags", "--recurse-submodules=check"];
+    await this.#change(folder, ["push", "--quiet", ...only, "--", plan.remote, `${plan.id}:${plan.ref}`], NETWORK);
+    const branch = /^refs\/heads\/(.+)$/.exec(plan.ref)?.[1];
+    if (!branch || (await this.#upstream(folder, branch)).ref) return;
+    // Like `git push -u`, which does not take the id of a commit. The push itself went well, so a failure here does not count.
+    await this.#git(folder, ["branch", "--quiet", `--set-upstream-to=${plan.remote}/${branch}`, branch]);
+  }
+
+  /**
+   * Gets the news of the remote and compares the branch with the one it follows. No file and no branch of the user changes.
+   *
+   * @param folder - a folder in the checkout
+   * @returns how the two stand
+   * @throws Error with the words of git, for example without a network
+   */
+  // TEST:git.test.ts[pull]
+  async fetch(folder: string): Promise<Behind> {
+    const branch = (await this.folderFacts(folder))?.branch;
+    const follows = branch ? await this.#upstream(folder, branch) : {};
+    const remote = follows.remote ?? (await this.#remoteOf(folder, branch));
+    // A branch can follow another one of this repository; git names that remote with a dot.
+    if (remote !== ".") await this.#change(folder, ["fetch", "--quiet", "--no-recurse-submodules", "--", refName(remote)], NETWORK);
+    if (!follows.ref) return { remote, ahead: 0, commits: [] };
+    const upstream = follows.ref.replace(/^refs\/(heads|remotes)\//, "");
+    const tip = await this.#idOf(folder, follows.ref);
+    if (!tip) throw new Error(`${branch} follows ${upstream}, which is not there any more.`);
+    const ahead = (await this.#commits(folder, [`${tip}..HEAD`])).length;
+    return { remote, upstream, tip, ahead, commits: await this.#commits(folder, [`HEAD..${tip}`]) };
+  }
+
+  /**
+   * Moves the branch of a folder forward to a commit. Git refuses when that needs a merge or would write over a changed file.
+   *
+   * @param folder - the folder
+   * @param tip - the id of the commit
+   * @throws Error with the words of git
+   */
+  // TEST:git.test.ts[pull]
+  async forward(folder: string, tip: string): Promise<void> {
+    await this.#change(folder, ["merge", "--quiet", "--ff-only", "--no-autostash", tip]);
+  }
+
+  /** The id a name stands for, or nothing when there is no such thing. */
+  async #idOf(folder: string, name: string): Promise<string | undefined> {
+    const { code, stdout } = await this.#git(folder, ["rev-parse", "--verify", "--quiet", "--end-of-options", name]);
+    return code === 0 ? stdout.trim() : undefined;
+  }
+
+  /** Lists commits, each as its short id and its first line. */
+  async #commits(folder: string, range: string[]): Promise<string[]> {
+    const words = ["log", "--no-color", "--no-show-signature", "--format=%h %s", ...range];
+    return (await this.#change(folder, words)).split("\n").filter(Boolean).map(oneLine);
+  }
+
+  /** Finds the branch that a branch follows. */
+  async #upstream(folder: string, branch: string): Promise<{ remote?: string; ref?: string }> {
+    const words = ["for-each-ref", "--format=%(upstream:remotename)%09%(upstream)", `refs/heads/${branch}`];
+    const [remote, ref] = (await this.#git(folder, words)).stdout.split("\n")[0]!.split("\t");
+    return remote && ref ? { remote, ref } : {};
+  }
+
+  /** Finds the remote a branch is pushed to: the one that is set for it, else the only one, else `origin`. */
+  async #remoteOf(folder: string, branch?: string): Promise<string> {
+    const words = ["for-each-ref", "--format=%(push:remotename)", `refs/heads/${branch}`];
+    const set = branch ? (await this.#git(folder, words)).stdout.split("\n")[0] : "";
+    if (set && set !== ".") return refName(set);
+    const all = (await this.#git(folder, ["remote"])).stdout.split("\n").filter(Boolean);
+    const remote = all.length === 1 ? all[0] : all.find((each) => each === "origin");
+    if (!remote) throw new Error(all.length ? `It is not set which remote is meant: ${all.join(", ")}.` : "This repository has no remote.");
+    return refName(remote);
+  }
+
+  /**
    * The document with the claims of the spaces of this machine. It is the only document the commander writes.
    *
    * @returns the document
@@ -390,16 +571,19 @@ export class SpaceScope {
   async #git(folder: string, words: string[], limit?: number): Promise<{ code: number; stdout: string; stderr: string }> {
     const command = ["git", "--no-optional-locks", "--no-pager", "-c", "core.fsmonitor=false", ...words];
     const longer = limit ? ["--timeout", String(limit)] : [];
+    // Nobody could answer when git asks for a login, so it fails at once instead.
+    if (limit === NETWORK) longer.push("--env", "GIT_TERMINAL_PROMPT=0");
     // dgrs gets a little more time than git, so that it can still say how git ended.
     const answer = await this.#run(["exec", "--cwd", folder, ...longer, "--", ...command], limit && limit + 10);
     const { code, stdout, stderr } = (answer as any).result;
     return { code, stdout: String(stdout ?? ""), stderr: String(stderr ?? "") };
   }
 
-  /** Runs one of the few git commands that change something. */
-  async #change(folder: string, words: string[]): Promise<void> {
-    const { code, stderr } = await this.#git(folder, words, LONG);
-    if (code !== 0) throw new Error(`Git refused: ${oneLine(stderr) || `it ended with ${code}`}`);
+  /** Runs a git command that has to work, such as the few that change something, and returns what it printed. */
+  async #change(folder: string, words: string[], limit = LONG): Promise<string> {
+    const { code, stdout, stderr } = await this.#git(folder, words, limit);
+    if (code !== 0) throw new Error(`Git refused: ${oneLine(withoutLogin(stderr)) || `it ended with ${code}`}`);
+    return stdout;
   }
 
   /** Makes sure that a terminal is in this space or one of its worktrees and was started by its commander. Every command to an agent passes here. */

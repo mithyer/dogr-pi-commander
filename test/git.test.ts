@@ -1,0 +1,174 @@
+// The git steps the commander takes itself, against real repositories in a scratch folder. No network is used: the remote is a folder.
+
+import assert from "node:assert/strict";
+import { chmodSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
+import { type TestContext, test } from "node:test";
+import { listed } from "../extensions/commander.ts";
+import { inSpace } from "./space.ts";
+import { repository } from "./fixture.ts";
+
+/** Opens a space whose folder is a repository with a remote that has its first commit. */
+async function withRemote(t: TestContext) {
+  const space = await inSpace(t, {});
+  const { folder, git } = repository(space.ctx.cwd);
+  const remote = join(space.ctx.cwd, "remote.git");
+  git("init", "--quiet", "--bare", "-b", "main", remote);
+  git("remote", "add", "origin", remote);
+  git("push", "--quiet", "-u", "origin", "main");
+  space.ctx.cwd = folder;
+  /** Changes a file and commits it. */
+  const commit = (file: string, text: string) => {
+    writeFileSync(join(folder, file), text);
+    git("add", "--", file);
+    git("commit", "--quiet", "-m", `change ${file}`);
+  };
+  /** What the remote has under a name. */
+  const there = (ref: string) => git("ls-remote", remote, ref).split("\t")[0];
+  return { ...space, folder, git, remote, commit, there };
+}
+
+test("listed: a long list says how much is left out", () => {
+  assert.deepEqual(listed(["a\nb"]).length, 1);
+  assert.equal(listed(Array.from({ length: 42 }, (_, i) => `f${i}`)).at(-1), "- and 2 more");
+});
+
+test("commit: only the named files, only after a yes, and only what was there when it was asked", async (t) => {
+  const { call, git, folder, user, ctx, asked, texts, start } = await withRemote(t);
+  writeFileSync(join(folder, "a.txt"), "two\n");
+  writeFileSync(join(folder, "new file.txt"), "new\n");
+  const one = { files: ["new file.txt"], message: "feat: add a file\n\nWith a reason.", why: "a rest" };
+  await assert.rejects(call("git_commit", { ...one, files: ["none.txt"] }), /no files with changes: "none\.txt"/);
+  await assert.rejects(call("git_commit", { ...one, files: ["."] }), /no files with changes/);
+  await assert.rejects(call("git_commit", { ...one, message: "a\x1b[2J" }), /cannot be shown/);
+  assert.deepEqual(asked, []);
+
+  user.confirm = false;
+  assert.match(await call("git_commit", one), /^Not committed: the user/);
+  assert.match(texts[0]!, /^Next step: commit 1 file\(s\) on main\nWhy, says the commander: a rest\n[^]*- new file\.txt\n\nIts message:\nfeat: add a file\n\nWith a reason\./);
+  assert.equal(git("log", "-1", "--format=%s"), "first");
+
+  // Somebody changes the file while the question stands.
+  const { confirm } = ctx.ui;
+  ctx.ui.confirm = async () => (writeFileSync(join(folder, "new file.txt"), "other\n"), true);
+  assert.match(await call("git_commit", one), /^Not committed: the files or the branch changed/);
+  ctx.ui.confirm = confirm;
+
+  user.confirm = true;
+  assert.match(await call("git_commit", one), /^Committed 1 file\(s\) on main: [0-9a-f]{40}\. 1 file\(s\) are still not committed/);
+  assert.equal(git("log", "-1", "--format=%B", "--name-only"), "feat: add a file\n\nWith a reason.\n\n\nnew file.txt");
+
+  user.picks = ["Leave"];
+  await start("coder", "work");
+  await assert.rejects(call("git_commit", { ...one, files: ["a.txt"] }), /c1 .* is working in/);
+});
+
+test("push: the user sees the commits each time, nothing is forced and nothing else goes along", async (t) => {
+  const { call, git, folder, commit, there, user, asked, texts, remote } = await withRemote(t);
+  assert.match(await call("git_push", { why: "x" }), /^Nothing to push/);
+  assert.deepEqual(asked, []);
+  // Settings that would take more along.
+  git("config", "push.followTags", "true");
+  commit("a.txt", "two\n");
+  git("tag", "-a", "-m", "one", "v1");
+  writeFileSync(join(folder, "rest.txt"), "rest\n");
+
+  user.confirm = false;
+  assert.match(await call("git_push", { why: "done" }), /^Not pushed/);
+  assert.match(texts[0]!, /^Next step: push the branch main to origin\n[^]*To origin: .*remote\.git\n\n1 commit\(s\) go out:\n- [0-9a-f]+ change a\.txt\n\n1 file\(s\) are not committed/);
+  assert.notEqual(there("refs/heads/main"), git("rev-parse", "HEAD"));
+
+  user.confirm = true;
+  assert.match(await call("git_push", { why: "done" }), /^Pushed the branch main to origin, 1 commit\(s\)/);
+  assert.equal(there("refs/heads/main"), git("rev-parse", "HEAD"));
+  assert.equal(there("refs/tags/v1"), "");
+  assert.match(await call("git_push", { why: "release", tag: "v1" }), /^Pushed the tag v1/);
+  assert.match(texts.at(-1)!, /can start a release[^]*It brings no new commits/);
+  assert.equal(there("refs/tags/v1"), git("rev-parse", "v1"));
+  git("tag", "-f", "-a", "-m", "moved", "v1");
+  await assert.rejects(call("git_push", { why: "x", tag: "v1" }), /another tag v1 already/);
+
+  // A new branch follows the one on the remote afterwards.
+  git("switch", "--quiet", "-c", "feat/x");
+  commit("b.txt", "b\n");
+  await call("git_push", { why: "x" });
+  assert.match(texts.at(-1)!, /does not have this branch yet[^]*1 commit\(s\) go out/);
+  assert.equal(git("rev-parse", "--abbrev-ref", "@{upstream}"), "origin/feat/x");
+
+  // The remote went another way.
+  git("commit", "--quiet", "--amend", "-m", "again");
+  const before = asked.length;
+  await assert.rejects(call("git_push", { why: "x" }), /never forced/);
+  assert.equal(asked.length, before);
+
+  const hook = join(folder, ".git/hooks/pre-push");
+  git("reset", "--quiet", "--hard", "origin/feat/x");
+  commit("c.txt", "c\n");
+  writeFileSync(hook, "#!/bin/sh\necho 'no https://me:secret@example.invalid/x' >&2\nexit 1\n");
+  chmodSync(hook, 0o755);
+  await assert.rejects(call("git_push", { why: "x" }), (error: Error) => /Git refused: no https:\/\/example\.invalid/.test(error.message) && !/secret/.test(error.message));
+  assert.ok(remote);
+});
+
+test("push: it needs a remote and a branch, and says which one it cannot choose", async (t) => {
+  const { call, git } = await withRemote(t);
+  git("switch", "--quiet", "--detach");
+  await assert.rejects(call("git_push", { why: "x" }), /No branch is checked out/);
+  git("switch", "--quiet", "-c", "own");
+  git("remote", "rename", "origin", "one");
+  git("remote", "add", "two", "/made-up");
+  await assert.rejects(call("git_push", { why: "x" }), /which remote is meant: one, two/);
+  await assert.rejects(call("git_push", { why: "x", tag: "--force" }), /cannot be used/);
+});
+
+test("pull: the branch only moves forward, and never under a working agent", async (t) => {
+  const { call, git, folder, commit, start, asked } = await withRemote(t);
+  assert.match(await call("git_pull", { why: "x" }), /Nothing new on origin\/main/);
+  commit("a.txt", "two\n");
+  const newer = git("rev-parse", "HEAD");
+  git("push", "--quiet");
+  /** Goes back to the first commit, as if somebody else had pushed. */
+  const back = () => git("reset", "--quiet", "--hard", "HEAD~1");
+  back();
+  assert.match(await call("git_pull", { why: "x" }), /Moved .* forward to origin\/main, 1 commit\(s\)\.\n.*\n- [0-9a-f]+ change a\.txt/);
+  assert.equal(git("rev-parse", "HEAD"), newer);
+
+  // A changed file in the way stays as it is.
+  back();
+  writeFileSync(join(folder, "a.txt"), "mine\n");
+  await assert.rejects(call("git_pull", { why: "x" }), /Git refused/);
+  git("checkout", "--quiet", "--", "a.txt");
+
+  commit("b.txt", "b\n");
+  const own = git("rev-parse", "HEAD");
+  assert.match(await call("git_pull", { why: "x" }), /Not moved: 1 commit\(s\) here/);
+  assert.equal(git("rev-parse", "HEAD"), own);
+  back();
+  await start("coder", "work");
+  assert.match(await call("git_pull", { why: "x" }), /^Fetched from origin\. Not moved: c1/);
+  assert.deepEqual(asked, []);
+});
+
+test("switch: only to a branch that exists, and not over changes", async (t) => {
+  const { call, git, folder } = await withRemote(t);
+  git("branch", "old");
+  git("push", "--quiet", "origin", "main:far");
+  git("fetch", "--quiet");
+  await assert.rejects(call("branch_switch", { branch: "none", why: "x" }), /Git refused/);
+  await assert.rejects(call("branch_switch", { branch: "-", why: "x" }), /cannot be used/);
+  assert.match(await call("branch_switch", { branch: "old", why: "x" }), /is on old now\. Before it was on main/);
+  await call("branch_switch", { branch: "far", why: "x" });
+  assert.equal(git("rev-parse", "--abbrev-ref", "@{upstream}"), "origin/far");
+  writeFileSync(join(folder, "a.txt"), "two\n");
+  await assert.rejects(call("branch_switch", { branch: "main", why: "x" }), /1 file\(s\) in your folder are not committed/);
+});
+
+test("tag: a new one stays here, and one that exists is not moved", async (t) => {
+  const { call, git, commit, there } = await withRemote(t);
+  assert.match(await call("tag_add", { name: "v1", message: "One" }), /^Made the tag v1 at [0-9a-f]{40}/);
+  assert.equal(git("cat-file", "-t", "v1"), "tag");
+  assert.equal(there("refs/tags/v1"), "");
+  commit("a.txt", "two\n");
+  await assert.rejects(call("tag_add", { name: "v1", message: "Again" }), /already exists/);
+  await assert.rejects(call("tag_add", { name: "v2", message: "x", commit: "none" }), /no such commit/);
+});

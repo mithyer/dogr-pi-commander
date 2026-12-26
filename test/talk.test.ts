@@ -45,6 +45,13 @@ test("steps: handing out work shows a card, a step and what did not happen", () 
   ]);
 });
 
+test("steps: a push names the tag it is about", () => {
+  const talk = new Talk();
+  talk.apply({ type: "tool_execution_start", toolName: "git_push", args: { why: "x" } });
+  talk.apply({ type: "tool_execution_start", toolName: "git_push", args: { why: "x", tag: "v1" } });
+  assert.deepEqual(talk.entries.map((entry: any) => entry.text), ["Preparing a push", "Preparing the push of the tag v1"]);
+});
+
 test("news: the user reads the facts, not what the model is told", () => {
   const talk = new Talk();
   const facts = { task: "c1", role: "coder", title: "both", state: "report", outcome: "done" };

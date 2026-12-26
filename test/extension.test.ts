@@ -1,50 +1,19 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { type TestContext, test } from "node:test";
-import commander, { describe, tell } from "../extensions/commander.ts";
-import { claimSpace } from "../src/claim.ts";
+import { test } from "node:test";
+import { describe, tell } from "../extensions/commander.ts";
 import { type AgentFacts, Crew } from "../src/crew.ts";
-import { RENEWED_VAR, STOP_ALL, handOver } from "../src/launch.ts";
+import { RENEWED_VAR, STOP_ALL } from "../src/launch.ts";
 import { nameSpace } from "../src/neighbors.ts";
 import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { readSettings, writeSettings } from "../src/roles.ts";
-import { crewRig, repository, until } from "./fixture.ts";
+import { repository, until } from "./fixture.ts";
+import { inSpace, load } from "./space.ts";
 import { agent as answered, lines, session, user } from "./sessions.ts";
-
-/**
- * Loads the extension into a stand-in for pi and returns what it registered.
- *
- * @param foreign - the names and files of tools that others brought
- */
-function load(foreign: [string, string][] = []) {
-  const handlers = new Map<string, (event: any, ctx?: any) => Promise<any>>();
-  const tools = new Map<string, any>();
-  const commands = new Map<string, any>();
-  const sent: string[] = [];
-  /** The facts beside each line, for the window of the commander. */
-  const details: any[] = [];
-  /** The models the commander itself was switched to. */
-  const models: string[] = [];
-  commander({
-    // Like pi, which calls every handler of an event.
-    on: (name: string, handler: any) => {
-      const before = handlers.get(name);
-      handlers.set(name, before ? async (event, ctx) => (await before(event, ctx), handler(event, ctx)) : handler);
-    },
-    setModel: async ({ provider, id }: any) => (models.push(`${provider}/${id}`), true),
-    setThinkingLevel: () => {},
-    registerTool: (tool: any) => tools.set(tool.name, tool),
-    registerCommand: (name: string, command: any) => commands.set(name, command),
-    getThinkingLevel: () => "low",
-    getAllTools: () => [...foreign.map(([name, path]) => ({ name, sourceInfo: { source: "cli", path } })), ...[...tools.keys()].map((name) => ({ name, sourceInfo: { source: "cli", path: "/made-up/commander.ts" } }))],
-    sendMessage: ({ content, details: facts }: any) => (details.push(facts), sent.push(content)),
-  } as any);
-  return { handlers, tools, commands, sent, details, models };
-}
 
 test("lock: only the tools of the commander may run", async () => {
   const { handlers, tools, commands } = load();
@@ -55,7 +24,8 @@ test("lock: only the tools of the commander may run", async () => {
     assert.equal((await ask({ toolName })).block, true, toolName);
   }
   assert.deepEqual([...tools.keys()], [
-    ...["space_status", "project_facts", "agent_start", "worktree_add", "worktree_remove", "branch_add", "review_skip"],
+    ...["space_status", "project_facts", "agent_start", "worktree_add", "worktree_remove", "branch_add", "branch_switch"],
+    ...["git_commit", "git_push", "git_pull", "tag_add", "review_skip"],
     ...["agent_send", "agent_reopen", "agent_answer", "agent_stop", "agent_read", "pane_read", "task_report"],
   ]);
   for (const toolName of tools.keys()) assert.equal(await ask({ toolName }), undefined, toolName);
@@ -187,79 +157,6 @@ test("tell: a coder's change comes with the call for a decision, and only plain 
   const unknown = { task: "c1", files: [], added: 0, removed: 0, unknown: true as const };
   assert.match(tell({ agent, undecided: unknown }), /What c1 changed in the files is not known\./);
 });
-
-/**
- * Opens the extension in a space it holds, with stand-ins for the backend, the agents and the user. With `hidden` the backend cannot
- * answer when the session begins, until `show` is called. With `backend` the terminal of the commander belongs to that backend.
- */
-/** Writes the models of each role as templates in its places, in the order main, backup, and for the debugger's B main2, backup2. */
-function inFile({ roles = {}, limits = {} }: Parameters<typeof inSpace>[1]) {
-  const templates: object[] = [];
-  const seats = Object.entries(roles).map(([role, choices]) => {
-    // The debugger's list is read as A, B, A's backup, B's backup, so that two models are its two main ones.
-    const places = role === "debugger" ? ["main", "main2", "backup", "backup2"] : ["main", "backup"];
-    const ids = choices.map((choice) => `m${templates.push({ id: `m${templates.length + 1}`, ...choice })}`);
-    return [role, Object.fromEntries(ids.map((id, at) => [places[at], id]))];
-  });
-  return { templates, roles: Object.fromEntries(seats), limits };
-}
-
-async function inSpace(t: TestContext, settings: { roles?: Record<string, { model: string; thinking?: string }[]>; limits?: object }, { hidden = false, backend = "herdr" } = {}) {
-  const r = crewRig(t);
-  if (backend === "dogr-backend") {
-    delete r.env.HC_TERMINAL_ID;
-    delete r.env.HC_TERMINAL_SOCKET;
-    Object.assign(r.env, { DGRN_TERMINAL_ID: "t1", DGRN_TERMINAL_SOCKET: "/made-up/dogr.sock" });
-  }
-  const file = join(r.dir, "settings.json");
-  writeFileSync(file, JSON.stringify(inFile(settings)));
-  const scope = await openScope(r.env);
-  await claimSpace(scope.claimDoc(), { terminal: "t1", pid: process.pid, token: "made-up", since: 1 }, async () => false);
-  const before = { ...process.env };
-  // The tests may themselves run in a terminal of the other backend, so the backend is named.
-  Object.assign(process.env, r.env, handOver(scope.home, "made-up"), { DOGR_COMMANDER_CONFIG: file, DOGR_COMMANDER_BACKEND: backend });
-  // Registered at once, so that a test whose setting up fails does not leave the variables to the next one.
-  t.after(() => {
-    for (const name of Object.keys(process.env)) if (!(name in before)) delete process.env[name];
-    Object.assign(process.env, before);
-  });
-  const pi = load();
-  const asked: string[] = [];
-  /** The whole text of every question and menu. */
-  const texts: string[] = [];
-  /** What was shown to the user beside the questions, and what the footer said. */
-  const notified: string[] = [];
-  const statuses: string[] = [];
-  /** The menus that were shown, each with what could be picked. */
-  const menus: string[][] = [];
-  /** What the user answers: `confirm` to every yes-or-no question, `picks` to the menus in their order. */
-  const user = { confirm: true, picks: [] as string[] };
-  // The stand-in of dgrs cannot start the last one.
-  const known = ["own/model", "a/one", "a/two", "made-up/norun"].map((name) => ({ provider: name.split("/")[0]!, id: name.split("/")[1]! }));
-  const ctx = {
-    cwd: r.dir,
-    model: known[0],
-    modelRegistry: {
-      find: (provider: string, id: string) => known.find((model) => model.provider === provider && model.id === id),
-      hasConfiguredAuth: () => true,
-      getAvailable: () => known,
-    },
-    ui: {
-      notify: (text: string) => notified.push(text),
-      setStatus: (_key: string, text: string) => statuses.push(text),
-      confirm: async (title: string, text: string) => (asked.push(title), texts.push(text), user.confirm),
-      select: async (title: string, options: string[]) => (texts.push(title), menus.push(options), options.find((option) => option.startsWith(user.picks[0] ?? "?") && user.picks.shift())),
-    },
-  };
-  const world = join(r.dir, "world.json");
-  if (hidden) renameSync(world, `${world}.away`);
-  const show = () => renameSync(`${world}.away`, world);
-  await pi.handlers.get("session_start")!({}, ctx);
-  t.after(() => pi.handlers.get("session_shutdown")!({}));
-  const call = async (name: string, params: object = {}): Promise<string> => (await pi.tools.get(name).execute("1", params, undefined, undefined, ctx)).content[0].text;
-  const start = (role: string, instruction: string, more: object = {}) => call("agent_start", { role, title: "made-up", instruction, ...more });
-  return { ...pi, r, scope, file, ctx, user, asked, texts, menus, notified, statuses, show, call, start };
-}
 
 test("renewed: a commander that took over from an older version goes on; one that was opened only shows", async (t) => {
   const { start, handlers, ctx, sent, details, r, scope } = await inSpace(t, {});

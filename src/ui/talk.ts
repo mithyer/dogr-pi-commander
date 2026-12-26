@@ -76,6 +76,11 @@ function step(name: string, args: PiRecord): string | undefined {
     worktree_add: `Making a worktree for ${clean(branch)}`,
     worktree_remove: `Removing the worktree of ${clean(branch)}`,
     branch_add: `Making the branch ${clean(branch)}`,
+    branch_switch: `Switching to the branch ${clean(branch)}`,
+    git_commit: "Preparing a commit",
+    git_push: args.tag ? `Preparing the push of the tag ${clean(args.tag)}` : "Preparing a push",
+    git_pull: "Getting the news of the remote",
+    tag_add: `Making the tag ${clean(args.name)}`,
   };
   // The program says itself why a check is left out.
   if (name === "review_skip") return undefined;

@@ -79,7 +79,7 @@ it back. It counts at once and for every commander on this computer, like all se
 | Code in another language, and a command in a tool that nobody tried | No such button, and what was allowed does not count for it |
 | A plugin's tool in the place of one of pi, such as `bash` or `write` | No such button |
 | A tool that was tried and asks about something special, such as a page behind a login | No such button |
-| What nobody may allow, such as `git push` | Refused before anybody looks at what was allowed |
+| What nobody may allow an agent, such as `git push` | Refused before anybody looks at what was allowed |
 
 - "Yes" stands between "Always allow" and "No", so that one step from the button chosen at first still allows a single call.
 - A call that may run anyway has no limit on its length. That limit is there because the user has to read what they allow.
@@ -353,7 +353,7 @@ same files, so it reads what the other ones keep about their tasks (the owner's 
 
 ## 5. No output of its own (proposed)
 
-"Produces nothing" is a property of the tool set. The commander writes instructions to agents and its own task ledger, which is
+"Produces nothing" is a property of the tool set, but for a few fixed git steps (below). The commander writes instructions to agents and its own task ledger, which is
 kept outside the repository.
 
 | Tool | Does | Through | Built |
@@ -372,8 +372,34 @@ kept outside the repository.
 | `worktree_add` | Makes a branch and its folder for a task that runs next to another one (section 7) | `shell exec` with a fixed command | yes |
 | `worktree_remove` | Removes the folder of a worktree it made; the branch stays | `shell exec` with a fixed command | yes |
 | `branch_add` | Makes a new branch in the home folder and switches to it (section 7) | `shell exec` with a fixed command | yes |
+| `branch_switch` | Switches the home folder to a branch that exists (below) | `shell exec` with a fixed command | yes |
+| `git_commit` | Commits the files it names, after the user saw them and the message (below) | `shell exec` with fixed commands | yes |
+| `git_push` | Pushes the branch that is checked out or one tag, after the user saw the commits (below) | `shell exec` with fixed commands | yes |
+| `git_pull` | Fetches, and moves the branch forward when that needs no merge (below) | `shell exec` with fixed commands | yes |
+| `tag_add` | Makes a tag with a message; none is ever moved | `shell exec` with a fixed command | yes |
 
 It asks the user by simply writing in its own pane, so there is no tool for that.
+
+### Git steps of the commander (asked, 2026-12-26)
+
+A new agent for every push costs a start and a whole context for one command. The owner chose these steps and that a push is asked
+about each time. The commander still has no free command: it names files, a branch or a tag, and plain code (`src/scope.ts`) builds the
+rest. For agents nothing changes: a push of an agent is still refused.
+
+| Step | Rule |
+|---|---|
+| Push | Asked each time, with the remote, its address and the commits. Plain code asks the remote first what it has. The id of the commit that was shown is what is pushed, so a later commit does not slip in. Never forced; no other tag goes along whatever git is set to, and a submodule whose commits are not pushed holds it back. A tag that the remote has already is not moved. A branch that follows none follows the pushed one afterwards |
+| Commit | Asked each time, with the files and the whole message. Folders are refused, because the user has to see each file. When a file or the branch changed while the question stood, nothing is committed. The hooks of the repository run |
+| Pull | Not asked, except when somebody else works in the folder. Forward only: with commits on both sides nothing is moved. While an agent of the commander works there it only fetches |
+| Switch | Refused with uncommitted changes and while an agent of the commander works in the folder |
+| Tag | Not asked: it stays in the repository until it is pushed |
+| Login | git cannot ask for one here, so it fails at once. A login inside of an address is taken out of everything that is shown |
+
+Only the folder of the commander and its worktrees are reached, not a submodule in them.
+
+**Checked** with real repositories and a folder as the remote (`test/git.test.ts`), and on a scratch herdr-core 0.1.23: git reached a
+remote over ssh through `dgrs shell exec`, and an address that wants a login failed after a second. Not checked: a push to a server
+from a running commander, and how a real model uses these tools.
 
 ### Opening a closed agent again (owner's decision of 2026-12-25)
 
@@ -532,7 +558,7 @@ A question is left out where the safe next step is clear, not where a protection
 | Case | What happens |
 |---|---|
 | Changes that are not committed | Asked about once. A file counts as settled while it stays as it was when the user agreed, or as an agent of this commander wrote it (`src/uncommitted.ts` compares the trees noted around each run). A new or changed file is asked about again, and so is everything after a restart of the commander. |
-| "Commit, then start" | Plain code commits exactly the files that were shown, on the branch that is checked out, with a fixed message. The hooks of the repository run; when one refuses, nothing is started. It is not offered without a branch, and changes inside of a submodule are only named. The model has no tool for this. |
+| "Commit, then start" | Plain code commits exactly the files that were shown, on the branch that is checked out, with a fixed message. The hooks of the repository run; when one refuses, nothing is started. It is not offered without a branch, and changes inside of a submodule are only named. The model cannot choose this by itself. |
 | A debugger's change that nobody checked | The coder is refused and the commander starts another debugger. The user is asked only when no model can judge it or what was changed is not known, and when the commander says that the user wants no check (`review_skip`). |
 | Somebody else works in the folder | The commander is told to use a worktree (table above). |
 
