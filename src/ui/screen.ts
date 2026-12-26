@@ -648,8 +648,14 @@ export class Screen {
     this.#tui.outside = (event) => {
       // The wheel still scrolls the conversation behind a question. A click there is no answer, and nothing below may take it.
       if (this.#card) return event.type !== "wheel";
-      // Nor does a click close the settings: what was typed there would be lost.
-      if (this.#steps) return event.type !== "wheel";
+      if (this.#steps) {
+        // The click and not the press, for the reason below.
+        if (event.type === "click") {
+          this.#steps.clickBeside();
+          this.update();
+        }
+        return event.type !== "wheel";
+      }
       if (!this.#whole || this.#float?.isHidden()) return false;
       // Not the press: the click that follows it would reach what stands below the window that is gone by then.
       if (event.type === "click") this.#closeAgent();

@@ -209,7 +209,7 @@ test("commands: a mistyped one is named and stays in the box, and none of them r
   for (const key of "tings") terminal.press(key);
   await until(() => terminal.text.includes("/settings"), "it is put right");
   terminal.press("\r");
-  await until(() => terminal.text.includes("Close (Esc)"), "the settings are open");
+  await until(() => terminal.text.includes("Esc closes"), "the settings are open");
   terminal.press("\x1b");
   for (const [command, why] of [["/stop", "Nothing is at work."], ["/resume", "There is no earlier conversation in this space."], ["/new now", "/new takes no text behind it."]] as const) {
     terminal.written = "";
@@ -218,6 +218,19 @@ test("commands: a mistyped one is named and stays in the box, and none of them r
     terminal.press("\x03");
   }
   assert.deepEqual(ofType(told, "prompt"), []);
+});
+
+test("settings: a click beside the window closes it", async (t) => {
+  const { terminal, told, write } = open(t);
+  await until(() => told().length > 1, "pi listens");
+  terminal.press("\x0f");
+  await until(() => terminal.text.includes("Templates"), "the settings are open");
+  terminal.written = "";
+  for (const end of ["M", "m"]) terminal.press(`\x1b[<0;1;1${end}`);
+  await until(() => terminal.text.includes("/ for commands"), "the window below is drawn again");
+  // The keys belong to the box again.
+  write("hello");
+  await until(() => terminal.text.includes("Heard hello."), "the conversation goes on");
 });
 
 test("window: only what has the keys shows a cursor", async (t) => {

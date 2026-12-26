@@ -14,7 +14,7 @@ import {
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { type Hue, bold, ink, inverse } from "./colors.ts";
-import { FRAME, buttonText, frame } from "./frame.ts";
+import { CROSS, FRAME, buttonText, frame, onCross } from "./frame.ts";
 
 /** How a notice of the window is drawn. */
 export type NoticeTone = "info" | "error";
@@ -55,6 +55,8 @@ export interface View {
   field?: Input;
   /** Whether the field is a search: then a change puts the keys on the first find, which is row 1. */
   searches?: boolean;
+  /** Tells whether something was entered here that closing the window would lose. */
+  unsaved?: () => boolean;
   /** Which row with buttons, and which button of it, the keys are on. */
   row: number;
   button: number;
@@ -71,6 +73,9 @@ export interface Option {
 export const grey = ink("grey");
 export const red = ink("red");
 export const yellow = ink("yellow");
+/** What waits for the second click beside the window. */
+const BESIDE = "beside";
+
 /** The title of a part of a step. */
 export const heading = (text: string) => bold(ink("blue")(text));
 
@@ -142,9 +147,17 @@ export abstract class Steps implements Component, Focusable {
     else this.#close();
   }
 
-  /** The button that does the same as Escape. */
-  protected get leave(): Button {
-    return { label: this.#views.length > 1 ? "Back (Esc)" : "Close (Esc)", press: () => this.back() };
+  /** The button of a further step that does the same as Escape. The first step has none: the cross of the frame closes the window. */
+  protected get leave(): Button[] {
+    return this.#views.length > 1 ? [{ label: "Back (Esc)", press: () => this.back() }] : [];
+  }
+
+  /** Closes the window after a click beside it. Such a click can be a slip, so what is not saved yet asks for a second one. */
+  // TEST:settings.test.ts[beside], ui.test.ts[settings]
+  clickBeside(): void {
+    if (this.armed === BESIDE || !this.#views.some((view) => view.unsaved?.())) return this.#close();
+    this.armed = BESIDE;
+    this.tell("This is not saved yet. Click beside the window again to close it without saving.", "info");
   }
 
   /**
@@ -157,12 +170,12 @@ export abstract class Steps implements Component, Focusable {
   protected list(title: string, options: () => Option[] | string, take: (value: string) => void): View {
     const filter = new Input({ prompt: "  > ", placeholder: "type to search", placeholderStyle: grey });
     return {
-      // Row 0 leads back; Enter has to take the first find.
+      // Row 0 leads back, where there is a way back; Enter has to take the first find.
       row: 1,
       button: 0,
       field: filter,
       searches: true,
-      head: () => ({ lead: `${heading(title)}  `, buttons: [this.leave] }),
+      head: () => ({ lead: `${heading(title)}  `, buttons: this.leave }),
       rows: (width) => {
         const all = options();
         if (typeof all === "string") return [`  ${all}`];
@@ -256,9 +269,11 @@ export abstract class Steps implements Component, Focusable {
     const size = Math.max(1, Math.round((room * room) / Math.max(1, long)));
     const start = pinned + Math.round((this.#top * (room - size)) / Math.max(1, long - room));
     const keys = view.tabs ? "Tab: next page · ↑↓←→ choose · Enter presses" : view.searches ? "Type to search · ↑↓ choose · Enter takes" : "↑↓←→ choose · Enter presses";
+    const escape = this.#views.length > 1 ? "Esc goes back" : "Esc closes";
     return frame("blue", [...shown, ...Array.from({ length: height - shown.length }, () => "")], width, {
       title: bold(this.#title),
-      foot: grey(keys),
+      end: CROSS,
+      foot: grey(`${escape} · ${keys}`),
       footEnd: long > room ? grey(`${this.#top + 1}-${this.#top + room} of ${long}`) : undefined,
       thumb: (line) => long > room && line >= start && line < start + size,
     });
@@ -294,7 +309,8 @@ export abstract class Steps implements Component, Focusable {
       const old = view.field.getValue();
       view.field.handleInput(data);
       if (view.field.getValue() !== old) {
-        this.#notice = undefined;
+        // The warning is gone with the notice, so the next click beside the window warns again.
+        this.#notice = this.armed = undefined;
         if (view.searches) view.row = 1;
       }
     }
@@ -305,6 +321,10 @@ export abstract class Steps implements Component, Focusable {
       this.#follow = false;
       this.#top += event.wheelDelta ?? 0;
       return { handled: true, render: true };
+    }
+    if (onCross(event)) {
+      this.#close();
+      return { handled: true };
     }
     if (event.type !== "click" || event.button !== "left") return undefined;
     const [x, y] = [event.x - FRAME / 2, event.y - 1];
@@ -318,7 +338,7 @@ export abstract class Steps implements Component, Focusable {
     return { handled: true, render: true };
   }
 
-  /** Puts the keys on a row that is there and has a button. The first row always has one. */
+  /** Puts the keys on a row that is there and has a button, or on the first row when none has one. */
   #settle(view: View, buttons: Line[]): void {
     view.row = Math.max(0, Math.min(view.row, buttons.length - 1));
     if (buttons[view.row]?.buttons.length) return;

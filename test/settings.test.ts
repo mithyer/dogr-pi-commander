@@ -246,7 +246,7 @@ test("window: a settings file with a mistake is named, and a low window follows 
   low.press("\x1b[A", "\x1b[A");
   assert.match(low.text(), /longer than \(min\)/);
   // The tabs stay where they are.
-  assert.match(low.text(), /Close \(Esc\)/);
+  assert.match(low.text(), /Models[^]*Limits/);
   low.page.handleMouse({ type: "wheel", button: "wheelUp", wheelDelta: -100 } as unknown as TuiMouseEvent);
   assert.match(low.text(), /every commander here keeps to them/);
 });
@@ -284,4 +284,36 @@ test("about: it names the version, the places, and a newer version with the way 
   assert.match(text(), /dgrm 99\.0\.0 is installed/);
   click("Restart dgrm");
   assert.equal(state.renewed, 1);
+});
+
+test("cross: it closes the window from every step", (t) => {
+  const { page, lines, text, click, state } = open(t);
+  assert.doesNotMatch(text(), /Close \(Esc\)/);
+  const cross = () => page.handleMouse({ type: "click", button: "left", x: lines()[0]!.indexOf("✕"), y: 0, width: 100 } as TuiMouseEvent);
+  cross();
+  assert.equal(state.closed, 1);
+  click("+ New template");
+  cross();
+  assert.equal(state.closed, 2);
+});
+
+test("beside: a click there closes the window, but warns first when a form is not saved", (t) => {
+  const { page, text, click, press, state } = open(t);
+  page.clickBeside();
+  assert.equal(state.closed, 1);
+  // A form in which nothing was entered loses nothing.
+  click("+ New template");
+  page.clickBeside();
+  assert.equal(state.closed, 2);
+  press(..."Quick");
+  page.clickBeside();
+  assert.equal(state.closed, 2);
+  assert.match(text(), /not saved yet/);
+  // What is typed takes the warning back, so the next click warns again.
+  press("x");
+  assert.doesNotMatch(text(), /not saved yet/);
+  page.clickBeside();
+  assert.equal(state.closed, 2);
+  page.clickBeside();
+  assert.equal(state.closed, 3);
 });

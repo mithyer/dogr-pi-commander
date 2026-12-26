@@ -16,7 +16,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { BAR, type Hue, SEAT_HUES, bold, ink, inverse } from "./colors.ts";
 import { type Exchange, type Turn, latest } from "./exchange.ts";
-import { FRAME, frame, pill, thumbStyle } from "./frame.ts";
+import { CROSS, FRAME, frame, onCross, pill, thumbStyle } from "./frame.ts";
 import { Scroll } from "./scroll.ts";
 import { clean } from "./talk.ts";
 import { MARKDOWN, STATES, marked, named } from "./text.ts";
@@ -302,7 +302,7 @@ export class AgentWindow implements Component, Focusable {
     const { word, hue } = stateOf(this.#exchange);
     return frame(hue, filled(lines.slice(top, top + room), room), width, {
       title: `${named(agent.task)} ${bold(clean(agent.title).replace(/\s+/g, " "))}`,
-      end: `${pill(hue, word)} ✕`,
+      end: `${pill(hue, word)} ${CROSS}`,
       foot: grey("Esc closes · ↑↓ scroll · ←→ other agents"),
       footEnd: grey(this.place),
       thumb: (line) => this.#scroll.thumb(line),
@@ -343,9 +343,7 @@ export class AgentWindow implements Component, Focusable {
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    const { type, button, x, y, width } = event;
-    // The cross stands before the end of the upper edge; the columns beside it count, too.
-    if (type === "click" && button === "left" && y === 0 && x >= width - 6) {
+    if (onCross(event)) {
       this.#actions.close();
       return { handled: true };
     }

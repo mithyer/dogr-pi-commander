@@ -142,7 +142,7 @@ export class SettingsWindow extends Steps {
       head: () => ({
         buttons: [
           ...parts.map((each): Button => ({ label: PARTS[each], hue: each === part ? "blue" : undefined, press: () => this.open(each, 0) })),
-          this.leave,
+          ...this.leave,
         ],
       }),
       rows: pages[part],
@@ -373,7 +373,8 @@ export class SettingsWindow extends Steps {
       row: 1,
       button: 0,
       field: name,
-      head: () => ({ lead: `${heading(draft.id ? "Change a template" : "New template")}  `, buttons: [this.leave] }),
+      head: () => ({ lead: `${heading(draft.id ? "Change a template" : "New template")}  `, buttons: this.leave }),
+      unsaved: () => draft.model !== template?.model || draft.thinking !== template?.thinking || name.getValue() !== (template?.name ?? ""),
       rows: (width) => [
         {
           lead: "  Model     ",

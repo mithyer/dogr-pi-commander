@@ -35,6 +35,18 @@ export interface FrameParts {
   thumb?: (line: number) => boolean;
 }
 
+/** Closes a floating window. It stands at the end of the upper edge. */
+export const CROSS = "✕";
+
+/**
+ * Tells whether the mouse closes a floating window.
+ *
+ * @param event - what the mouse did, counted from the corner of the frame
+ * @returns whether it clicked the cross; the columns beside it count, too
+ */
+// TEST:settings.test.ts[cross], agents.test.ts[window]
+export const onCross = ({ type, button, x, y, width }: TuiMouseEvent): boolean => type === "click" && button === "left" && y === 0 && x >= width - 6;
+
 /** Draws the upper or the lower edge with a text at each of its ends. */
 function edge(paint: (text: string) => string, corners: string, across: string, width: number, start = "", end = ""): string {
   const room = width - 2;
