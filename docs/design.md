@@ -335,7 +335,8 @@ What a model has read once costs a tenth when it is still in the cache. Two thin
   belongs to an account. sub2api takes the session from `metadata.user_id`; without it, it goes by the text of the message that is marked
   for the cache, and that is a new one after every line of the user. pi can send this field but never fills it in (earendil-works/pi#11821,
   closed without an answer), and its header `x-session-affinity` is not read there. So the commander and its agents add the name to
-  requests of the kind `anthropic-messages`, except to Anthropic itself and GitHub Copilot, which need none. The name is made from
+  requests of the kind `anthropic-messages`, except to Anthropic itself and GitHub Copilot, which need none. The address decides, not
+  the name of the provider, because `anthropic` can be pointed at a gateway (changed in 0.9.15). The name is made from
   the id of pi's session only and tells nothing about the person or the computer. A name that is already there stays.
   **Checked** with 16 sessions at the same time through such a gateway, 72 later calls each: 8 of them found nothing cached without a
   name, none with it.

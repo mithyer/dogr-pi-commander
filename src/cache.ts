@@ -6,11 +6,32 @@ import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
 /** The variable of pi that says how long a provider keeps the prompt cache. */
 export const RETENTION_VAR = "PI_CACHE_RETENTION";
 
-/** Providers of pi that are no gateway to several accounts. Nothing is added for them. */
-const DIRECT = new Set(["anthropic", "github-copilot"]);
-
 /** The session ids of pi. Any other text would not be found in the name. */
 const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
+
+/** What has to be known about the model that is asked. */
+export interface Target {
+  /** The kind of interface, as pi names it. */
+  api: string;
+  /** Where the requests go. */
+  baseUrl: string;
+}
+
+/**
+ * Tells whether requests go straight to a service that needs no name for a session.
+ *
+ * The address decides, not the name of the provider: `anthropic` can be pointed at a gateway in `models.json`. The plugin
+ * `pi-sticky-session` has the same rule for the user's own pi, so change it in both places.
+ *
+ * @param baseUrl - where the requests go
+ * @returns whether it is Anthropic itself or GitHub Copilot
+ */
+// TEST:cache.test.ts[isDirect]
+export function isDirect(baseUrl: string): boolean {
+  if (!URL.canParse(baseUrl)) return false;
+  const { hostname } = new URL(baseUrl);
+  return ["anthropic.com", "githubcopilot.com"].some((host) => hostname === host || hostname.endsWith(`.${host}`));
+}
 
 /**
  * Puts the name of the session into a request.
@@ -25,10 +46,10 @@ const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
  * @returns the request with the name, or undefined when it stays as it is
  */
 // TEST:cache.test.ts[withSession]
-export function withSession(payload: unknown, session: string, model?: { api: string; provider: string }): object | undefined {
-  if (model?.api !== "anthropic-messages" || DIRECT.has(model.provider) || !SESSION_ID.test(session)) return undefined;
+export function withSession(payload: unknown, session: string, model?: Target): object | undefined {
+  if (model?.api !== "anthropic-messages" || isDirect(model.baseUrl) || !SESSION_ID.test(session)) return undefined;
   if (typeof payload !== "object" || payload === null) return undefined;
-  const { metadata } = payload as { metadata?: { user_id?: unknown } };
+  const { metadata } = payload as { metadata?: { user_id?: unknown } | null };
   if (metadata?.user_id !== undefined) return undefined;
   // The form that gateways for this interface read. The first part stands for a device; it is made from the session, so it tells nothing
   // about the computer or the person.

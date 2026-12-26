@@ -4,12 +4,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import worker from "../extensions/worker.ts";
-import { nameSession, withSession } from "../src/cache.ts";
+import { isDirect, nameSession, withSession } from "../src/cache.ts";
 import { TASK_VAR, TaskFolder } from "../src/tasks.ts";
 import { load } from "./space.ts";
 
 const SESSION = "019b0000-1111-7222-8333-444455556666";
-const GATEWAY = { api: "anthropic-messages", provider: "made-up" };
+const GATEWAY = { api: "anthropic-messages", baseUrl: "http://gateway.example.com" };
 
 /** The name in a request, or undefined when nothing was added. */
 const nameIn = (request: object | undefined) => (request as { metadata?: { user_id?: string } } | undefined)?.metadata?.user_id;
@@ -26,14 +26,27 @@ test("withSession: a request to a gateway names its session, always in the same 
   assert.notEqual(nameIn(withSession(payload, SESSION.replace("6666", "7777"), GATEWAY)), nameIn(request));
 });
 
+test("isDirect: the address decides, not the name of the provider", () => {
+  for (const address of ["https://api.anthropic.com", "https://api.anthropic.com/v1", "https://anthropic.com", "https://api.individual.githubcopilot.com"]) {
+    assert.equal(isDirect(address), true, address);
+  }
+  // A host that only looks alike, and an address that cannot be read, are treated as a gateway.
+  for (const address of ["http://gateway.example.com", "https://anthropic.com.example.com", "https://notanthropic.com", "http://127.0.0.1:8080/anthropic.com", ""]) {
+    assert.equal(isDirect(address), false, address);
+  }
+});
+
 test("withSession: any other request stays as it is", () => {
-  for (const model of [undefined, { api: "openai-responses", provider: "made-up" }, { ...GATEWAY, provider: "anthropic" }, { ...GATEWAY, provider: "github-copilot" }]) {
+  for (const model of [undefined, { ...GATEWAY, api: "openai-responses" }, { ...GATEWAY, baseUrl: "https://api.anthropic.com" }]) {
     assert.equal(withSession({}, SESSION, model), undefined);
   }
   assert.equal(withSession({ metadata: { user_id: "own" } }, SESSION, GATEWAY), undefined);
   assert.equal(withSession({}, "made up", GATEWAY), undefined);
   for (const payload of [undefined, null, "text"]) assert.equal(withSession(payload, SESSION, GATEWAY), undefined);
   assert.ok(nameIn(withSession({ metadata: {} }, SESSION, GATEWAY)));
+  assert.ok(nameIn(withSession({ metadata: null }, SESSION, GATEWAY)));
+  // pi's own provider, pointed at a gateway in `models.json`.
+  assert.ok(nameIn(withSession({}, SESSION, { ...GATEWAY, provider: "anthropic" } as typeof GATEWAY)));
 });
 
 test("nameSession: the commander and its agents name their session", async (t) => {
