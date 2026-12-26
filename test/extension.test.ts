@@ -200,7 +200,7 @@ test("renewed: a commander that took over from an older version goes on; one tha
   };
   await handlers.get("session_shutdown")!({});
   for (const [id, renewed] of [["c1", false], ["c2", true]] as const) {
-    await start("coder", "report");
+    await start("coder", "report", { fresh: "made-up" });
     const task = new TaskFolder(join(tasksPlace(r.env, scope.key), id));
     await until(() => task.notes().some((note) => note.kind === "rest"));
     await again(renewed);
@@ -242,7 +242,7 @@ test("stop all: every working agent is interrupted, and their news wakes nobody 
   assert.equal(details.find((facts) => facts?.task === "c1").wake, false);
   // What happens after the user wrote again is news as before.
   await handlers.get("input")!({ source: "interactive" });
-  await start("coder", "report");
+  await start("coder", "report", { fresh: "made-up" });
   await until(() => details.some((facts) => facts?.task === "c2"));
   assert.equal(details.find((facts) => facts?.task === "c2").wake, true);
 });
@@ -579,18 +579,18 @@ test("unchecked changes: a coder waits for the check of what a debugger changed,
   task.note({ kind: "rest", why: "report", at: Date.now() });
   await until(() => sent.some((line) => line.includes("start one with checks d1")));
 
-  assert.match(await start("coder", "work"), /^Not started: no debugger has checked what d1 changed/);
+  assert.match(await start("coder", "work", { fresh: "made-up" }), /^Not started: no debugger has checked what d1 changed/);
   assert.match(await call("agent_send", { task: "c1", instruction: "again" }), /^Not sent: no debugger has checked what d1 changed/);
   assert.deepEqual(asked, []);
   // Only the user leaves the check out.
   const skip = () => call("review_skip", { task: "d1", reason: "you said so" });
   user.confirm = false;
   assert.match(await skip(), /^Not skipped/);
-  assert.match(await start("coder", "work"), /^Not started: no debugger/);
+  assert.match(await start("coder", "work", { fresh: "made-up" }), /^Not started: no debugger/);
   user.confirm = true;
   assert.match(await skip(), /^Noted/);
   await assert.rejects(skip(), /Nothing to decide/);
-  assert.match(await start("coder", "report"), /^Started coder c2/);
+  assert.match(await start("coder", "report", { fresh: "made-up" }), /^Started coder c2/);
   await until(() => sent.some((line) => line.includes("coder c2 handed in")));
   // The yes of the user is kept: the same change is not asked about again.
   assert.match(await call("agent_send", { task: "c1", instruction: "report" }), /^Sent to c1/);
@@ -852,4 +852,23 @@ test("reopen: the user is asked about an agent the commander did not close, and 
   assert.deepEqual(asked, ["Open an agent again"]);
   user.confirm = true;
   assert.match(await again(), /^Opened coder c1/);
+});
+
+test("reuse: a resting agent of the same role is offered before a new one starts, with what it knows", async (t) => {
+  const { r, scope, call, start } = await inSpace(t, {});
+  await start("coder", "report");
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  await until(() => folder.notes().some((note) => note.kind === "rest"));
+  folder.note({ kind: "rest", why: "report", at: Date.now(), context: 1234 });
+  const offered = await start("coder", "report");
+  assert.match(offered, /^Not started: 1 coder\(s\) of yours rest in /);
+  assert.match(offered, /"task":"c1","goal":"made-up","restsMinutes":0,"contextTokens":1234/);
+  assert.match(await call("space_status"), /"contextTokens":1234/);
+  // Another role is not offered it.
+  assert.match(await start("planner", "report"), /^Started planner p1/);
+  // The same agent goes on under a new name.
+  assert.match(await call("agent_send", { task: "c1", instruction: "report", title: "another piece" }), /^Sent to c1/);
+  assert.equal(folder.task().title, "another piece");
+  await until(() => folder.notes().filter((note) => note.kind === "report").length === 2);
+  assert.match(await start("coder", "report", { fresh: "nothing in common" }), /^Started coder c2/);
 });

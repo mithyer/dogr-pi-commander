@@ -136,8 +136,8 @@ export type Note =
   /** A question was decided; `nobody` when no answer came. The number is 0 when the user was asked in the agent's own pane. */
   | { kind: "answered"; id: number; allow: boolean; by: "commander" | "user" | "nobody" }
   | { kind: "report"; report: Report; at: number }
-  /** The agent came to rest. */
-  | { kind: "rest"; why: Rest; error?: string; at?: number }
+  /** The agent came to rest. `context` is the size of its conversation in tokens, when pi knows it. */
+  | { kind: "rest"; why: Rest; error?: string; at?: number; context?: number }
   /** pi was closed. */
   | { kind: "ended" }
   /**

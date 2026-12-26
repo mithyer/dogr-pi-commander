@@ -66,7 +66,7 @@ const LIMIT_TEXTS: Record<keyof Limits, { name: string; about: string }> = {
   agents: {
     name: "Agents at once",
     about:
-      "How many agents the commander may have open in its space, those that rest included. Then it has to close one before it starts another. " +
+      "How many agents the commander may have open in its space, those that rest included. Then one that is done is closed before another starts. " +
       "More agents do more at the same time, and use up your models faster.",
   },
   rounds: {

@@ -104,8 +104,14 @@ An agent's tab is started by the backend of your space, not by your shell. The c
 `PI_CODING_AGENT_DIR`, because every user of the computer can read a command line. So a key that you exported only in the shell
 where you ran `dgrm` does not reach the agents: log in with `/login` in pi, or set it where the backend starts.
 
-The commander keeps its prompt cache for an hour where the provider offers that, because it waits for its agents. Set
-`PI_CACHE_RETENTION=short` before you start `dgrm` if you do not want that.
+The commander waits for its agents, mostly longer than a prompt cache lives. Where pi can refresh the cache, it does so for up to 30
+minutes; that costs a small request every 4.5 minutes. Elsewhere the commander asks for a cache of one hour, which costs more to write.
+An agent is refreshed only while another one works on something that comes back to it. pi has to know how long the cache lives: for a model
+that you added in `models.json`, set `promptCache` (and `cost`, to see what it costs). If you set `PI_CACHE_RETENTION` before
+you start `dgrm`, the commander leaves both to pi; `cacheWarming` set to `off` in the settings of pi stops every refresh.
+
+Agents stay open after their work, so that they can go on with what they know. When the limit of agents is reached, the commander closes
+the one that has been done for longest; it can open it again.
 
 The coder commits on the branch that is checked out, or on a new one the commander agreed on with you. Tasks that change files at the
 same time get a worktree each, except the first: a folder `~/.dogr/worktrees/<repository>/<branch>` with a branch of its own. The

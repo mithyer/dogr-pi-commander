@@ -3,6 +3,7 @@
 
 import { dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { isAntigravity } from "../src/antigravity.ts";
 import { nameSession } from "../src/cache.ts";
 import { FROM_COMMANDER } from "../src/conversation.ts";
 import { agentTools, judge } from "../src/guard.ts";
@@ -12,6 +13,7 @@ import { purposeIn } from "../src/purpose.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { type Answer, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder, owesReport } from "../src/tasks.ts";
 import { useVersion } from "../src/version.ts";
+import { neededSoon } from "../src/warm.ts";
 import { oneLine } from "../src/world.ts";
 
 /** How often the agent looks for new orders, in milliseconds. */
@@ -116,6 +118,10 @@ export default function worker(pi: ExtensionAPI): void {
   const changing = new Set<string>();
   /** Ends a wait for an answer without one. */
   let giveUp: (() => void) | undefined;
+  /** The size of the conversation after the last run, in tokens; missing when it is not known. */
+  let context: number | undefined;
+  /** The name of the task as the session has it. */
+  let named = task.title;
 
   /**
    * Waits until the commander answered a question.
@@ -238,7 +244,7 @@ export default function worker(pi: ExtensionAPI): void {
     lookAfter(ran);
     changing.clear();
     busy = false;
-    folder.note({ kind: "rest", why, ...(reason ? { error: reason } : {}), at: Date.now() });
+    folder.note({ kind: "rest", why, ...(reason ? { error: reason } : {}), at: Date.now(), ...(context ? { context } : {}) });
   };
 
   /**
@@ -257,6 +263,9 @@ export default function worker(pi: ExtensionAPI): void {
       // The last model of a debugger is the one of the author, so it does not stay where a failure brought it.
       if (task.role === "debugger") await toPreferred(ctx, true);
     }
+    // The commander gives an agent that is already here another piece of work, with a name of its own.
+    const { title } = folder.task();
+    if (title !== named) pi.setSessionName(`${task.id}: ${(named = title)}`);
     failed.clear();
     begin("commander");
     if (fresh) lookBefore();
@@ -319,7 +328,7 @@ export default function worker(pi: ExtensionAPI): void {
     const began = event.reason === "startup" || event.reason === "new";
     const own = began || known.includes((event.reason === "fork" ? event.previousSessionFile : session) ?? "");
     folder.note({ kind: "started", pid: process.pid, at: Date.now(), ...(own && session ? { session } : {}) });
-    if (own) pi.setSessionName(`${task.id}: ${task.title}`);
+    if (own) pi.setSessionName(`${task.id}: ${(named = folder.task().title)}`);
     ctx.ui.setStatus("commander", `${task.role} ${task.id} of the commander`);
     // With plugins pi was started without a list of tools. Those of pi are the ones of the role, whatever the user's settings add; the
     // guard below would refuse the others anyway, but the model should not see them.
@@ -410,12 +419,20 @@ export default function worker(pi: ExtensionAPI): void {
 
   pi.on("agent_settled", async (event, ctx) => {
     settling = true;
+    // The models of Antigravity report no real number, and a wrong one would mislead the commander.
+    context = isAntigravity({ model: used }) ? undefined : (ctx.getContextUsage()?.tokens ?? undefined);
     try {
       await settle(event.aborted, ctx);
     } finally {
       settling = false;
     }
   });
+
+  // pi asks this before it repeats a request to keep the prompt cache. During a run, and while the user talks to the agent, its own
+  // judgement stands. At rest only the files of the tasks tell whether more work is near. After a "stop" pi asks again only when
+  // there was another real request.
+  // TEST:warm.test.ts
+  pi.on("cache_warming_decision", async () => (busy || by === "user" ? undefined : { action: neededSoon(folder) ? "warm" : "stop" }));
 
   pi.on("tool_call", async (event, ctx) => {
     const input = event.input as Record<string, unknown>;

@@ -1,10 +1,18 @@
-// What keeps the prompt cache of a session usable: a name for the session that a gateway in front of the model can read.
+// What keeps the prompt cache of a session usable: a name for the session that a gateway in front of the model can read, and for the
+// commander the choice between a cache that is refreshed and one that lives for an hour.
 
 import { createHash } from "node:crypto";
-import type { ExtensionAPI } from "@earendil-works/pi-coding-agent";
+import { readFileSync } from "node:fs";
+import { homedir } from "node:os";
+import { join } from "node:path";
+import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { Env } from "./backend.ts";
 
-/** The variable of pi that says how long a provider keeps the prompt cache. */
+/** The variable of pi that says how long a provider keeps the prompt cache. pi reads it anew for every request. */
 export const RETENTION_VAR = "PI_CACHE_RETENTION";
+
+/** Set by the start command when the user did not set {@link RETENTION_VAR}, so that the commander may choose. */
+export const CHOOSE_VAR = "DOGR_COMMANDER_CACHE";
 
 /** The session ids of pi. Any other text would not be found in the name. */
 const SESSION_ID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -55,6 +63,71 @@ export function withSession(payload: unknown, session: string, model?: Target): 
   // about the computer or the person.
   const device = createHash("sha256").update(session).digest("hex");
   return { ...payload, metadata: { ...metadata, user_id: `user_${device}_account__session_${session}` } };
+}
+
+/** What has to be known about a model to tell whether its cache can be refreshed. */
+export interface Warmable {
+  /** The kind of interface, as pi names it. */
+  api: string;
+  /** Whether it thinks before it answers. */
+  reasoning?: boolean;
+  /** How long its cache lives, in seconds. A model that the user added by hand often does not say so. */
+  promptCache?: { short?: number };
+  /** What is special about it. */
+  compat?: object;
+}
+
+/**
+ * Tells whether pi can keep the short cache of a model by repeating the last request. The rules are those of pi itself: it has to know
+ * how long the cache lives, and a model with a fixed budget for thinking would get another budget with the repeated request.
+ *
+ * @param model - the model
+ * @returns false for other interfaces than Anthropic's too, because only there an hour costs more to write
+ */
+// TEST:cache.test.ts[canWarm]
+export function canWarm(model?: Warmable): boolean {
+  if (model?.api !== "anthropic-messages" || !model.promptCache?.short) return false;
+  return !model.reasoning || (model.compat as { forceAdaptiveThinking?: boolean } | undefined)?.forceAdaptiveThinking === true;
+}
+
+/**
+ * Tells whether pi refreshes the cache while nothing runs. The user can switch that off in the settings of pi.
+ *
+ * @param env - the environment
+ * @returns true unless the setting `cacheWarming` says something else than `idle`, which is also what counts without it
+ */
+function warmsAtRest(env: Env): boolean {
+  const agent = env.PI_CODING_AGENT_DIR || join(env.HOME || homedir(), ".pi", "agent");
+  try {
+    const { cacheWarming } = JSON.parse(readFileSync(join(agent, "settings.json"), "utf8"));
+    return cacheWarming === undefined || cacheWarming === "idle";
+  } catch {
+    return true;
+  }
+}
+
+/**
+ * Chooses how the commander keeps its cache while it waits for its agents and for the user. Where pi can refresh it, it takes the usual
+ * five minutes and has pi repeat the last request, for 30 minutes at most (a limit of pi). Elsewhere it takes the hour, because five
+ * minutes without a refresh are the dearest of the three.
+ *
+ * @param pi - what pi gives an extension
+ * @param env - the environment, which pi reads for every request
+ */
+// TEST:cache.test.ts[keepCache]
+export function keepCache(pi: ExtensionAPI, env: Env = process.env): void {
+  // The user chose, or this pi was not started by `dgrm`.
+  if (!env[CHOOSE_VAR]) return;
+  let warms = false;
+  const choose = (ctx: ExtensionContext) => {
+    warms = canWarm(ctx.model) && warmsAtRest(env);
+    env[RETENTION_VAR] = warms ? "short" : "long";
+  };
+  pi.on("session_start", async (_event, ctx) => choose(ctx));
+  // Before every request, because the model changes when one fails or the user picks another.
+  pi.on("turn_start", async (_event, ctx) => choose(ctx));
+  // pi alone would refresh only a large conversation: it takes 15% as the chance that it goes on, and here that is far higher.
+  pi.on("cache_warming_decision", async () => (warms ? { action: "warm" } : undefined));
 }
 
 /**

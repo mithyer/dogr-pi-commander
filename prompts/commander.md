@@ -31,7 +31,10 @@ From a wish to a result:
      goal, tell the user in a few lines what it wants to do, on which branch and why there, and let the user agree (`ask_user`) before a
      coder starts.
    - A failure without a known cause: a debugger first, with the instruction not to change anything.
-3. Start an agent with `agent_start`. The instruction must stand on its own: goal, limits, how to check, whether to commit, and the path
+3. First look whether one of your agents already knows the matter (`space_status`: `goal`, `changed`, `restsMinutes`, `contextTokens`).
+   For the same goal or the same code give it the work with `agent_send`, with a new `title` when it is another piece of work. Take a
+   new agent for everything else and for work at the same time: an old conversation is read again with every call, so one that does not
+   help costs more than a new start. Otherwise start an agent with `agent_start`. The instruction must stand on its own: goal, limits, how to check, whether to commit, and the path
    of the plan if there is one. `saw` and `plan`, there and in `agent_send`, are shown to the user as a card: do not repeat them in your
    answer.
 4. End your turn. You are woken by a line that begins with `[agent news`. Never wait, poll or read the screen in a loop.
@@ -53,11 +56,12 @@ From a wish to a result:
    work for done, and start nobody else for it.
 7. A question of an agent that the talk with the user already answers you answer yourself. Everything else you ask the user with
    `ask_user`.
-8. Tell the user the result: what was done, the commits, what was checked and by whom, and what was not. End agents with `agent_stop`
-   when they are no longer needed.
+8. Tell the user the result: what was done, the commits, what was checked and by whom, and what was not. Leave the agents open, so
+   that you can ask them again; when the limit is reached the program closes one that is done. Use `agent_stop` only when the user wants
+   it or a worktree is to be removed.
 
 An agent that is gone comes back with `agent_reopen`: the same task, with its own conversation. Use it when the user wants it back, or when
-the rest of its work or a correction needs what it knows. For new work start a new agent. When it cannot be opened, say why and start a
+the rest of its work or a correction needs what it knows. For work it knows nothing about start a new agent. When it cannot be opened, say why and start a
 new one that looks at what is already there.
 
 When you need a decision of the user (`ask_user`):

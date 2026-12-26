@@ -108,10 +108,20 @@ test("limit: no more agents than the user allows", async (t) => {
   const limits = { agents: 1, rounds: 3, minutes: 30 };
   await crew.start({ ...wanted(r, "report"), limits });
   await until(() => crew.list()[0]?.state === "report");
+  // The commander has not heard of its report yet.
   await assert.rejects(crew.start({ ...wanted(r, "x"), limits }), /which is the limit\. .*c1/);
-  await crew.end("c1");
+  assert.equal(crew.news(30).length, 1);
+  await assert.rejects(crew.start({ ...wanted(r, "x"), limits }), /which is the limit/, "nobody decided about a check of its change");
+  crew.skip("c1");
+  // Now it is done, so it makes room, unless it is the one whose work is to be checked.
+  assert.throws(() => crew.room("debugger", r.dir, limits, "c1"), /which is the limit/);
+  const second = await crew.start({ ...wanted(r, "more"), limits });
+  assert.deepEqual([second.task, second.closed], ["c2", "c1"]);
+  assert.deepEqual(crew.list().map(({ task }) => task), ["c2"]);
+  // One that works is never closed.
+  await assert.rejects(crew.start({ ...wanted(r, "x", "planner"), limits }), /which is the limit/);
+  await crew.end("c2");
   assert.deepEqual(crew.list(), []);
-  assert.equal((await crew.start({ ...wanted(r, "more"), limits })).task, "c2");
 });
 
 test("planner: its plan lies outside of the project and is read with the report", async (t) => {

@@ -72,8 +72,8 @@ async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ mo
   /** Waits for the next rest and returns the notes without the first one. */
   const rest = async (count = 1): Promise<Note[]> => {
     await until(() => folder.notes().filter((note) => note.kind === "rest").length >= count);
-    // The time of a rest is checked nowhere, so it is left out of the comparisons.
-    return folder.notes().slice(1).map((note) => (note.kind === "rest" ? (({ at: _, ...others }) => others)(note) as Note : note));
+    // The time of a rest and the size of the conversation are left out of the comparisons.
+    return folder.notes().slice(1).map((note) => (note.kind === "rest" ? (({ at: _, context: __, ...others }) => others)(note) as Note : note));
   };
   return { crew, folder, work, dir, model, child, open, rest, type: (message: string) => child.stdin!.write(`${JSON.stringify({ type: "prompt", message })}\n`) };
 }

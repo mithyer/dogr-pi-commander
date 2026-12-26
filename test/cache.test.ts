@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync } from "node:fs";
+import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import worker from "../extensions/worker.ts";
-import { isDirect, nameSession, withSession } from "../src/cache.ts";
+import { CHOOSE_VAR, RETENTION_VAR, canWarm, isDirect, keepCache, nameSession, withSession } from "../src/cache.ts";
 import { TASK_VAR, TaskFolder } from "../src/tasks.ts";
 import { load } from "./space.ts";
 
@@ -49,6 +49,45 @@ test("withSession: any other request stays as it is", () => {
   assert.ok(nameIn(withSession({}, SESSION, { ...GATEWAY, provider: "anthropic" } as typeof GATEWAY)));
 });
 
+/** A model whose cache pi can refresh. */
+const WARMABLE = { api: "anthropic-messages", reasoning: true, promptCache: { short: 300 }, compat: { forceAdaptiveThinking: true } };
+
+test("canWarm: only where pi knows how long the cache lives and can repeat a request as it was", () => {
+  assert.equal(canWarm(WARMABLE), true);
+  assert.equal(canWarm({ ...WARMABLE, reasoning: false, compat: undefined }), true);
+  assert.equal(canWarm({ ...WARMABLE, compat: {} }), false, "a fixed budget for thinking would change");
+  assert.equal(canWarm({ ...WARMABLE, promptCache: undefined }), false);
+  assert.equal(canWarm({ ...WARMABLE, api: "openai-responses" }), false);
+  assert.equal(canWarm(undefined), false);
+});
+
+test("keepCache: five minutes with a refresh where pi can do that, an hour elsewhere, and never against the user", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-keep-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  /** Loads it with an environment and returns what runs one of its handlers. */
+  const load = (env: Record<string, string | undefined>) => {
+    const handlers = new Map<string, any>();
+    keepCache({ on: (event: string, run: any) => handlers.set(event, run) } as any, env);
+    return { handlers, run: (event: string, model?: object) => handlers.get(event)({}, { model }) };
+  };
+  const env: Record<string, string | undefined> = { [CHOOSE_VAR]: "1", [RETENTION_VAR]: "long", PI_CODING_AGENT_DIR: dir };
+  const { run } = load(env);
+  await run("session_start", WARMABLE);
+  assert.equal(env[RETENTION_VAR], "short");
+  assert.deepEqual(await run("cache_warming_decision"), { action: "warm" });
+  // Another model took over.
+  await run("turn_start", { ...WARMABLE, promptCache: undefined });
+  assert.equal(env[RETENTION_VAR], "long");
+  assert.equal(await run("cache_warming_decision"), undefined, "pi judges by itself");
+  // The user switched the refresh off in pi.
+  for (const [mode, kept] of [["off", "long"], ["streaming", "long"], ["idle", "short"]] as const) {
+    writeFileSync(join(dir, "settings.json"), JSON.stringify({ cacheWarming: mode }));
+    await run("turn_start", WARMABLE);
+    assert.equal(env[RETENTION_VAR], kept, mode);
+  }
+  assert.equal(load({ [RETENTION_VAR]: "short" }).handlers.size, 0, "the user chose");
+});
+
 test("nameSession: the commander and its agents name their session", async (t) => {
   // The extension of an agent asks for its task as soon as it is loaded.
   const dir = mkdtempSync(join(tmpdir(), "dgrm-cache-"));
@@ -69,4 +108,6 @@ test("nameSession: the commander and its agents name their session", async (t) =
   for (const handlers of [listen(nameSession), listen(worker), load().handlers]) {
     assert.ok(nameIn(await handlers.get("before_provider_request")({ payload: {} }, ctx)));
   }
+  // An agent that rests and that nobody works for lets its cache go, whatever pi thinks.
+  assert.deepEqual(await listen(worker).get("cache_warming_decision")({ action: "warm" }), { action: "stop" });
 });

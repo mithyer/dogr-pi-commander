@@ -329,7 +329,8 @@ a real model and real agents.
 
 ### The prompt cache (asked, 2026-12-26)
 
-What a model has read once costs a tenth when it is still in the cache. Two things threw it away (`src/cache.ts`):
+What a model has read once costs a tenth or less when it is still in the cache (a 20th with Claude 5.6). Two things threw it away
+(`src/cache.ts`):
 
 - **No name for the session.** A gateway that shares its requests among several accounts keeps a session on one account, because a cache
   belongs to an account. sub2api takes the session from `metadata.user_id`; without it, it goes by the text of the message that is marked
@@ -341,9 +342,30 @@ What a model has read once costs a tenth when it is still in the cache. Two thin
   **Checked** with 16 sessions at the same time through such a gateway, 72 later calls each: 8 of them found nothing cached without a
   name, none with it.
 - **The commander waits longer than five minutes** for its agents and for the user, and by then the usual cache is gone: 44 of 45 such
-  breaks lost all of it. `dgrm` therefore starts its pi with `PI_CACHE_RETENTION=long` (one hour), unless the user set the variable.
-  Writing costs more then. By the recorded sessions the commander gets 7% cheaper; agents work without such breaks and would get
-  16% dearer, so they keep the five minutes.
+  breaks lost all of it. There are two ways out, and `keepCache` takes the cheaper one that the model allows (changed in 0.9.16):
+
+| Way | When | How |
+|---|---|---|
+| Refresh | pi knows how long the cache of the model lives (`promptCache` in its list or in `models.json`), can repeat a request as it was, and `cacheWarming` is not switched off in pi | Five minutes, and pi repeats the last request with one token of output after 4.5 minutes. Nothing enters the conversation. pi stops after 30 minutes without a real request. |
+| One hour | Everywhere else | `PI_CACHE_RETENTION=long`; writing costs more |
+
+  `dgrm` starts pi with the hour, and the extension chooses again before every request, because the model can change. What the user set in
+  `PI_CACHE_RETENTION` stays. pi alone would refresh only a large conversation, because it takes 15% as the chance that one goes on.
+- **An agent waits, too:** a coder for the debugger that checks it, a debugger for the correction. It keeps the five minutes, and
+  `src/warm.ts` allows the refresh at rest only while its partner works, or came to rest less than five minutes ago and left something to
+  do. While the user talks to an agent pi judges by itself.
+
+By the recorded sessions (2 of the commander, 11 of agents) and the prices of Claude 5.6, compared with five minutes without a refresh:
+
+| | One hour | Refresh by the rule for agents | Refresh at every rest |
+|---|---|---|---|
+| Commander | -37% | -39% | **-43%** (taken) |
+| Agents | +12% | **-9%** (taken) | -6% |
+
+These are few sessions, and how a subscription counts what is read from a cache is not known.
+
+**Checked** through a gateway with a break of 7.5 minutes and a conversation of 12,000 tokens, which pi alone would have let go: one refresh
+after 4.5 minutes, and the next answer read everything from the cache. Not checked yet: a whole piece of work with real agents.
 
 The price: agents with the same prompt could share an account, and its cache, before; with a name each they may not.
 
@@ -404,8 +426,8 @@ kept outside the repository.
 | `pane_read` | Reads the last questions and answers of a pi in a pane of the user, after the user agreed | `shell resume-args`, pi's session file | yes |
 | `task_report` | Reads the last report of a task, the plan of a planner, what it changed with permission, and the refused tool calls | the worker's log and the plan file | yes |
 | `review_skip` | Leaves out the check of a coder's change and shows the user why (section 4). For a debugger's change the user is asked | the task files | yes |
-| `agent_start` | Starts the pi of a role with a task and the models of that role | `shell run`; before it fixed git commands that read; `git commit` of the files shown, only when the user presses that button (section 7) | yes |
-| `agent_send` | Gives an instruction to one of its agents | the worker extension | yes |
+| `agent_start` | Starts the pi of a role with a task and the models of that role. While an agent of that role rests in the folder it names it instead, until `fresh` says why it does not fit (section 7) | `shell run`; before it fixed git commands that read; `git commit` of the files shown, only when the user presses that button (section 7) | yes |
+| `agent_send` | Gives an instruction to one of its agents, with a new title when it is another piece of work | the worker extension | yes |
 | `agent_reopen` | Opens a closed agent again under its task, with its conversation (below) | `shell run`; the kept conversation is moved back | yes |
 | `agent_answer` | Allows or refuses one tool call of an agent that waits (section 8) | the worker extension | yes |
 | `agent_stop` | Interrupts or ends one of its agents | the worker extension; `shell kill` when it does not react | yes |
@@ -606,6 +628,27 @@ another agent works in that folder (section 8).
 - A worktree starts without ignored files (dependencies, build output, local settings). Preparing it is part of the cost of
   running tasks at the same time, and the commander counts it when it decides.
 - A worktree is removed after its branch was merged or given up, and only when nothing uncommitted is left in it.
+
+### An agent that is there or a new one (asked, 2026-12-26)
+
+The owner asked whether agents should be used again for every task of their role. By the recorded sessions that pays only when the work is
+related: an agent rests with 130,000 to 190,000 tokens, and every further call reads them again.
+
+| New work compared with the old | The old agent, cache still there | The old agent, cache gone |
+|---|---|---|
+| The same matter | 7 to 24% cheaper | 6 to 19% dearer, but it need not find its way again |
+| Half related | 6 to 17% dearer | 30 to 49% dearer |
+| Nothing in common | 36 to 42% dearer | 54 to 79% dearer |
+
+(An estimate for 30 to 100 calls with the prices of Claude 5.6.) So:
+
+- **The model chooses, plain code reminds it.** `agent_start` starts nothing while an agent of that role rests in the folder and lists it
+  with its goal, the files it changed, the minutes it rests and the size of its conversation (`space_status` shows the same). The model
+  then uses `agent_send`, or starts again with the reason in `fresh`. The size is missing for models of Antigravity, which report none.
+- **Who judges the change of a debugger is always new:** it is worth something because it saw nothing of the work before.
+- **Agents stay open after their work.** When the limit is reached, plain code closes the one that rests longest among those that are
+  surely done: it reported `done`, the commander was told, nothing about it waits for a decision or a correction, and the user did not
+  type there. When there is none, the start is refused as before. A closed one comes back with `agent_reopen`.
 
 ### Fewer questions (asked, 2026-12-26)
 

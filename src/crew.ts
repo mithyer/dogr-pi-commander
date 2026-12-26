@@ -12,6 +12,7 @@ import { type Unchecked, type Work, runsOf, touchedChecks, uncheckedOf, undecide
 import type { Choice, Limits, Role } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
 import { type Note, type Order, type Report, type Rest, type Task, TaskFolder, lastInstruction, nextOrder, tasksPlace, type Question, openQuestion, sinceOpened } from "./tasks.ts";
+import { neededSoon } from "./warm.ts";
 
 /** How long an agent may take to come up, in milliseconds. */
 const START_LIMIT = 30_000;
@@ -73,6 +74,10 @@ export interface AgentFacts {
   state: "working" | "gone" | Rest;
   /** The error of the model, when that is why it rests. */
   error?: string;
+  /** When it came to rest, in milliseconds; missing while it works. */
+  rested?: number;
+  /** The size of its conversation when it last came to rest, in tokens: every further call reads that again. Missing when not known. */
+  context?: number;
   /** Whether the user typed into its pane since the last instruction. */
   userTyped: boolean;
   /** The tool call that waits for the commander, when one does. */
@@ -307,13 +312,13 @@ export class Crew {
    *
    * @param wanted - the role, the name of the task, the instruction, the folder, the space when the folder is a worktree, the models in
    *   their order (at least one), the limits, the task whose work is checked, and what git said
-   * @returns the agent, which is working by then
+   * @returns the agent, which is working by then, and in `closed` the id of the one that was closed to make room for it
    * @throws Error when a limit is reached, when another agent is changing the folder, or when pi does not come up
    */
   // TEST:crew.test.ts[start, limit, one writer, planner, broken start]
-  async start(wanted: StartWanted): Promise<AgentFacts> {
+  async start(wanted: StartWanted): Promise<AgentFacts & { closed?: string }> {
     const { role, title, folder, models, limits, checks, git } = wanted;
-    this.room(role, folder, limits);
+    this.room(role, folder, limits, checks);
     const author = checks ? this.#find(checks).task() : undefined;
     // A debugger that is asked about another one's changes judges them and writes nothing. Without git nobody can see what a
     // debugger wrote, so it writes nothing there either.
@@ -323,6 +328,7 @@ export class Crew {
     const plugins = pluginsFor("agents", this.#parts.env).map((plugin) => plugin.folder);
     // Before the task is written: should git not answer, there is no half started agent.
     const brief = await this.#brief({ role, folder, reviewer, readOnly, ...(author ? { checks: author.id } : {}) }, wanted.instruction);
+    const closed = await this.#makeRoom(limits, checks);
     const kept = TaskFolder.create(this.#place, {
       ...{ role, title, folder, models, since: Date.now() },
       ...(author ? { checks: author.id } : {}),
@@ -333,7 +339,7 @@ export class Crew {
     const { id } = kept.task();
     this.#starting.add(id);
     try {
-      return await this.#bringUp(kept, wanted, brief, plugins, bridge);
+      return { ...(await this.#bringUp(kept, wanted, brief, plugins, bridge)), ...(closed ? { closed } : {}) };
     } finally {
       this.#starting.delete(id);
     }
@@ -351,11 +357,11 @@ export class Crew {
   // TEST:crew.test.ts[reopen]
   canReopen(id: string, limits: Limits): "commander" | "user" | "nobody" {
     const kept = this.#find(id);
-    const { role, folder } = kept.task();
+    const { role, folder, checks } = kept.task();
     if (factsOfTask(kept).state !== "gone") throw new Error(`The agent of ${id} is still open. Use agent_send.`);
     if (!kept.lastSession()) throw new Error(`The conversation of ${id} is not there any more. Start a new agent.`);
     if (!existsSync(folder)) throw new Error(`The folder ${id} worked in is not there any more: ${folder}. Start a new agent.`);
-    this.room(role, folder, limits);
+    this.room(role, folder, limits, checks);
     const notes = kept.notes();
     const from = notes.findLast((note) => note.kind === "reopened")?.orders ?? 0;
     if (kept.orders().slice(from).some((order) => order.kind === "end")) return "commander";
@@ -377,11 +383,11 @@ export class Crew {
    *
    * @param id - the id of its task
    * @param wanted - the instruction, the space when the folder is a worktree, the models and the limits
-   * @returns the agent, which is working by then
+   * @returns the agent, which is working by then, and in `closed` the id of the one that was closed to make room for it
    * @throws Error when it cannot be opened (see `canReopen`) or when pi does not come up; the task counts as gone then, as before
    */
   // TEST:crew.test.ts[reopen]
-  async reopen(id: string, wanted: ReopenWanted): Promise<AgentFacts> {
+  async reopen(id: string, wanted: ReopenWanted): Promise<AgentFacts & { closed?: string }> {
     this.canReopen(id, wanted.limits);
     const kept = this.#find(id);
     const { terminal: _, ...task } = kept.task();
@@ -389,13 +395,14 @@ export class Crew {
     const bridge = bridgeFor(wanted.models, this.#parts.env);
     const plugins = pluginsFor("agents", this.#parts.env).map((plugin) => plugin.folder);
     const brief = await this.#brief(task, `${REOPENED}\n\n${wanted.instruction}`);
+    const closed = await this.#makeRoom(wanted.limits, task.checks);
     this.#starting.add(id);
     try {
       const session = kept.bringBackSession();
       kept.save({ ...task, models: wanted.models });
       kept.note({ kind: "reopened", orders: kept.orders().length, at: Date.now() });
       kept.markSeen({ notes: kept.notes().length, gone: false });
-      return await this.#bringUp(kept, { ...task, ...wanted }, brief, plugins, bridge, session);
+      return { ...(await this.#bringUp(kept, { ...task, ...wanted }, brief, plugins, bridge, session)), ...(closed ? { closed } : {}) };
     } finally {
       this.#starting.delete(id);
     }
@@ -462,16 +469,86 @@ export class Crew {
    * @param role - its role
    * @param folder - the folder it would work in
    * @param limits - the limits of the user
-   * @throws Error when a limit is reached or another agent is changing the folder
+   * @param checks - the id of the task whose work it would check; that agent is not closed for it
+   * @throws Error when a limit is reached and no agent can be closed for it, or when another agent is changing the folder
    */
   // TEST:crew.test.ts[limit, one writer], extension.test.ts[questions]
-  room(role: Role, folder: string, limits: Limits): void {
+  room(role: Role, folder: string, limits: Limits, checks?: string): void {
     // A resting agent counts as well: its pi is open and its tab takes the user's attention.
     const open = this.list().filter((agent) => agent.state !== "gone");
-    if (open.length >= limits.agents) {
-      throw new Error(`${open.length} agents are open, which is the limit. End one that is no longer needed: ${open.map((agent) => agent.task).join(", ")}.`);
+    if (open.length >= limits.agents && !this.#spare(checks)) {
+      throw new Error(`${open.length} agents are open, which is the limit. None of them is surely done. End one that is no longer needed: ${open.map((agent) => agent.task).join(", ")}.`);
     }
     if (role !== "planner") this.oneWriter(folder);
+  }
+
+  /**
+   * Finds the agent that can best be closed when room is needed: agents stay open after their work, so that they can be asked again.
+   *
+   * @param checks - the id of a task whose agent has to stay
+   * @returns the one that rests longest among those with nothing left to do, or nothing when there is none
+   */
+  // TEST:crew.test.ts[limit]
+  #spare(checks?: string): AgentFacts | undefined {
+    const all = TaskFolder.all(this.#place);
+    /** The outcome of the last report of a task. */
+    const outcome = (folder: TaskFolder) => folder.notes().findLast((note) => note.kind === "report")?.report.outcome;
+    return this.#open()
+      .filter((folder) => {
+        const task = folder.task();
+        const { state, userTyped } = factsOfTask(folder);
+        // Only one that finished: a question, a failure and an error want an answer, and the user may still be at its pane.
+        if (task.id === checks || state !== "report" || userTyped || outcome(folder) !== "done") return false;
+        // What the commander has not heard yet would be lost with it.
+        if (folder.seen().notes < folder.notes().length || neededSoon(folder)) return false;
+        // A debugger found something in its work, which it did not correct yet.
+        const wrong = all.some((other) => other.task().checks === task.id && outcome(other) === "failed" && factsOfTask(other).state !== "gone");
+        const { undecided, unchecked } = this.#told(task);
+        return !wrong && !undecided && !unchecked;
+      })
+      .map(factsOfTask)
+      .sort((a, b) => (a.rested ?? 0) - (b.rested ?? 0))[0];
+  }
+
+  /**
+   * Closes an agent when the limit is reached. Its conversation is kept, so it can be opened again.
+   *
+   * @param limits - the limits of the user
+   * @param checks - the id of a task whose agent has to stay
+   * @returns the id of the closed one, or nothing when there was room
+   */
+  // TEST:crew.test.ts[limit]
+  async #makeRoom(limits: Limits, checks?: string): Promise<string | undefined> {
+    if (this.list().filter((agent) => agent.state !== "gone").length < limits.agents) return undefined;
+    const spare = this.#spare(checks);
+    if (spare) await this.end(spare.task);
+    return spare?.task;
+  }
+
+  /**
+   * Finds the agents that rest and could take further work of a kind: they know the folder, and their cache may still be there.
+   *
+   * @param role - the role that is needed
+   * @param folder - the folder of the work
+   * @returns the agents; none that the user typed to, and no debugger that judges another one's changes
+   */
+  // TEST:extension.test.ts[reuse]
+  free(role: Role, folder: string): AgentFacts[] {
+    return this.list().filter(
+      (agent) => agent.role === role && agent.folder === folder && !agent.reviewer && !agent.userTyped && agent.state !== "working" && agent.state !== "gone",
+    );
+  }
+
+  /**
+   * Names the files an agent changed, which tells best what it knows.
+   *
+   * @param id - the id of its task
+   * @returns the files, each once; none when git could not tell
+   */
+  // TEST:extension.test.ts[reuse]
+  filesOf(id: string): string[] {
+    const kept = this.#find(id);
+    return [...new Set(runsOf(kept.notes(), kept.orders()).flatMap((run) => run.files))];
   }
 
   /** @returns every agent that is still there, and those that went without the commander knowing yet */
@@ -485,11 +562,13 @@ export class Crew {
    *
    * @param id - the id of its task
    * @param instruction - the text
+   * @param title - a new name for its task, when this is another piece of work
    */
-  // TEST:crew.test.ts[news, one writer, review]
-  async send(id: string, instruction: string): Promise<void> {
+  // TEST:crew.test.ts[news, one writer, review], extension.test.ts[reuse]
+  async send(id: string, instruction: string, title?: string): Promise<void> {
     this.canSend(id);
     const folder = this.#here(id);
+    if (title) folder.save({ ...folder.task(), title });
     const brief = await this.#brief(folder.task(), instruction);
     folder.order({ kind: "instruction", at: Date.now(), ...brief });
   }
@@ -884,6 +963,8 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
     ...(task.startCommit ? { startCommit: task.startCommit } : {}),
     state,
     ...(state === "error" && rest?.error ? { error: rest.error } : {}),
+    ...(state !== "working" && rest?.at ? { rested: rest.at } : {}),
+    ...(rest?.context ? { context: rest.context } : {}),
     // Only a new instruction makes the pane the commander's again; an interrupt does not.
     userTyped: lastAt("user") > lastInstruction(notes, orders),
     ...(state === "working" && asks ? { asks } : {}),

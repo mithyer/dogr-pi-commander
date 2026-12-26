@@ -6,7 +6,7 @@ import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
-import { nameSession } from "../src/cache.ts";
+import { keepCache, nameSession } from "../src/cache.ts";
 import { holdsSpace } from "../src/claim.ts";
 import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, usualAgentDir } from "../src/conversation.ts";
 import { type AgentFacts, Crew, type News } from "../src/crew.ts";
@@ -137,15 +137,15 @@ const NEWS_TEXT: Record<AgentFacts["state"], string> = {
  *
  * @param name - the name of the space
  * @param panes - its panes
- * @param agents - what is known about the commander's own agents
+ * @param agents - what is known about the commander's own agents, each with the files it changed
  * @returns the text, one JSON object per pane, so that a text a program chose cannot look like a line of ours
  */
 // TEST:extension.test.ts[describe]
-export function describe(name: string, panes: PaneFacts[], agents: AgentFacts[] = []): string {
+export function describe(name: string, panes: PaneFacts[], agents: Experienced[] = []): string {
   const lines = panes.map((pane) => {
     const agent = agents.find((each) => each.terminal === pane.terminal);
     // For an agent of ours the worker extension knows the state better than the backend.
-    const more = agent && { state: agent.state, role: agent.role, task: agent.task, goal: agent.title, userTyped: agent.userTyped };
+    const more = agent && { state: agent.state, role: agent.role, task: agent.task, goal: agent.title, userTyped: agent.userTyped, ...experience(agent) };
     return JSON.stringify({ ...pane, ...more, ...(agent?.asks ? { waitsFor: `agent_answer, question ${agent.asks.id}` } : {}) });
   });
   return [`Space ${JSON.stringify(name)}, ${panes.length} pane(s):`, ...lines].join("\n");
@@ -160,6 +160,25 @@ export function describe(name: string, panes: PaneFacts[], agents: AgentFacts[] 
 function namedFiles(files: string[]): { plain: string[]; more: number } {
   const plain = files.filter((file) => PLAIN_NAME.test(file)).slice(0, NAMED_FILES);
   return { plain, more: files.length - plain.length };
+}
+
+/** An agent with the files it changed so far. */
+type Experienced = AgentFacts & { files?: string[] };
+
+/**
+ * Tells what the model needs to choose between an agent that is already there and a new one.
+ *
+ * @param agent - the agent
+ * @returns how long it rests, how much it reads again with every call, and what it changed, as far as that is known
+ */
+// TEST:extension.test.ts[reuse]
+function experience({ rested, context, files = [] }: Experienced): object {
+  const { plain, more } = namedFiles(files);
+  return {
+    ...(rested ? { restsMinutes: Math.max(0, Math.round((Date.now() - rested) / 60_000)) } : {}),
+    ...(context ? { contextTokens: context } : {}),
+    ...(files.length ? { changed: plain, ...(more ? { more } : {}) } : {}),
+  };
 }
 
 /**
@@ -265,6 +284,7 @@ export function tell({ agent, outcome, late, question, unchecked, discarded, tou
 // TEST:extension.test.ts[lock, unclaimed]
 export default function commander(pi: ExtensionAPI): void {
   nameSession(pi);
+  keepCache(pi);
   /** The space and its agents, once the claim was checked; every tool waits for it. */
   let opened: Promise<Parts> | undefined;
   /** Looks for news while the session is open. */
@@ -820,7 +840,7 @@ export default function commander(pi: ExtensionAPI): void {
         if (!branches.has(agent.folder)) branches.set(agent.folder, (await scope.folderFacts(agent.folder).catch(() => undefined))?.branch);
       }
       return [
-        ...[describe(name, panes, crew.list()), ""],
+        ...[describe(name, panes, crew.list().map((agent) => ({ ...agent, files: crew.filesOf(agent.task) }))), ""],
         ...describeNear(near.map((other) => ({ ...other, branch: branches.get(other.agent.folder) }))),
         ...(made.length ? ["Worktrees you made:", ...made, ""] : []),
         settingsText(readSettings(file), own(ctx)[0]?.model ?? "no model"),
@@ -875,6 +895,12 @@ export default function commander(pi: ExtensionAPI): void {
           "user, who is asked then. For example, it needs changes that are not committed",
       },
       model: { type: "string", description: "provider/id. Only when the user named a model for this; otherwise the settings of the user count" },
+      fresh: {
+        type: "string",
+        description:
+          "Only when an agent of this role already rests in that folder: why this work needs a new one. For example, it has nothing to do " +
+          "with what that agent knows, or both have to work at the same time",
+      },
     },
     async (parts, params, ctx) => {
       const { scope, crew } = parts;
@@ -901,7 +927,17 @@ export default function commander(pi: ExtensionAPI): void {
         throw new Error(`pi knows none of these models or has no login for them: ${wanted.map(({ model }) => model).join(", ") || "none set"}. Tell the user; the Models button of this window changes them.`);
       }
       const { folder, tree } = placeOf(parts, params, ctx.cwd);
-      crew.room(role, folder, limits);
+      crew.room(role, folder, limits, checks);
+      // Said by plain code, because the model forgets who is there. Who judges a debugger's changes is always somebody new.
+      const free = checked?.role === "debugger" || params.fresh?.trim() ? [] : crew.free(role, folder);
+      if (free.length) {
+        const known = free.map((agent) => JSON.stringify({ task: agent.task, goal: oneLine(agent.title), ...experience({ ...agent, files: crew.filesOf(agent.task) }) }));
+        return [
+          `Not started: ${free.length} ${role}(s) of yours rest in ${folder}, as data:`,
+          ...known,
+          "When one of them worked on the same goal or the same code, give it this work with agent_send. Otherwise call agent_start again and say in fresh why.",
+        ].join("\n");
+      }
       const about = purpose(`start a ${role}: ${title}`, params.plan, params.saw);
       const ask = asking(ctx, about);
       const working = role === "planner" ? 0 : await usersAt(scope, folder);
@@ -954,13 +990,14 @@ export default function commander(pi: ExtensionAPI): void {
       const skipped = wanted.filter((choice) => !models.includes(choice)).map(({ model }) => model);
       return [
         `Started ${role} ${agent.task} in terminal ${agent.terminal} with ${agent.model}, in ${tree ? `the worktree ${folder}` : folder}, ${where}.`,
+        ...(agent.closed ? [`${agent.closed} was closed for it, because the limit of agents was reached. agent_reopen brings it back.`] : []),
         ...(agent.plan ? [`Its plan file: ${agent.plan}`] : []),
         ...(skipped.length ? [`Left out, because pi does not know them or has no login: ${skipped.join(", ")}. Tell the user.`] : []),
         ...(author === agent.model ? ["It uses the same model as the author, because no other one is set. Tell the user."] : []),
         "End your turn now; you are woken when it needs you.",
       ].join("\n");
     },
-    ["checks", "worktree", "here", "model"],
+    ["checks", "worktree", "here", "model", "fresh"],
   );
 
   /** The parameter of a tool that has no card. It stands above whatever the user is asked. */
@@ -1184,7 +1221,12 @@ export default function commander(pi: ExtensionAPI): void {
     "agent_send",
     "Gives one of your agents a further instruction: a correction, an answer to its question, or the next step. An agent that is " +
       "working gets it after its current step.",
-    { ...card, task, instruction: { type: "string", description: "The text. The agent remembers its earlier work on this task" } },
+    {
+      ...card,
+      task,
+      instruction: { type: "string", description: "The text. The agent remembers its earlier work" },
+      title: { type: "string", description: "A new short name for its tab, only when this is another piece of work than before" },
+    },
     async ({ crew, scope }, params, ctx) => {
       const agent = crew.report(params.task).agent;
       crew.canSend(params.task);
@@ -1197,10 +1239,11 @@ export default function commander(pi: ExtensionAPI): void {
       }
       const wentOn = await mayGoOn(crew, ask);
       if (!wentOn) return "Not sent: the user wants to stop after these failures. Ask how to go on.";
-      await crew.send(params.task, params.instruction);
+      await crew.send(params.task, params.instruction, params.title?.trim() || undefined);
       wentOn();
       return `Sent to ${params.task}. End your turn now; you are woken when it needs you.`;
     },
+    ["title"],
   );
 
   tool(
@@ -1246,6 +1289,7 @@ export default function commander(pi: ExtensionAPI): void {
       const git = await scope.folderFacts(folder);
       return [
         `Opened ${role} ${now.task} again in terminal ${now.terminal} with ${now.model}, in ${folder}${git ? `, on branch ${git.branch ?? "(none)"}` : ""}.`,
+        ...(now.closed ? [`${now.closed} was closed for it, because the limit of agents was reached.`] : []),
         "End your turn now; you are woken when it needs you.",
       ].join("\n");
     },
