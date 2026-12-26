@@ -204,6 +204,101 @@ test("window: the terminal is told what the commander does", async (t) => {
   await until(() => states().at(-1) === "working", "the work of the agent is reported");
 });
 
+/** What is reported while the question of the stand-in is open in the form. */
+const ASKED: ProgramStatus = { app: "dgrm", state: "blocked", kind: "question", message: "When is it done?" };
+
+test("form: put aside while everything rests it no longer blocks, and brought back it does", async (t) => {
+  const { terminal, told, write } = open(t);
+  const last = () => terminal.statuses.at(-1);
+  await until(() => told().length > 1, "pi listens");
+  write("ask me");
+  await until(() => terminal.text.includes("It is tomorrow."), "the form is drawn");
+  assert.deepEqual(last(), ASKED);
+  await sleep(600);
+  // At once, without a word of pi.
+  terminal.press("\x1b");
+  assert.deepEqual(last(), { app: "dgrm", state: "working" });
+  await until(() => last()?.state === "done", "the end of the last run is reported");
+  assert.deepEqual(last(), { app: "dgrm", state: "done" });
+  terminal.press("\x07");
+  assert.deepEqual(last(), ASKED);
+  // Ctrl+G puts it aside, too.
+  terminal.press("\x07");
+  assert.equal(last()?.state, "working");
+  terminal.press("\x07");
+  assert.deepEqual(last(), ASKED);
+  terminal.press("\r");
+  await until(() => terminal.text.includes("Heard My answer:"), "pi got the answer");
+  assert.notEqual(last()?.state, "blocked");
+  await until(() => last()?.state === "done", "the run after the answer is over");
+});
+
+test("form: put aside while an agent works, the commander is at work", async (t) => {
+  const { terminal, told, write, tasks } = open(t);
+  const last = () => terminal.statuses.at(-1);
+  await until(() => told().length > 1, "pi listens");
+  const folder = TaskFolder.create(tasks, { role: "coder", title: "Export", folder: "/made-up/shop", models: [{ model: "local/strong" }], since: 1 });
+  folder.note({ kind: "started", pid: process.pid });
+  await until(() => last()?.state === "working", "the work of the agent is reported");
+  write("ask me");
+  await until(() => last()?.state === "blocked", "the question is reported");
+  await sleep(600);
+  terminal.press("\x1b");
+  assert.deepEqual(last(), { app: "dgrm", state: "working" });
+  // Longer than a rest has to last: it is the work of the agent and not the wait for a rest.
+  await sleep(5_500);
+  assert.deepEqual(last(), { app: "dgrm", state: "working" });
+});
+
+test("form: new questions and a card of the program block also while it is aside", async (t) => {
+  const { terminal, told, write } = open(t);
+  const last = () => terminal.statuses.at(-1);
+  await until(() => told().length > 1, "pi listens");
+  write("ask me");
+  await until(() => last()?.state === "blocked", "the question is reported");
+  await sleep(600);
+  terminal.press("\x1b");
+  assert.equal(last()?.state, "working");
+  write("ask");
+  await until(() => last()?.state === "blocked", "the card is reported");
+  assert.deepEqual(last(), { app: "dgrm", state: "blocked", kind: "question", message: "New branch" });
+  await sleep(600);
+  terminal.press("\r");
+  // The card is gone and the form is still aside.
+  assert.equal(last()?.state, "working");
+  await until(() => terminal.text.includes("Thank you."), "pi was answered");
+  assert.equal(last()?.state, "working");
+  const before = terminal.statuses.length;
+  write("ask me");
+  await until(() => last()?.state === "blocked", "the new questions are reported");
+  assert.deepEqual(last(), ASKED);
+  // Never in between: the form is open before the terminal is told.
+  assert.deepEqual(terminal.statuses.slice(before), [ASKED]);
+  // Until the form takes keys: the end of the test has to close it.
+  await sleep(600);
+});
+
+test("form: covered by the settings it still blocks", async (t) => {
+  const { terminal, told, write } = open(t);
+  await until(() => told().length > 1, "pi listens");
+  write("ask me");
+  await until(() => terminal.statuses.at(-1)?.state === "blocked", "the question is reported");
+  // Whatever pi still has to say about that run comes first.
+  await sleep(600);
+  const before = terminal.statuses.length;
+  terminal.press("\x0f");
+  await until(() => terminal.text.includes("Templates"), "the settings are open");
+  // Longer than the window waits before it reads the agents again, which tells the terminal, too.
+  await sleep(1_200);
+  terminal.press("\x1b");
+  // The form that comes up again takes no key for a moment.
+  await sleep(600);
+  assert.equal(terminal.statuses.length, before);
+  assert.deepEqual(terminal.statuses.at(-1), ASKED);
+  terminal.press("\x1b");
+  assert.equal(terminal.statuses.at(-1)?.state, "working");
+});
+
 test("window: a new conversation begins at once when nothing is at work; stopping answers the question with the harmless button", async (t) => {
   const { terminal, told, write } = open(t);
   await until(() => told().length > 1, "pi listens");

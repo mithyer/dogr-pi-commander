@@ -119,6 +119,8 @@ export interface ScreenActions {
   reload(): void;
   /** Answers a question with one of its buttons. */
   answer(question: Question, choice: number): void;
+  /** The user put the form with the questions aside or brought it back, so {@link Screen.waitsFor} may be another. */
+  turned(): void;
   /** Ends the program. */
   quit(): void;
   /** The settings were opened and want the models of pi. */
@@ -864,10 +866,21 @@ export class Screen {
     this.#formWasShown = shown;
   }
 
+  /**
+   * The title of the question that the window waits with, if any. One of the program always counts. Those of the commander do not while
+   * the user has put the form aside: the box is free then, and a text for it must not be held back. What only covers the form for a
+   * moment changes nothing. New questions open the form in {@link update}, so this is right only after it.
+   */
+  // TEST:ui.test.ts[form]
+  get waitsFor(): string | undefined {
+    return this.#talk.questions[0]?.title ?? (this.#formAside ? undefined : this.#talk.asked[0]?.question);
+  }
+
   /** Puts the form aside. A button below the box brings it back. */
   #putAside(): void {
     this.#formAside = true;
     this.update();
+    this.#actions.turned();
   }
 
   /** Shows the form again. The user asked for it, so it takes keys at once. */
@@ -875,6 +888,7 @@ export class Screen {
     this.#formAside = false;
     this.#formWasShown = this.#formShown;
     this.update();
+    this.#actions.turned();
   }
 
   /**

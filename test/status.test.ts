@@ -70,6 +70,18 @@ test("status: a question comes before everything else", (t) => {
   assert.equal(states().at(-1), "done");
 });
 
+test("status: when a question is put aside, what the last run left is told", (t) => {
+  const { status, told, take, pass } = reporter(t);
+  take([START, FAILURE, SETTLED], false, "New branch");
+  status.update(undefined, false);
+  pass(100);
+  assert.deepEqual(told.at(-1), { app: "dgrm", state: "error", message: "No credit left" });
+  take([START, { type: "agent_settled", aborted: true }], false, "New branch");
+  assert.equal(told.at(-1)?.state, "blocked");
+  status.update(undefined, false);
+  assert.deepEqual(told.at(-1), { app: "dgrm", state: "idle" });
+});
+
 test("status: a failure counts when no other model goes on", (t) => {
   const { told, take, states, pass } = reporter(t);
   take([START, FAILURE, SETTLED]);

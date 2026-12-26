@@ -1,6 +1,6 @@
 {
   "name": "dogr-pi-commander",
-  "version": "0.9.16",
+  "version": "0.9.17",
   "private": true,
   "description": "A pi extension that directs other pi agents in one Dogr Desktop space and writes nothing itself",
   "license": "Apache-2.0",

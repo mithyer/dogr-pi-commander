@@ -301,6 +301,7 @@ export function runUi(
           screen.update();
         },
         answer: (question, at) => answer(at, question),
+        turned: () => tellStatus(),
         // The user ends the commander, so the terminal must not bring it back. After a signal it may: the terminal or the computer
         // ends then, not the wish for a commander.
         quit: () => {
@@ -327,7 +328,7 @@ export function runUi(
     let agentsWork = false;
     /** Tells the terminal what the commander does now. */
     const tellStatus = () => {
-      if (!ending) status.update(talk.questions[0]?.title ?? talk.asked[0]?.question, agentsWork);
+      if (!ending) status.update(screen.waitsFor, agentsWork);
     };
 
     /** Takes the answers that belong to the settings; tells whether it was one. */
@@ -401,8 +402,9 @@ export function runUi(
           if (reply) send(reply);
         }
         status.take(record);
-        tellStatus();
+        // The window first: new questions bring back a form that was put aside, and that is what the terminal is told.
         screen.update();
+        tellStatus();
         renewWhenIdle();
       }),
     );

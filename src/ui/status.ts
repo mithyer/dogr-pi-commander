@@ -79,7 +79,7 @@ export class StatusReporter {
     // What is reported already needs no wait any more: the rest was over before it counted.
     if (JSON.stringify(now) === JSON.stringify(this.#last)) return this.stop();
     if (now.state !== "done" && now.state !== "error") return this.#report(now);
-    // An answered question must not go on calling for the user while the rest has yet to last.
+    // A question that was answered or put aside must not go on calling for the user while the rest has yet to last.
     if (this.#last?.state === "blocked") this.#report({ app: APP, state: "working" });
     this.#timer ??= setTimeout(() => this.#report(this.#now()), this.#hold);
   }

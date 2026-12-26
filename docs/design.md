@@ -205,7 +205,7 @@ In a terminal, `dgrm` therefore runs pi with `--mode rpc` as its child and draws
 | Agents | At the right of the conversation (asked, 2026-12-25), see below. |
 | See and plan | `agent_start`, `agent_send` and `agent_reopen` require `saw` and `plan`, which are shown in a frame before the step. |
 | Questions | Every question of plain code (section 8) is a floating window in the middle with buttons, clicked or chosen with the arrows (asked, 2026-12-25: a long one used to push its buttons out of the window). A long text scrolls and the buttons stay. The harmless choice is last; Enter takes it at the start and Escape always does. It takes nothing for a moment after it appeared, and a click beside it is no answer; the wheel there still scrolls the conversation. The parameters of a plugin's call stand below each other, further lines of a text indented, so that no text can pass for another parameter. |
-| Questions of the commander | A form in a floating window (asked, 2026-12-26), one page for each question and, when there are several, one with all answers before they are sent. Each option is a card: what happens, what speaks for it (green) and against it (red) side by side, and for the recommended one a mark and the reason. The keys start there. Enter takes an option, Space ticks where several can be chosen, a digit chooses, and typing begins an answer in the user's own words. A click chooses but never sends; only a button or Enter does. Escape, the cross or a click beside it puts the form aside with everything filled in, and a button below the box (Ctrl+G) brings it back. A question of plain code covers it. See section 5. |
+| Questions of the commander | A form in a floating window (asked, 2026-12-26), one page for each question and, when there are several, one with all answers before they are sent. Each option is a card: what happens, what speaks for it (green) and against it (red) side by side, and for the recommended one a mark and the reason. The keys start there. Enter takes an option, Space ticks where several can be chosen, a digit chooses, and typing begins an answer in the user's own words. A click chooses but never sends; only a button or Enter does. Escape, the cross or a click beside it puts the form aside with everything filled in, and a button below the box (Ctrl+G) brings it back; new questions do so, too. While it is aside the terminal is not told that a question waits (below). A question of plain code covers it. See section 5. |
 | Box | Plain text, in a frame. A single word behind a slash is a command of the window (below); a text that only begins with one, such as a path, goes to the commander with a space before it, so that no command of pi runs. |
 | Keys and buttons | Below the box stand only the buttons that something can be done with right now. Escape stops the run; Ctrl+O opens the settings; Ctrl+T goes to the agents and back, and Shift with the arrows moves the line there; Ctrl+C closes at the second press and Ctrl+D on an empty box. |
 | Commands | Asked on 2026-12-25 in place of the buttons for a new conversation, the models and the plugins. A slash in the empty box lists them. `/new`, `/resume`, `/compact`, `/setting` and `/stop`; see below. |
@@ -273,7 +273,7 @@ agent. pi in `--mode rpc` reports nothing itself.
 
 | Reported | When |
 |---|---|
-| `blocked` | A question to the user is open in the window |
+| `blocked` | A question to the user is open in the window: one of plain code, or the form of the commander as long as the user has not put it aside |
 | `working` | The commander works, or an agent it directs does: it ends its turn after it handed out work |
 | `done` | It and its agents rest after a run |
 | `error` | Its model failed and no other one went on |
@@ -281,6 +281,12 @@ agent. pi in `--mode rpc` reports nothing itself.
 
 - `done` and `error` are reported only after five seconds. The commander rests for a moment between the report of an agent and the turn
   that reads it, and between a model that failed and the next one.
+- A form that was put aside does not count as `blocked` (owner's decision of 2026-12-26): what the commander really does is reported,
+  at once. The bridge behind the phone app refuses text for a program that is `blocked`, although the text would go into the free box.
+  Brought back, or opened again by new questions, the form counts again. The settings or another window over it change nothing, and a
+  question of plain code is `blocked` also while the form is aside.
+- When the commander rests, putting the form aside is reported as `working` and, after the five seconds, as how its last run ended, just
+  as after an answer. After a run that the user interrupted it is `idle` at once.
 - It reports as `dgrm`, not as `pi`. Whoever knows pi would look for its conversation in the folder and could find that of an agent.
 - A question that the commander writes as plain text while agents work is not told apart from work. It counts once all of them rest.
 
