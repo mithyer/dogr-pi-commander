@@ -191,7 +191,7 @@ it is off at first; each plugin has one switch for the commander and one for its
 | A change counts | For those that start from then on | After a restart, which a button on the page does once nothing is under way |
 | A call that is asked about | The commander allows or refuses it | You do, with a button |
 | "Always allow" | Not there: the commander decides about every call | Allows the tool, or the commands and folders of the call, from then on. The page **Permissions** lists them and takes them back |
-| "Allow this session" | Not there | Allows a program that runs any code, such as `python3` or `npm`, until the commander restarts or another conversation is opened |
+| "Allow this session" | Not there | Allows a program that runs any code, such as `python3` or `npm`, or `sed` and `awk` when their script may do more than read, until the commander restarts or another conversation is opened |
 
 - These tools were tried with the rules of `dgrm` and run without a question: searching the web and reading pages (`pi-web-access`), and
   finding files and text in the project (`@ff-labs/pi-fff`). A page behind your login, a file of this computer that would be handed to a

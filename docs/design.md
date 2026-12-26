@@ -90,7 +90,8 @@ everything. The user can allow it for now instead:
 
 | Case | Rule |
 |---|---|
-| What | Languages, package managers, builders, test runners and shells, by name and whatever code they get: `python3.12` and `python` are one, and so are a language of `ctx_execute` and its program |
+| What | Languages, package managers, builders, test runners and shells, by name and whatever code they get: `python3.12` and `python` are one, and so are a language of `ctx_execute` and its program. `sed` and `awk`, too, for a script that may do more than read (asked, 2026-12-26) |
+| Line numbers | `sed -n "$(grep -n x a.txt \| cut -d: -f1),+9p"` only reads and needs no question: with pipes alone, one file and the plain options of `grep` nothing but numbers can come out. 163 of 166 calculated lines in the recorded sessions were written like this |
 | How long | Until the commander restarts or another conversation is opened. It is kept in the memory of the commander and never in the settings, so nothing lists it and a restart takes it back |
 | A call that needs more | The button is there when each other part could be allowed for good; those are then allowed for the session, too |
 | Never | What reaches further than the project (`docker`, `osascript`, data bases, terminals), the network, a program named by its path, a variable that changes a program |

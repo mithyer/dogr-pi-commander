@@ -189,6 +189,8 @@ interface Look {
   changes?: true;
   /** The program and its words, when nothing is wrong but that nobody knows the program. The user may know it. */
   unknown?: string[];
+  /** The program, when it is known but its script can do more than read. It then counts like one that runs any code. */
+  code?: string;
 }
 
 /** One command of a shell text. */
@@ -332,13 +334,32 @@ function closing(text: string, from: number): number {
 }
 
 /**
+ * Writes a number in the place of each `$(...)` that is known to give one.
+ *
+ * @param text - the text
+ * @param counts - tells whether what stands between `$(` and `)` gives a number
+ * @returns the text with `1` in these places
+ */
+function countedOut(text: string, counts: (inner: string) => boolean): string {
+  let found = "";
+  for (let i = 0; i < text.length; i++) {
+    const end = text.startsWith("$(", i) ? closing(text, i + 2) : -1;
+    if (end >= 0 && counts(text.slice(i + 2, end))) {
+      found += "1";
+      i = end;
+    } else found += text[i];
+  }
+  return found;
+}
+
+/**
  * Splits what stands between `$(` and `)`.
  *
  * @param text - the text between them
- * @returns its commands; none for `$((...))`, which only calculates
+ * @returns its commands; for `$((...))`, which only calculates, those in a `$(...)` of the calculation
  */
 function inside(text: string): Command[] {
-  return /^\([^()`]*\)$/.test(text) ? [] : splitShell(text);
+  return /^\([^()`]*\)$/.test(countedOut(text, () => true)) ? substitutions(text) : splitShell(text);
 }
 
 /**
@@ -435,24 +456,28 @@ function splitShell(text: string): Command[] {
     } else if (char === "'" || char === '"') {
       word ??= "";
       let quoted = "";
+      /** The same without the backslashes, except in `$(...)`: there they belong to the commands. */
+      let plain = "";
       for (i++; i < text.length && text[i] !== char; i++) {
         if (char === '"' && text[i] === "\\") {
           quoted += text[i]!;
           i++;
+          plain += text[i] ?? "";
+          quoted += text[i] ?? "";
+          continue;
         } else if (char === '"' && text[i] === "$" && text[i + 1] === "(") {
           // Quotes in there do not end this one.
           const end = closing(text, i + 2);
           quoted += text.slice(i, end + 1);
+          plain += text.slice(i, end + 1);
           i = end;
           continue;
         }
         quoted += text[i] ?? "";
+        plain += text[i] ?? "";
       }
-      if (char === '"') {
-        commands.splice(commands.length - 1, 0, ...substitutions(quoted));
-        quoted = quoted.replace(/\\(.)/gs, "$1");
-      }
-      word += quoted;
+      if (char === '"') commands.splice(commands.length - 1, 0, ...substitutions(quoted));
+      word += plain;
     } else if (char === "#" && word === undefined) {
       while (i + 1 < text.length && text[i + 1] !== "\n") i++;
     } else if (char === "<" && here(i)) {
@@ -937,7 +962,7 @@ function sedReads(script: string): boolean {
   const part = (mark: string) => String.raw`(?:\\.|(?!${mark})[^\\])*${mark}`;
   const change = String.raw`s([^\s\\])${part("\\1").repeat(2)}[gpiI\d]*|y([^\s\\])${part("\\2").repeat(2)}`;
   const command = String.raw`(?:${change}|[pdqQ=nNgGhHxDP]\d*(?=[\s;{}]|$)|(?=\{))`;
-  const step = new RegExp(String.raw`[\s;{}]+|(?:${address}(?:,\+?${address})?\s*)?!?\s*${command}`, "ys");
+  const step = new RegExp(String.raw`[\s;{}]+|(?:${address}(?:,\s*\+?${address})?\s*)?!?\s*${command}`, "ys");
   for (let at = 0; at < script.length; at = step.lastIndex) {
     step.lastIndex = at;
     const found = step.exec(script);
@@ -947,17 +972,47 @@ function sedReads(script: string): boolean {
 }
 
 /**
- * Writes a number in the place of each line number that the shell puts into a script of `sed`, as in `"$((n-5)),$((n+9))p"` and
- * `"$n,${m}p"`. What is calculated is always a number. A variable counts as one only beside the comma between two lines; `$w` and `$e`
- * do not, because in single quotes they are the last line and a command that writes or runs something.
+ * Tells whether commands print nothing but line numbers, as `grep -n x a.txt | head -1 | cut -d: -f1` does. Every other way to
+ * find a line is left out: the output of a command could be any script. What stands before `grep` does not matter, because its own
+ * output is all that goes on.
+ *
+ * @param text - what stands between `$(` and `)`
+ * @returns true when nothing else can come out
+ */
+// TEST:guard.test.ts[line numbers]
+function printsLines(text: string): boolean {
+  // Only pipes may join the commands: what stands behind `;` or `&&` prints beside the others.
+  const bare = text.replace(/'[^']*'|"(?:\\.|[^"\\])*"|\\./gs, "").replace(/\s2>\s*\/dev\/null\b/g, "");
+  if (/[;&\n`()<>]|\|\|/.test(bare)) return false;
+  const stages = splitShell(text).map(({ words }) => (words[0] === "command" ? words.slice(1) : words));
+  const cut = stages.pop()?.join("");
+  if (cut !== "cut-d:-f1" && cut !== "cut-f1-d:") return false;
+  while (/^(head|tail)$/.test(stages.at(-1)?.[0] ?? "")) {
+    // A file named here would be printed as it is.
+    if (!stages.pop()!.slice(1).every((word) => /^(-n|(-n?|\+)?\d+)$/.test(word))) return false;
+  }
+  const [name = "", ...rest] = stages.at(-1) ?? [];
+  // Another option could print names or a text of its own (`--label`) in front of the number.
+  const options = rest.filter((word) => word.startsWith("-"));
+  const known = options.every((word) => /^-([nEFGPiwxs]+|[nEFGPiwxs]*m\d+)$/.test(word)) && options.some((word) => word.includes("n"));
+  // With more than one file the names come first. A variable counts as one file, as it counts as a number in `numbered`.
+  const [, ...files] = rest.filter((word) => !word.startsWith("-"));
+  return /^(\/usr\/bin\/)?[ef]?grep$/.test(name) && known && files.length < 2 && !/[*?[]/.test(files[0] ?? "");
+}
+
+/**
+ * Writes a number in the place of each line number that the shell puts into a script of `sed`, as in `"$((n-5)),$((n+9))p"`,
+ * `"$n,${m}p"` and `"$(grep -n x a.txt | cut -d: -f1),+9p"`. What is calculated is always a number. A variable counts as one only beside
+ * the comma between two lines; `$w` and `$e` do not, because in single quotes they are the last line and a command that writes or runs
+ * something.
  *
  * @param script - the script as written
  * @returns the script with numbers
  */
 // TEST:guard.test.ts[planner's shell]
 function numbered(script: string): string {
-  return script
-    .replace(/\$\(\([\w\s$+*\/%-]+\)\)/g, "1")
+  return countedOut(script, printsLines)
+    .replace(/\$\(\([\w\s$+*\/%<>=!?:&|-]+\)\)/g, "1")
     .replace(/\$(?:(?![we],)[a-zA-Z_]\w*|\{\w+\})(?=,)/g, "1")
     .replace(/(?<=\d,)\$\{\w+\}/g, "1");
 }
@@ -1057,11 +1112,11 @@ function judgeLook(words: string[], defined: Set<string>): Look | undefined {
     // Without `-e` the first word is the script.
     const named = rest.filter((_word, i) => /^-[a-zE]*e$/.test(rest[i - 1] ?? ""));
     const scripts = named.length ? named : plain.slice(0, 1);
-    return known && scripts.every((script) => sedReads(script) || sedReads(numbered(script))) ? undefined : { reason: "This form of sed can write a file or run a command." };
+    return known && scripts.every((script) => sedReads(script) || sedReads(numbered(script))) ? undefined : { reason: "This form of sed can write a file or run a command.", code: name };
   }
   if (/^[gmn]?awk$/.test(name)) {
     const known = rest.every((word) => !word.startsWith("-") || /^(-[Fv].*|--)$/s.test(word));
-    return known && !rest.some(awkGoesFurther) ? undefined : { reason: "This form of awk can write a file or run a command." };
+    return known && !rest.some(awkGoesFurther) ? undefined : { reason: "This form of awk can write a file or run a command.", code: "awk" };
   }
   if (name === "gh" && (rest.includes("api") || rest.some((word) => /^(view|list|diff|checks|status)$/.test(word)))) return undefined;
   if (SHELLS.has(name) && rest.some((word) => /^-[a-z]*c[a-z]*$/.test(word))) return undefined;
@@ -1076,6 +1131,22 @@ function judgeLook(words: string[], defined: Set<string>): Look | undefined {
 }
 
 /**
+ * Tells whether a folder is there. A word of a command can be taken for a path although it is none, for example a long pattern, and the
+ * system answers a name that is too long with an error.
+ *
+ * @param path - an absolute path
+ * @returns false as well when the system cannot look at it
+ */
+// TEST:guard.test.ts[long word]
+function isThere(path: string): boolean {
+  try {
+    return statSync(path, { throwIfNoEntry: false })?.isDirectory() === true;
+  } catch {
+    return false;
+  }
+}
+
+/**
  * Finds the folder that the user can allow to be read for good, so that a path needs no question any more.
  *
  * @param path - an absolute path outside the work folder
@@ -1085,7 +1156,7 @@ function judgeLook(words: string[], defined: Set<string>): Look | undefined {
 // TEST:guard.test.ts[for good]
 function lastingFolder(path: string, work: Work): string | undefined {
   let folder = real(path);
-  while (!statSync(folder, { throwIfNoEntry: false })?.isDirectory() && dirname(folder) !== folder) folder = dirname(folder);
+  while (!isThere(folder) && dirname(folder) !== folder) folder = dirname(folder);
   // `grep -r` in such a folder would show what lies in it without naming it.
   const kept = [homedir(), ...SECRETS.map((name) => join(homedir(), name)), work.state, work.pi];
   return kept.some((each) => each && within(each, folder)) || !isFolder(folder) ? undefined : folder;
@@ -1266,7 +1337,7 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
       const exists = (word: string) => here !== undefined && existsSync(absolute(word, here));
       const command = work.allowed && look?.unknown && !piped ? commandGrant(look.unknown, exists) : undefined;
       // Allowed with any code, so it does not matter what `xargs` adds.
-      const code = work.allowed && look?.unknown ? codeProgram(look.unknown[0]!) : undefined;
+      const code = work.allowed && (look?.code ?? (look?.unknown && codeProgram(look.unknown[0]!)));
       const refuse =
         takeLook(file ? { reason: "This writes a file.", changes: true } : undefined, work, asks) ?? takeLook(look, work, asks, command, code);
       if (refuse) return refuse;

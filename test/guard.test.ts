@@ -597,16 +597,54 @@ test("this session: a program that runs any code can be allowed for now, but not
   // What else the call needs goes along.
   assert.deepEqual(session("simctl list; node a.js"), [{ command: "simctl list" }, { program: "node" }]);
   assert.equal(session("simctl list"), undefined);
+  // A script that can do more than read counts like code.
+  assert.deepEqual(session('sed -n "$(cat b)" a.txt; gawk -f a.awk b'), [{ program: "sed" }, { program: "awk" }]);
   for (const command of ["python3 a.py; curl https://example.com", "docker ps", "eval $X", "./a.sh", "X=1 python3 a.py", "simctl erase all; npm test"]) {
     assert.equal(session(command), undefined, command);
   }
   allowed.programs.push("python", "npm");
   for (const command of ["python3 -c 1 | head", "npm test", "ls | xargs python3", "python3 - <<'E'\nx = 1\nE"]) assert.equal(session(command), "run", command);
   assert.deepEqual(session("node a.js"), [{ program: "node" }]);
+  assert.deepEqual(session("sed -f a.sed b"), [{ program: "sed" }]);
+  allowed.programs.push("sed", "awk");
+  for (const command of ["sed -f a.sed b", 'sed -n "$(cat b)" a.txt', "mawk -f a.awk b"]) assert.equal(session(command), "run", command);
+  for (const command of ["sed -i '' s/a/b/ a.txt", "sed -f a.sed b > c"]) assert.equal(session(command), "refuse", command);
   for (const command of ["npm install", "npm publish", "python3 a.py; git push", "python3 a.py > b.txt", "python3 ~/.ssh/a.py"]) assert.equal(session(command), "refuse", command);
   // An agent asks the commander, call by call.
   const agent = judge("bash", { command: "python3 a.py" }, { role: "planner", folder: WORK, plan: "/made-up/plan.md" });
   assert.ok(agent && "ask" in agent && agent.session === undefined);
+});
+
+test("line numbers: sed may take them from grep, and from nothing that could print a script", () => {
+  const task: Work = { role: "planner", folder: WORK };
+  const FOUND = "grep -n x a.txt | cut -d: -f1";
+  for (const command of [
+    ...[`sed -n "$(${FOUND}),+9p" a.txt`, `sed -n "$(grep -nE 'a|b;c' a.txt 2>/dev/null | head -1 | cut -d ':' -f 1),\\$p" a.txt`],
+    ...[`sed -n "$(( $(${FOUND}) - 3 )),$((n+9))p" a.txt`, 'sed -n "$((n>25?n-25:1)), $((n+25))p" a.txt'],
+    ...['sed -n "$(git show HEAD:a.ts | command grep -nm1 x | tail -n 1 | cut -f1 -d:),+9p" a.txt'],
+    ...['sed -n "$(/usr/bin/grep -n "a \\"b\\"" "$F" | cut -d: -f1),+9p" "$F"'],
+  ]) assert.equal(outcome("bash", { command }, task), "run", command);
+  for (const inner of [
+    ...["cat b", "grep x a.txt | cut -d: -f1", "grep -n x a.txt", "grep -n x a.txt | cut -d: -f2", "grep -n x a.txt | cut -d: -f1 b"],
+    ...["grep -n x a.txt | head -1 b | cut -d: -f1", "cat b; grep -n x a.txt | cut -d: -f1", "grep -n x a.txt; cat b | cut -d: -f1"],
+    ...["grep -n x a.txt || cat b | cut -d: -f1", "grep -n x a.txt; cut -d: -f1", "cat b & grep -n x a.txt | cut -d: -f1"],
+    // The name of a file or a text of its own would come first.
+    ...["grep -n x a.txt b | cut -d: -f1", "grep -n x * | cut -d: -f1", "grep -rn x | cut -d: -f1", "grep -nl x a.txt | cut -d: -f1"],
+    ...["cat a.txt | grep -nH --label='w b' x | cut -d: -f1", "grep -n -A3 x a.txt | cut -d: -f1"],
+    // The quotes are escaped, so `;` stands outside of them.
+    'grep -n \\" a.txt; cat b \\" | cut -d: -f1',
+  ]) assert.equal(outcome("bash", { command: `sed -n "$(${inner}),5p" a.txt` }, task), "ask", inner);
+  assert.equal(outcome("bash", { command: `sed -n "$(${FOUND})w b" a.txt` }, task), "ask", "a number in front of a command that writes");
+  // What stands in a calculation still runs.
+  assert.equal(outcome("bash", { command: "echo $(( $(touch a) + 1 ))" }, task), "refuse");
+  assert.equal(outcome("bash", { command: 'echo "$(( $(git push) + 1 ))"' }, task), "refuse");
+});
+
+test("long word: a pattern that is too long for a file name is judged like any other", () => {
+  const allowed = { tools: {}, commands: [], folders: [], programs: [] };
+  const verdict = judge("bash", { command: `cd /usr && grep -rn '${"made up|".repeat(60)}' lib` }, { role: "planner", folder: WORK, allowed });
+  assert.ok(verdict && "ask" in verdict);
+  assert.match(verdict.ask, /^\/usr\b.* is not inside the work folder/);
 });
 
 test("for good: a call names everything that would have to be allowed, or nothing", (t) => {
