@@ -87,8 +87,9 @@ It tells the terminal whether it works, waits for you or is done, and it counts 
 that understands the Program Status Protocol (OSC 7501), such as those of Dogr Desktop, can so call you once for all of them.
 
 Then say what you want. A small change goes to one coder; for a larger one a planner writes a plan first and you agree to it before a
-coder starts. Each agent opens in a new tab. Before a coder or a debugger starts next to uncommitted changes or a working agent
-of yours, you are asked. `git push`, other risky commands and git commands that remove commits are refused, and nobody can allow
+coder starts. Each agent opens in a new tab. Before a coder or a debugger starts next to uncommitted changes, you choose
+once whether to commit them first or to leave them; next to a working agent of yours the task gets a worktree. Every question begins
+with what the step is for. `git push`, other risky commands and git commands that remove commits are refused, and nobody can allow
 reaching for keys and logins. Git commands beyond the usual work, such as amend, rebase, reset, switching or merging branches, wait
 for the commander.
 Reading or writing outside the folder and using the network wait until the commander allows the call;

@@ -236,6 +236,17 @@ export class Crew {
   }
 
   /**
+   * Lists what the agents of this space did in a folder.
+   *
+   * @param folder - the folder
+   * @returns the tasks with their runs
+   */
+  // TEST:extension.test.ts[uncommitted]
+  works(folder: string): Work[] {
+    return this.#worksIn(folder);
+  }
+
+  /**
    * Finds what the debuggers changed in a folder that nobody passed.
    *
    * @param folder - the folder

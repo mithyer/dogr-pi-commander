@@ -7,6 +7,7 @@ import { FROM_COMMANDER } from "../src/conversation.ts";
 import { agentTools, judge } from "../src/guard.ts";
 import { installedPlugins, judgePlugin, pluginOf } from "../src/plugins.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
+import { purposeIn } from "../src/purpose.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { type Answer, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder, owesReport } from "../src/tasks.ts";
 import { useVersion } from "../src/version.ts";
@@ -432,7 +433,8 @@ export default function worker(pi: ExtensionAPI): void {
     if (what.length > LONGEST_CALL) return block(`${verdict.ask} The call is too long to be judged; make it shorter.`);
     // In a run the user began, the user is at this pane and decides here.
     if (by === "user") {
-      const allow = await ctx.ui.confirm(verdict.ask, what, { signal: ctx.signal, timeout: ANSWER_WAIT });
+      const about = purposeIn(ctx.sessionManager?.getBranch() ?? [], "the agent");
+      const allow = await ctx.ui.confirm(verdict.ask, about ? `${about}\n\n${what}` : what, { signal: ctx.signal, timeout: ANSWER_WAIT });
       if (allow && verdict.writes) beginChange(event.toolCallId);
       folder.note({ kind: "answered", id: 0, allow, by: "user" });
       return allow ? undefined : block(`${verdict.ask} The user did not allow it.`);

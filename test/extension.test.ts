@@ -225,6 +225,8 @@ async function inSpace(t: TestContext, settings: { roles?: Record<string, { mode
   });
   const pi = load();
   const asked: string[] = [];
+  /** The whole text of every question and menu. */
+  const texts: string[] = [];
   /** What was shown to the user beside the questions, and what the footer said. */
   const notified: string[] = [];
   const statuses: string[] = [];
@@ -245,8 +247,8 @@ async function inSpace(t: TestContext, settings: { roles?: Record<string, { mode
     ui: {
       notify: (text: string) => notified.push(text),
       setStatus: (_key: string, text: string) => statuses.push(text),
-      confirm: async (title: string) => (asked.push(title), user.confirm),
-      select: async (_title: string, options: string[]) => (menus.push(options), options.find((option) => option.startsWith(user.picks[0] ?? "?") && user.picks.shift())),
+      confirm: async (title: string, text: string) => (asked.push(title), texts.push(text), user.confirm),
+      select: async (title: string, options: string[]) => (texts.push(title), menus.push(options), options.find((option) => option.startsWith(user.picks[0] ?? "?") && user.picks.shift())),
     },
   };
   const world = join(r.dir, "world.json");
@@ -256,7 +258,7 @@ async function inSpace(t: TestContext, settings: { roles?: Record<string, { mode
   t.after(() => pi.handlers.get("session_shutdown")!({}));
   const call = async (name: string, params: object = {}): Promise<string> => (await pi.tools.get(name).execute("1", params, undefined, undefined, ctx)).content[0].text;
   const start = (role: string, instruction: string, more: object = {}) => call("agent_start", { role, title: "made-up", instruction, ...more });
-  return { ...pi, r, scope, file, ctx, user, asked, menus, notified, statuses, show, call, start };
+  return { ...pi, r, scope, file, ctx, user, asked, texts, menus, notified, statuses, show, call, start };
 }
 
 test("renewed: a commander that took over from an older version goes on; one that was opened only shows", async (t) => {
@@ -386,7 +388,7 @@ test("worktree: two coders at once, each in its own folder, and the check goes w
 });
 
 test("branch: not under a working agent, and changes that are not committed are asked about", async (t) => {
-  const { start, call, ctx, user, asked } = await inSpace(t, {});
+  const { start, call, ctx, user, asked, menus, texts } = await inSpace(t, {});
   await assert.rejects(call("branch_add", { branch: "x" }), /no git repository/);
   const { folder, git } = repository(ctx.cwd);
   ctx.cwd = folder;
@@ -394,13 +396,13 @@ test("branch: not under a working agent, and changes that are not committed are 
   await assert.rejects(call("branch_add", { branch: "main" }), /Git refused: .*already exists/);
   assert.deepEqual(asked, []);
   writeFileSync(join(folder, "a.txt"), "two\n");
-  user.confirm = false;
-  assert.match(await call("branch_add", { branch: "feat/y" }), /^Not made/);
+  assert.match(await call("branch_add", { branch: "feat/y", why: "to try it" }), /^Not made/);
   assert.equal(git("branch", "--show-current"), "feat/x");
-  user.confirm = true;
+  assert.match(texts[0]!, /^Uncommitted changes\nNext step: switch .* to the new branch feat\/y\nWhy, says the commander: to try it\n[^]*- a\.txt/);
+  user.picks = ["Leave"];
   await start("coder", "work");
   await assert.rejects(call("branch_add", { branch: "feat/y" }), /c1 .* is working in/);
-  assert.deepEqual(asked, ["New branch", "Uncommitted changes"]);
+  assert.deepEqual([asked, menus.length], [[], 2]);
 });
 
 test("branch: the user's agents anywhere in the repository count, not only those below the commander's folder", async (t) => {
@@ -583,17 +585,25 @@ test("questions: a yes counts only once the work really went on", async (t) => {
 });
 
 test("questions: before a coder or debugger starts where somebody else works or changes are not committed", async (t) => {
-  const { start, ctx, r, user, asked } = await inSpace(t, {});
+  const { start, ctx, r, user, asked, texts, menus } = await inSpace(t, {});
   const { folder } = repository(ctx.cwd);
   ctx.cwd = folder;
   userWorksIn(r.dir, folder);
   user.confirm = false;
-  assert.match(await start("coder", "work"), /^Not started/);
+  // The way out is clear, so the commander is told and nobody is asked.
+  assert.match(await start("coder", "work"), /^Not started: 1 agent\(s\) of the user work in .*worktree_add/);
+  assert.deepEqual(asked, []);
+  assert.match(await start("coder", "work", { here: "it needs the open changes", plan: "One coder does it", saw: "A gap" }), /^Not started: the user/);
+  assert.match(texts[0]!, /^Next step: start a coder: made-up\nWhy, says the commander: One coder does it\nWhat it saw: A gap\n\n.*it needs the open changes/);
+  // A worktree starts without submodules.
+  writeFileSync(join(folder, ".gitmodules"), "");
+  assert.match(await start("coder", "work"), /^Not started: the user/);
+  rmSync(join(folder, ".gitmodules"));
   assert.match(await start("planner", "work"), /^Started planner/);
   userWorksIn(r.dir, undefined);
   writeFileSync(join(folder, "a.txt"), "two\n");
   assert.match(await start("debugger", "work"), /^Not started/);
-  assert.deepEqual(asked, ["Agents at work", "Uncommitted changes"]);
+  assert.deepEqual([asked, menus.length], [["Agents at work", "Agents at work"], 1]);
 });
 
 test("model: one that the user did not set for the role is asked about", async (t) => {
@@ -643,16 +653,77 @@ test("unchecked changes: a coder waits for the check of what a debugger changed,
   task.note({ kind: "rest", why: "report", at: Date.now() });
   await until(() => sent.some((line) => line.includes("start one with checks d1")));
 
-  user.confirm = false;
   assert.match(await start("coder", "work"), /^Not started: no debugger has checked what d1 changed/);
   assert.match(await call("agent_send", { task: "c1", instruction: "again" }), /^Not sent: no debugger has checked what d1 changed/);
-  assert.deepEqual(asked, ["Unchecked changes", "Unchecked changes"]);
+  assert.deepEqual(asked, []);
+  // Only the user leaves the check out.
+  const skip = () => call("review_skip", { task: "d1", reason: "you said so" });
+  user.confirm = false;
+  assert.match(await skip(), /^Not skipped/);
+  assert.match(await start("coder", "work"), /^Not started: no debugger/);
   user.confirm = true;
+  assert.match(await skip(), /^Noted/);
+  await assert.rejects(skip(), /Nothing to decide/);
   assert.match(await start("coder", "report"), /^Started coder c2/);
   await until(() => sent.some((line) => line.includes("coder c2 handed in")));
   // The yes of the user is kept: the same change is not asked about again.
   assert.match(await call("agent_send", { task: "c1", instruction: "report" }), /^Sent to c1/);
-  assert.equal(asked.filter((title) => title === "Unchecked changes").length, 3);
+  assert.deepEqual(asked, ["Unchecked changes", "Unchecked changes"]);
+
+  // Nobody can judge a change that is not known, so the user is asked at once.
+  task.note({ kind: "before", at: Date.now() });
+  task.note({ kind: "after", at: Date.now() });
+  user.confirm = false;
+  assert.match(await call("agent_send", { task: "c1", instruction: "again" }), /^Not sent: .*the user does not want/);
+  assert.equal(asked.length, 3);
+});
+
+test("uncommitted: the same changes are asked about once, an agent's own not at all, and they can be committed first", async (t) => {
+  const { start, call, ctx, r, scope, user, menus, texts, notified } = await inSpace(t, {});
+  const { folder, git } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  /** Starts a debugger, which is allowed as long as nobody works, and ends it. */
+  const round = async () => {
+    const said = await start("debugger", "report");
+    const id = /^Started debugger (d\d+)/.exec(said)?.[1];
+    if (id) await call("agent_stop", { task: id, how: "end", why: "over" });
+    return id ?? said;
+  };
+  writeFileSync(join(folder, "a.txt"), "two\n");
+  user.picks = ["Leave"];
+  assert.equal(await round(), "d1");
+  assert.equal(await round(), "d2");
+  assert.equal(menus.length, 1, "asked once");
+
+  // What an agent wrote is known, until somebody changes it.
+  const task = new TaskFolder(join(tasksPlace(r.env, scope.key), "d2"));
+  const before = snapshot(folder)!.tree!;
+  writeFileSync(join(folder, "own.txt"), "one\n");
+  const after = snapshot(folder)!.tree!;
+  task.note({ kind: "before", tree: before, at: Date.now() });
+  task.note({ kind: "after", tree: after, files: ["own.txt"], at: Date.now() });
+  assert.equal(await round(), "d3");
+  assert.equal(menus.length, 1);
+  writeFileSync(join(folder, "own.txt"), "two\n");
+  writeFileSync(join(folder, "new file.txt"), "new\n");
+  assert.match(await round(), /^Not started: the user does not want/);
+  assert.match(texts.at(-1)!, /- new file\.txt\n- own\.txt\n/);
+  assert.doesNotMatch(texts.at(-1)!, /- a\.txt/);
+  assert.deepEqual(menus.at(-1), ["Commit, then start", "Leave them and start", "Do not start"]);
+
+  // Only what was shown is committed.
+  user.picks = ["Commit"];
+  assert.equal(await round(), "d4");
+  assert.match(git("log", "-1", "--format=%s", "--name-only"), /^chore: save uncommitted changes\n\nnew file\.txt\nown\.txt$/);
+  assert.equal(git("status", "--short").trim(), "M a.txt");
+  assert.match(notified.at(-1)!, /^Committed 2 file\(s\) on main/);
+
+  // A hook that refuses holds the start back.
+  writeFileSync(join(folder, ".git/hooks/pre-commit"), "#!/bin/sh\necho no >&2\nexit 1\n", { mode: 0o755 });
+  writeFileSync(join(folder, "b.txt"), "b\n");
+  user.picks = ["Commit"];
+  assert.match(await round(), /^Not started: .*git refused/);
+  assert.match(git("status", "--short"), /\?\? b\.txt/);
 });
 
 test("seats: debugger A checks a coder, debugger B judges what a debugger changed, and one model alone is refused", async (t) => {
@@ -801,7 +872,9 @@ test("other spaces: their agents are listed, and the user decides whether an age
   assert.match(status, /\{"space":"secret","sameFolder":true,"branch":"main","task":"c1","role":"coder","title":"theirs","state":"working"\}/);
 
   user.confirm = false;
-  assert.match(await start("coder", "work"), /^Not started: .*worktree_add/);
+  assert.match(await start("coder", "work"), /^Not started: 1 agent\(s\) of another commander .*worktree_add/);
+  assert.deepEqual(asked, []);
+  assert.match(await start("coder", "work", { here: "made up" }), /^Not started: the user .*worktree_add/);
   assert.deepEqual(asked, ["Another commander is there"]);
   // A planner changes nothing, and a worktree is a folder of its own.
   assert.match(await start("planner", "work"), /^Started planner/);
@@ -813,7 +886,7 @@ test("other spaces: their agents are listed, and the user decides whether an age
   assert.equal(asked.at(-1), "New branch");
 
   user.confirm = true;
-  assert.match(await start("coder", "report"), /^Started coder/);
+  assert.match(await start("coder", "report", { here: "made up" }), /^Started coder/);
   await until(async () => /"state":"report"[^\n]*"task":"c2"/.test(await call("space_status")));
   // A yes holds for the agents that were there.
   asked.length = 0;

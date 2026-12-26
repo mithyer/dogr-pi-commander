@@ -1,9 +1,9 @@
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
+import { changedFiles, changedLines, differences, headTree, insideSubmodules, snapshot } from "../src/snapshot.ts";
 import { repository } from "./fixture.ts";
 
 test("snapshot: a change of the same size in the second of the last git command is seen", (t) => {
@@ -52,4 +52,33 @@ test("snapshot: what is not committed counts, what git ignores does not, and the
   assert.equal(changedFiles(folder, before, "0".repeat(40)), undefined);
   assert.equal(changedLines(folder, before, "0".repeat(40)), undefined);
   assert.equal(snapshot(dir), undefined, "under no git");
+});
+
+test("differences: each file comes with what names its contents", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-tree-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { folder } = repository(dir);
+  const head = headTree(folder)!;
+  writeFileSync(join(folder, "new file.txt"), "new\n");
+  rmSync(join(folder, "a.txt"));
+  const [gone, made] = differences(folder, head, snapshot(folder)!.tree!)!;
+  assert.deepEqual([gone!.path, made!.path], ["a.txt", "new file.txt"]);
+  assert.match(gone!.after, /^0+ 0+$/);
+  assert.match(made!.after, /^100644 [0-9a-f]{40}$/);
+  assert.equal(differences(folder, "made-up", head), undefined);
+});
+
+test("submodule: changes inside of one are named, which a tree does not show", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-tree-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { folder, git } = repository(dir);
+  const other = join(dir, "other");
+  mkdirSync(other);
+  const inner = repository(other).folder;
+  git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", inner, "in side");
+  git("commit", "-qm", "sub");
+  assert.deepEqual(insideSubmodules(folder), []);
+  writeFileSync(join(folder, "in side", "a.txt"), "changed\n");
+  assert.deepEqual(insideSubmodules(folder), ["in side"]);
+  assert.deepEqual(differences(folder, headTree(folder)!, snapshot(folder)!.tree!), []);
 });

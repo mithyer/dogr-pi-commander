@@ -341,7 +341,8 @@ same files, so it reads what the other ones keep about their tasks (the owner's 
 - **What it learns:** of the open tasks in the same repository the name of the space, whether it is the same checkout, the branch,
   and the task, role, title, state and changed file names. No screen, conversation, report or question; it cannot command them.
 - **Block:** while a coder or debugger of another commander is in a checkout, `agent_start` and `agent_reopen` (coder, debugger) and `agent_send` to
-  such an agent there ask the user first; the model is told to use a worktree instead. A yes holds for those tasks and is not kept
+  such an agent there do not go on by themselves: a start is refused and the model is told to use a worktree; where that is no way
+  (section 7, "Fewer questions") the user is asked. A yes holds for those tasks and is not kept
   across a restart. `branch_add` asks every time, because the branch changes for the other ones too. A worktree and a planner are
   not asked about.
 - **Questions of agents:** `agent_answer` is held only for a planner that would change files; `task_report` says `shared` beside a question, so that the commander knows that
@@ -360,8 +361,8 @@ kept outside the repository.
 | `agent_read` | Reads an agent's screen | `shell read` | yes |
 | `pane_read` | Reads the last questions and answers of a pi in a pane of the user, after the user agreed | `shell resume-args`, pi's session file | yes |
 | `task_report` | Reads the last report of a task, the plan of a planner, what it changed with permission, and the refused tool calls | the worker's log and the plan file | yes |
-| `review_skip` | Leaves out the check of a coder's change and shows the user why (section 4) | the task files | yes |
-| `agent_start` | Starts the pi of a role with a task and the models of that role | `shell run`; before it a fixed `git status` through `shell exec` | yes |
+| `review_skip` | Leaves out the check of a coder's change and shows the user why (section 4). For a debugger's change the user is asked | the task files | yes |
+| `agent_start` | Starts the pi of a role with a task and the models of that role | `shell run`; before it fixed git commands that read; `git commit` of the files shown, only when the user presses that button (section 7) | yes |
 | `agent_send` | Gives an instruction to one of its agents | the worker extension | yes |
 | `agent_reopen` | Opens a closed agent again under its task, with its conversation (below) | `shell run`; the kept conversation is moved back | yes |
 | `agent_answer` | Allows or refuses one tool call of an agent that waits (section 8) | the worker extension | yes |
@@ -515,13 +516,31 @@ another agent works in that folder (section 8).
 | Agents that only read, also several at once | The home folder, no worktree |
 | Tasks that write at the same time and do not depend on each other | The first in the home folder, every further one in a worktree |
 | Tasks that would change the same files, or need each other's result | One after the other. A worktree would only move the conflict to the merge |
-| An agent or the user is already changing the home folder | A worktree, or wait: the commander asks |
-| The home folder has uncommitted changes | The commander asks first, so that they do not end up in a commit of the coder or the debugger |
+| Another agent of the user or of another commander is working in the home folder | A worktree, without a question. The user is asked only when the commander says why the task cannot go there (`here`), for a check, in a repository with submodules, and for an agent that is bound to its folder already |
+| The home folder has uncommitted changes | The user decides: commit them first, leave them, or stop (below) |
 | The folder is not a git repository | One after the other only |
 
 - A worktree starts without ignored files (dependencies, build output, local settings). Preparing it is part of the cost of
   running tasks at the same time, and the commander counts it when it decides.
 - A worktree is removed after its branch was merged or given up, and only when nothing uncommitted is left in it.
+
+### Fewer questions (asked, 2026-12-26)
+
+A question is left out where the safe next step is clear, not where a protection would be lost.
+
+| Case | What happens |
+|---|---|
+| Changes that are not committed | Asked about once. A file counts as settled while it stays as it was when the user agreed, or as an agent of this commander wrote it (`src/uncommitted.ts` compares the trees noted around each run). A new or changed file is asked about again, and so is everything after a restart of the commander. |
+| "Commit, then start" | Plain code commits exactly the files that were shown, on the branch that is checked out, with a fixed message. The hooks of the repository run; when one refuses, nothing is started. It is not offered without a branch, and changes inside of a submodule are only named. The model has no tool for this. |
+| A debugger's change that nobody checked | The coder is refused and the commander starts another debugger. The user is asked only when no model can judge it or what was changed is not known, and when the commander says that the user wants no check (`review_skip`). |
+| Somebody else works in the folder | The commander is told to use a worktree (table above). |
+
+Limit: a change the user makes in the same file while an agent runs counts as the agent's.
+
+**What a question is for (asked).** Every question of plain code begins with the next step and the reason of the commander (`saw`, `plan`,
+`why` or `reason` of the call). A call of a plugin has no such parameter, so what the model said before it and the last message of the
+user stand there; the same in the pane of an agent. The reasons are words of a model, marked as such and kept in one line each
+(`src/purpose.ts`).
 
 ### New branch or not (asked; the details are proposed)
 

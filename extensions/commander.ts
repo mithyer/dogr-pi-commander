@@ -2,7 +2,8 @@
 // model when an agent needs it.
 
 import { homedir } from "node:os";
-import { basename, dirname } from "node:path";
+import { existsSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { holdsSpace } from "../src/claim.ts";
@@ -15,11 +16,22 @@ import { type Near, around, nameSpace } from "../src/neighbors.ts";
 import { ANY, type Allowed, grantText } from "../src/grants.ts";
 import { installedPlugins, judgePlugin, listCall, pluginOf } from "../src/plugins.ts";
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
+import { purpose, purposeIn } from "../src/purpose.ts";
 import { type Choice, ROLES, type Role, debuggerIncomplete, distinct, isModelName, orderFor, readSettings, settingsFile, settingsText, writeSettings } from "../src/roles.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
 import { tasksPlace } from "../src/tasks.ts";
+import { Uncommitted } from "../src/uncommitted.ts";
 import { type Worktree, Worktrees } from "../src/worktrees.ts";
 import { type PaneFacts, oneLine } from "../src/world.ts";
+
+/** Asks the user a yes-or-no question that begins with what it is for. */
+type Ask = (title: string, question: string) => Promise<boolean>;
+
+/** The most files a question names. */
+const MOST_NAMED = 40;
+
+/** The message of a commit that the user chose in a question. Nobody read the changes, so it claims nothing about them. */
+const SAVE_MESSAGE = "chore: save uncommitted changes";
 
 /** What every tool works with. */
 interface Parts {
@@ -262,9 +274,9 @@ export default function commander(pi: ExtensionAPI): void {
    * @returns whether it may act
    */
   // TEST:extension.test.ts[user first]
-  const mayTouch = async (agent: AgentFacts, ctx: ExtensionContext): Promise<boolean> =>
+  const mayTouch = async (agent: AgentFacts, ask: Ask): Promise<boolean> =>
     !agent.userTyped || agent.state === "gone" ||
-    ctx.ui.confirm("The user typed there", `You typed into ${agent.task} (${agent.title}). May the commander go on with it?`);
+    ask("The user typed there", `You typed into ${agent.task} (${agent.title}). May the commander go on with it?`);
 
   /**
    * Asks the user before the work goes on after too many failures. Plain code asks, so that the model cannot go round in circles.
@@ -273,34 +285,44 @@ export default function commander(pi: ExtensionAPI): void {
    *   the user's last word on the failures, so that a start that fails is asked about again
    */
   // TEST:extension.test.ts[failures, a yes counts]
-  const mayGoOn = async (crew: Crew, ctx: ExtensionContext): Promise<(() => void) | undefined> => {
+  const mayGoOn = async (crew: Crew, ask: Ask): Promise<(() => void) | undefined> => {
     const failed = crew.failedRounds(userSpoke);
     if (failed < readSettings(file).limits.rounds) return () => {};
-    if (!(await ctx.ui.confirm("Several failures", `${failed} results in a row are failures. Let the agents go on?`))) return undefined;
+    if (!(await ask("Several failures", `${failed} results in a row are failures. Let the agents go on?`))) return undefined;
     const at = Date.now();
     return () => void (userSpoke = Math.max(userSpoke, at));
   };
 
   /**
-   * Asks the user before a coder goes on in a folder where a debugger's changes wait for their check. Plain code asks, so that the
-   * model cannot skip the check.
+   * Holds a coder back in a folder where a debugger's changes wait for their check. The next step is clear then, another debugger, so
+   * the user is asked only when none can judge the changes: no model is there for it, or what was changed is not known.
    *
    * @returns undefined when the coder may go on, else what the model is told
    */
   // TEST:extension.test.ts[unchecked changes]
-  const unchecked = async (crew: Crew, folder: string, ctx: ExtensionContext): Promise<string | undefined> => {
+  const unchecked = async (crew: Crew, folder: string, ctx: ExtensionContext, ask: Ask): Promise<string | undefined> => {
     const changes = crew.unchecked(folder);
     if (!changes.length) return undefined;
+    const judged = changes.find((change) => change.after);
+    const settings = readSettings(file);
+    const set = [...settings.roles.debugger, ...settings.second];
+    const able = !debuggerIncomplete(settings) && (set.length ? set : own(ctx)).some((choice) => usable(ctx, choice));
+    if (judged && able) {
+      return (
+        `no debugger has checked what ${judged.task} changed. Start one first: agent_start, role debugger, checks ${judged.task}. Only when ` +
+        `the user said that this needs no check: review_skip for ${judged.task}.`
+      );
+    }
     const by = [...new Set(changes.map((change) => change.task))];
     const files = [...new Set(changes.flatMap((change) => change.files))];
     const unknown = changes.some((change) => !change.after) ? " What one of its runs changed is not known." : "";
     const listed = files.length ? ` Files: ${files.map((file) => JSON.stringify(file)).join(", ")}.` : "";
     const question = `No other debugger has checked what ${by.join(", ")} changed.${listed}${unknown} Let a coder go on anyway?`;
-    if (await ctx.ui.confirm("Unchecked changes", question)) {
+    if (await ask("Unchecked changes", question)) {
       crew.accept(changes);
       return undefined;
     }
-    return `no debugger has checked what ${by.join(", ")} changed. Start one first: agent_start, role debugger, checks ${by[0]}.`;
+    return `no debugger has checked what ${by.join(", ")} changed, and the user does not want a coder to go on. Ask how to go on.`;
   };
 
   /** Finds the agents of other commanders that may change the checkout of a folder. A planner changes nothing. */
@@ -314,7 +336,7 @@ export default function commander(pi: ExtensionAPI): void {
    * @returns whether it may
    */
   // TEST:extension.test.ts[other spaces]
-  const mayShare = async (scope: SpaceScope, folder: string, ctx: ExtensionContext): Promise<boolean> => {
+  const mayShare = async (scope: SpaceScope, folder: string, ask: Ask): Promise<boolean> => {
     const others = (await writersThere(scope, folder)).filter((other) => !beside.has(other.key));
     if (!others.length) return true;
     const who = others.map(
@@ -323,10 +345,73 @@ export default function commander(pi: ExtensionAPI): void {
     const question =
       `Another commander has agents in ${folder}: ${who.join(", ")}. Changes of both would mix, and a commit of one could take files of ` +
       "the other along. A worktree avoids this. Let an agent of this commander work there anyway?";
-    if (!(await ctx.ui.confirm("Another commander is there", question))) return false;
+    if (!(await ask("Another commander is there", question))) return false;
     for (const other of others) beside.add(other.key);
     return true;
   };
+
+  /** The uncommitted changes the user agreed to leave. */
+  const uncommitted = new Uncommitted();
+
+  /**
+   * Has the user decide about changes that are not committed, before an agent writes in the folder or its branch is switched. The same
+   * changes are asked about once, and those an agent of this commander made not at all.
+   *
+   * @param parts - the space with its agents
+   * @param folder - the folder
+   * @param ctx - the context of the call
+   * @param about - what the question is for
+   * @param verb - what happens next, such as "start"
+   * @returns undefined when it may go on, else why not, for the model
+   */
+  // TEST:extension.test.ts[uncommitted]
+  const settle = async ({ scope, crew }: Parts, folder: string, ctx: ExtensionContext, about: string, verb: string): Promise<string | undefined> => {
+    for (;;) {
+      const open = uncommitted.open(folder, crew.works(folder));
+      if (!open) return undefined;
+      const { files, inside } = open;
+      const branch = (await scope.folderFacts(folder))?.branch;
+      const named = files.slice(0, MOST_NAMED).map((each) => `- ${oneLine(each)}`);
+      if (files.length > named.length) named.push(`- and ${files.length - named.length} more`);
+      const [commit, leave, stop] = [`Commit, then ${verb}`, `Leave them and ${verb}`, `Do not ${verb}`];
+      // Without a branch a commit would soon be hard to find.
+      const offers = files.length > 0 && branch !== undefined;
+      const text = [
+        ...["Uncommitted changes", about, ""],
+        ...(files.length ? [`These files in ${folder} have changes that are not committed:`, ...named] : []),
+        ...(inside.length ? [`Changes inside of submodules, which a commit here cannot take: ${inside.map(oneLine).join(", ")}`] : []),
+        ...(files.length || inside.length ? [] : [`Git cannot tell what is not committed in ${folder}.`]),
+        "",
+        ...(offers ? [`"${commit}" makes one commit of all these files on ${branch}: "${SAVE_MESSAGE}".`] : []),
+        `"${leave}" keeps them as they are; a later commit of an agent could take them along. You are not asked about the same changes again.`,
+      ].join("\n");
+      // The window shows the first line as the title. The harmless button is last.
+      const answer = await ctx.ui.select(text, [...(offers ? [commit] : []), leave, stop]);
+      if (answer === leave) {
+        uncommitted.agree(folder, open);
+        return undefined;
+      }
+      if (answer !== commit) return "the user does not want that with the changes that are not committed. Ask how to go on.";
+      // Only what the user saw is committed.
+      if (uncommitted.open(folder, crew.works(folder))?.tree !== open.tree) {
+        ctx.ui.notify("The files changed meanwhile, so nothing was committed. Please look again.", "warning");
+        continue;
+      }
+      try {
+        await scope.commitFiles(folder, files, SAVE_MESSAGE);
+      } catch (error) {
+        ctx.ui.notify(`Not committed: ${(error as Error).message}`, "error");
+        return "the user wanted the uncommitted changes committed first, and git refused. The user sees why. Ask how to go on.";
+      }
+      ctx.ui.notify(`Committed ${files.length} file(s) on ${branch}: ${SAVE_MESSAGE}`, "info");
+      // A yes to go on covers the submodules that were named beside the files.
+      uncommitted.agree(folder, open);
+      return undefined;
+    }
+  };
+
+  /** Asks with these lines above every question. */
+  const asking = (ctx: ExtensionContext, about: string): Ask => (title, question) => ctx.ui.confirm(title, `${about}\n\n${question}`);
 
   /** Opens the space and makes sure that the start command claimed it for this very pi. */
   const open = async (): Promise<Parts> => {
@@ -527,7 +612,8 @@ export default function commander(pi: ExtensionAPI): void {
     const all = [verdict.ask, ...(verdict.also ?? [])];
     // The call itself stands below, so a long list of reasons would only push it out of sight.
     const reasons = all.length > 6 ? [...all.slice(0, 5), `And ${all.length - 5} more like these.`] : all;
-    const question = `${reasons.join("\n")}${reasons.length > 1 ? "\n" : " "}May the commander call it with this?`;
+    const about = purposeIn(ctx.sessionManager?.getBranch() ?? [], "the commander");
+    const question = `${about && `${about}\n\n`}${reasons.join("\n")}${reasons.length > 1 ? "\n" : " "}May the commander call it with this?`;
     const no = block("The user did not allow this call. Do not try it another way.");
     if (!always) return (await ctx.ui.confirm(title, `${question}\n\n${listCall(input)}`)) ? undefined : no;
     const list = always.map((grant) => `- ${grantText(grant)}`).join("\n");
@@ -620,21 +706,16 @@ export default function commander(pi: ExtensionAPI): void {
   };
 
   /**
-   * Collects why the user is asked before an agent that changes files begins in a folder: others could be changing them, and changes
-   * could end up in a commit.
+   * Tells whether a task in a folder could go into a worktree instead.
    *
    * @param scope - the space
    * @param folder - the folder
-   * @param changed - the number of files with changes that are not committed
-   * @returns the reasons as sentences; empty when there is nothing to ask
+   * @returns false without git, and with submodules, which a worktree starts without
    */
-  // TEST:extension.test.ts[branch, reopen]
-  const inTheWay = async (scope: SpaceScope, folder: string, changed = 0): Promise<string[]> => {
-    const working = await usersAt(scope, folder);
-    return [
-      ...(changed ? [`${changed} file(s) in ${folder} have changes that are not committed.`] : []),
-      ...(working ? [`${working} agent(s) of yours are working in ${folder}.`] : []),
-    ];
+  // TEST:extension.test.ts[somebody else works]
+  const couldMove = async (scope: SpaceScope, folder: string): Promise<boolean> => {
+    const top = (await scope.repository(folder))?.top;
+    return top !== undefined && !existsSync(join(top, ".gitmodules"));
   };
 
   /** The parameter that names an agent. */
@@ -704,6 +785,12 @@ export default function commander(pi: ExtensionAPI): void {
           "folder and gets another model if there is one",
       },
       worktree: { type: "string", description: "The branch of a worktree you made with worktree_add. Left out, the agent works in your folder" },
+      here: {
+        type: "string",
+        description:
+          "Only after a start was refused because somebody else works in your folder: why the task cannot go into a worktree, for the " +
+          "user, who is asked then. For example, it needs changes that are not committed",
+      },
       model: { type: "string", description: "provider/id. Only when the user named a model for this; otherwise the settings of the user count" },
     },
     async (parts, params, ctx) => {
@@ -732,33 +819,47 @@ export default function commander(pi: ExtensionAPI): void {
       }
       const { folder, tree } = placeOf(parts, params, ctx.cwd);
       crew.room(role, folder, limits);
-      const git = await scope.folderFacts(folder);
+      const about = purpose(`start a ${role}: ${title}`, params.plan, params.saw);
+      const ask = asking(ctx, about);
+      const working = role === "planner" ? 0 : await usersAt(scope, folder);
+      const near = role === "planner" ? [] : (await writersThere(scope, folder)).filter((other) => !beside.has(other.key));
+      // A worktree is made for this, so nobody is asked. A check has to stay where the work is.
+      if ((working || near.length) && !tree && !checks && !params.here?.trim() && (await couldMove(scope, folder))) {
+        const who = [...(working ? [`${working} agent(s) of the user`] : []), ...(near.length ? [`${near.length} agent(s) of another commander`] : [])];
+        return (
+          `Not started: ${who.join(" and ")} work in ${folder}. Use a worktree: worktree_add, then agent_start with worktree. It does not have ` +
+          "changes that are not committed. When the task cannot go there, call agent_start again with the parameter here."
+        );
+      }
 
       // Asked by plain code, so that the model cannot decide any of this for the user.
-      const wentOn = await mayGoOn(crew, ctx);
+      const wentOn = await mayGoOn(crew, ask);
       if (!wentOn) return "Not started: the user wants to stop after these failures. Ask how to go on.";
       if (params.model && !set.some(({ model }) => model === params.model)) {
-        const go = await ctx.ui.confirm("Another model", `${params.model} is not among your models for a ${role}. Use it for this task?`);
+        const go = await ask("Another model", `${params.model} is not among your models for a ${role}. Use it for this task?`);
         if (!go) return "Not started: the user does not want this model. Leave out the parameter model, or ask which one.";
       }
-      const refused = role === "coder" ? await unchecked(crew, folder, ctx) : undefined;
+      const refused = role === "coder" ? await unchecked(crew, folder, ctx, ask) : undefined;
       if (refused) return `Not started: ${refused}`;
       // A coder and a debugger change files, so both ask.
       if (role !== "planner") {
-        const reasons = await inTheWay(scope, folder, git?.changed);
-        if (reasons.length) {
-          const title = git?.changed ? "Uncommitted changes" : "Agents at work";
-          const go = await ctx.ui.confirm(title, `${reasons.join(" ")} Start a ${role} there anyway?`);
+        if (working) {
+          const reason = params.here?.trim() ? ` The commander says why it does not use a worktree: ${oneLine(params.here)}` : "";
+          const go = await ask("Agents at work", `${working} agent(s) of yours are working in ${folder}.${reason} Start a ${role} there anyway?`);
           if (!go) return `Not started: the user does not want a ${role} there now. Ask how to go on, or use a worktree.`;
         }
+        const held = await settle(parts, folder, ctx, about, "start");
+        if (held) return `Not started: ${held}`;
       }
       // Asked last, so that little time passes between the look at the other commanders and the start.
-      if (role !== "planner" && !(await mayShare(scope, folder, ctx))) {
+      if (role !== "planner" && !(await mayShare(scope, folder, ask))) {
         return (
           `Not started: the user does not want a ${role} beside the agents of another commander. Use a worktree (worktree_add, then ` +
           "agent_start with worktree), or ask how to go on."
         );
       }
+      // Read this late, because the user may just have had something committed.
+      const git = await scope.folderFacts(folder);
       const agent = await crew.start({
         ...{ role, title, instruction, folder, models, limits },
         ...(tree ? { space: tree.space } : {}),
@@ -776,8 +877,11 @@ export default function commander(pi: ExtensionAPI): void {
         "End your turn now; you are woken when it needs you.",
       ].join("\n");
     },
-    ["checks", "worktree", "model"],
+    ["checks", "worktree", "here", "model"],
   );
+
+  /** The parameter of a tool that has no card. It stands above whatever the user is asked. */
+  const why = { type: "string", description: "What this step is for, for the user: one plain sentence in their language" };
 
   /** The parameters of a tool that makes a branch. */
   const newBranch = {
@@ -813,24 +917,28 @@ export default function commander(pi: ExtensionAPI): void {
     "branch_add",
     "Makes a new branch in your folder and switches to it. The user sees this folder, so agree on the name first. It is refused while " +
       "one of your agents changes the folder.",
-    newBranch,
-    async ({ scope, crew }, params, ctx) => {
+    { ...newBranch, why },
+    async (parts, params, ctx) => {
+      const { scope, crew } = parts;
       const git = await scope.folderFacts(ctx.cwd);
       if (!git) throw new Error("Your folder is in no git repository.");
       crew.oneWriter(ctx.cwd);
+      const about = purpose(`switch ${ctx.cwd} to the new branch ${params.branch}`, params.why);
+      const ask = asking(ctx, about);
       const working = await usersAt(scope, ctx.cwd);
       // Asked each time: a yes to share the folder is no yes to another branch.
       const others = (await writersThere(scope, ctx.cwd)).length;
       // Asked by plain code: the files change under the hands of whoever works there.
       const reasons = [
         ...(others ? [`${others} agent(s) of another commander work in this checkout; its branch changes for them too.`] : []),
-        ...(git.changed ? [`${git.changed} file(s) have changes that are not committed; they come along.`] : []),
         ...(working ? [`${working} agent(s) of yours are working there.`] : []),
       ];
       if (reasons.length) {
-        const go = await ctx.ui.confirm("New branch", `${reasons.join(" ")} Switch ${ctx.cwd} to the new branch ${params.branch} anyway?`);
+        const go = await ask("New branch", `${reasons.join(" ")} Switch ${ctx.cwd} to the new branch ${params.branch} anyway?`);
         if (!go) return "Not made: the user does not want to switch the branch now. Ask how to go on.";
       }
+      const held = await settle(parts, ctx.cwd, ctx, about, "switch");
+      if (held) return `Not made: ${held}`;
       await scope.addBranch(ctx.cwd, params.branch, params.base);
       return `${ctx.cwd} is on the new branch ${params.branch} now. Before it was on ${git.branch ?? "no branch"}${git.commit ? `, at ${git.commit}` : ""}.`;
     },
@@ -840,11 +948,22 @@ export default function commander(pi: ExtensionAPI): void {
   tool(
     "review_skip",
     "Leaves out the check of what a coder changed, when you judge that it needs none. The user is shown your reason. A further change " +
-      "of that coder asks for a new decision.",
+      "of that coder asks for a new decision. For a debugger's change, only when the user said that it needs no check: the user is asked.",
     { task, reason: { type: "string", description: "Why this change needs no check, in one or two sentences, in the language of the user" } },
     async ({ crew }, params, ctx) => {
       const reason = oneLine(params.reason);
       if (!reason) throw new Error("Say why this change needs no check.");
+      const { agent } = crew.report(params.task);
+      if (agent.role === "debugger") {
+        const changes = crew.unchecked(agent.folder).filter((change) => change.task === agent.task);
+        if (!changes.length) throw new Error(`Nothing to decide about ${agent.task}: no change of it waits for a check.`);
+        const files = [...new Set(changes.flatMap((change) => change.files))];
+        const ask = asking(ctx, purpose(`leave out the check of what ${agent.task} changed (${agent.title})`, reason));
+        const question = `No other debugger has checked it.${files.length ? ` Files: ${files.map((each) => JSON.stringify(each)).join(", ")}.` : ""} Use it unchecked?`;
+        if (!(await ask("Unchecked changes", question))) return `Not skipped: the user wants the change of ${agent.task} checked.`;
+        crew.accept(changes);
+        return `Noted: the change of ${agent.task} is used without a check.`;
+      }
       const left = crew.skip(params.task);
       ctx.ui.notify(`No check of ${left.task}: ${reason}`, "info");
       return `Noted, and the user sees the reason. A further change of ${left.task} asks for a new decision.`;
@@ -859,13 +978,14 @@ export default function commander(pi: ExtensionAPI): void {
     async ({ crew, scope }, params, ctx) => {
       const agent = crew.report(params.task).agent;
       crew.canSend(params.task);
-      if (!(await mayTouch(agent, ctx))) return `Not sent: the user keeps ${agent.task} for now.`;
-      const refused = agent.role === "coder" ? await unchecked(crew, agent.folder, ctx) : undefined;
+      const ask = asking(ctx, purpose(`send ${agent.role} ${agent.task} (${agent.title}) a further instruction`, params.plan, params.saw));
+      if (!(await mayTouch(agent, ask))) return `Not sent: the user keeps ${agent.task} for now.`;
+      const refused = agent.role === "coder" ? await unchecked(crew, agent.folder, ctx, ask) : undefined;
       if (refused) return `Not sent: ${refused}`;
-      if (agent.role !== "planner" && !(await mayShare(scope, agent.folder, ctx))) {
+      if (agent.role !== "planner" && !(await mayShare(scope, agent.folder, ask))) {
         return `Not sent: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
       }
-      const wentOn = await mayGoOn(crew, ctx);
+      const wentOn = await mayGoOn(crew, ask);
       if (!wentOn) return "Not sent: the user wants to stop after these failures. Ask how to go on.";
       await crew.send(params.task, params.instruction);
       wentOn();
@@ -890,25 +1010,30 @@ export default function commander(pi: ExtensionAPI): void {
       const models = crew.modelsOf(params.task).filter((choice) => usable(ctx, choice));
       if (!models.length) throw new Error(`pi has no login any more for the models of ${agent.task}. Tell the user, or start a new agent.`);
 
-      const wentOn = await mayGoOn(crew, ctx);
+      const about = purpose(`open ${role} ${agent.task} (${title}) again with its conversation`, params.plan, params.saw);
+      const ask = asking(ctx, about);
+      const wentOn = await mayGoOn(crew, ask);
       if (!wentOn) return "Not opened: the user wants to stop after these failures. Ask how to go on.";
-      const refused = role === "coder" ? await unchecked(crew, folder, ctx) : undefined;
+      const refused = role === "coder" ? await unchecked(crew, folder, ctx, ask) : undefined;
       if (refused) return `Not opened: ${refused}`;
-      // One question for everything, so that the user does not confirm the same step several times.
-      const git = await scope.folderFacts(folder);
+      // One question for both, so that the user does not confirm the same step twice.
+      const working = role === "planner" ? 0 : await usersAt(scope, folder);
       const reasons = [
         ...(by === "user" ? ["You closed it, or its terminal was closed."] : []),
-        ...(role === "planner" ? [] : await inTheWay(scope, folder, git?.changed)),
+        ...(working ? [`${working} agent(s) of yours are working in ${folder}.`] : []),
       ];
       if (reasons.length) {
-        const go = await ctx.ui.confirm("Open an agent again", `${reasons.join(" ")} Open ${role} ${agent.task} (${oneLine(title)}) again with its conversation?`);
+        const go = await ask("Open an agent again", `${reasons.join(" ")} Open ${agent.task} again?`);
         if (!go) return `Not opened: the user does not want ${agent.task} back now. Ask how to go on.`;
       }
-      if (role !== "planner" && !(await mayShare(scope, folder, ctx))) {
+      const held = role === "planner" ? undefined : await settle(parts, folder, ctx, about, "open it");
+      if (held) return `Not opened: ${held}`;
+      if (role !== "planner" && !(await mayShare(scope, folder, ask))) {
         return `Not opened: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
       }
       const now = await crew.reopen(agent.task, { instruction: params.instruction, models, limits, ...(tree ? { space: tree.space } : {}) });
       wentOn();
+      const git = await scope.folderFacts(folder);
       return [
         `Opened ${role} ${now.task} again in terminal ${now.terminal} with ${now.model}, in ${folder}${git ? `, on branch ${git.branch ?? "(none)"}` : ""}.`,
         "End your turn now; you are woken when it needs you.",
@@ -926,7 +1051,7 @@ export default function commander(pi: ExtensionAPI): void {
       task,
       question: { type: "integer", description: "The number of the question" },
       allow: { type: "boolean" },
-      reason: { type: "string", description: "When you do not allow it: why, or what to do instead" },
+      reason: { type: "string", description: "When you refuse: why, or what to do instead. When you allow: what the call is for, for the user" },
     },
     async ({ crew, scope }, params, ctx) => {
       const agent = crew.report(params.task).agent;
@@ -935,12 +1060,13 @@ export default function commander(pi: ExtensionAPI): void {
         if (!read.has(`${agent.task}:${params.question}`)) return "Not allowed yet: read the call with task_report first.";
         // Checked first, so that the user is not asked about something that cannot be allowed now.
         if (agent.asks?.writes) crew.oneWriter(agent.folder, agent.task);
-        if (!(await mayTouch(agent, ctx))) return `Not allowed: the user keeps ${agent.task} for now.`;
-        if (agent.asks?.writes && !(await mayShare(scope, agent.folder, ctx))) {
+        const ask = asking(ctx, purpose(`allow a call of ${agent.role} ${agent.task} (${agent.title}): ${agent.asks?.what ?? ""}`, params.reason));
+        if (!(await mayTouch(agent, ask))) return `Not allowed: the user keeps ${agent.task} for now.`;
+        if (agent.asks?.writes && !(await mayShare(scope, agent.folder, ask))) {
           return `Not allowed: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
         }
       }
-      crew.answer(params.task, params.question, params.allow, params.reason);
+      crew.answer(params.task, params.question, params.allow, params.allow ? undefined : params.reason);
       const text = `${params.allow ? "Allowed" : "Refused"}. End your turn now unless something else needs you.`;
       // When the model was woken for this question alone the turn ends here. A closing sentence for each one only costs.
       // TEST:extension.test.ts[agent_answer]
@@ -953,11 +1079,12 @@ export default function commander(pi: ExtensionAPI): void {
     "agent_stop",
     "Interrupts one of your agents, or ends it. An interrupted agent stays and can be given another instruction. Ending closes its " +
       "tab; its commits, its plan and its reports stay.",
-    { task, how: { type: "string", enum: ["interrupt", "end"] } },
+    { task, how: { type: "string", enum: ["interrupt", "end"] }, why },
     async ({ crew }, params, ctx) => {
       const agent = crew.report(params.task).agent;
       const verb = params.how === "interrupt" ? "interrupted" : "ended";
-      if (!(await mayTouch(agent, ctx))) return `Not ${verb}: the user keeps ${agent.task} for now.`;
+      const ask = asking(ctx, purpose(`${params.how} ${agent.role} ${agent.task} (${agent.title})`, params.why));
+      if (!(await mayTouch(agent, ask))) return `Not ${verb}: the user keeps ${agent.task} for now.`;
       if (params.how === "interrupt") {
         crew.interrupt(params.task);
         return `${params.task} is being interrupted.`;

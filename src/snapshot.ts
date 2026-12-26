@@ -110,3 +110,73 @@ export function changedFiles(folder: string, before: string, after: string): str
     return undefined;
   }
 }
+
+/** One file that differs between two trees. */
+export interface Difference {
+  /** The file, from the top of the repository. */
+  path: string;
+  /** Its mode and the id of its content in the first tree; zeros when it is not there. */
+  before: string;
+  /** The same for the second tree. */
+  after: string;
+}
+
+/**
+ * Lists the files that differ between two trees, with what names their contents.
+ *
+ * @param folder - a folder in the checkout
+ * @param before - the first tree or commit
+ * @param after - the second one
+ * @returns the files; nothing when git cannot tell
+ */
+// TEST:snapshot.test.ts[differences]
+export function differences(folder: string, before: string, after: string): Difference[] | undefined {
+  try {
+    // Each entry is ":mode mode id id letter", and the path follows as an entry of its own.
+    const parts = git(folder, ["diff", "--raw", "--no-abbrev", "--no-renames", "--no-ext-diff", "-z", before, after]).split("\0");
+    const found: Difference[] = [];
+    for (let at = 0; at + 1 < parts.length; at += 2) {
+      const [oldMode, newMode, oldId, newId] = parts[at]!.slice(1).split(" ");
+      found.push({ path: parts[at + 1]!, before: `${oldMode} ${oldId}`, after: `${newMode} ${newId}` });
+    }
+    return found;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Names the tree of the commit that is checked out.
+ *
+ * @param folder - a folder in the checkout
+ * @returns the tree, an empty one in a repository without a commit; nothing when git cannot tell
+ */
+// TEST:snapshot.test.ts[differences]
+export function headTree(folder: string): string | undefined {
+  try {
+    return git(folder, ["rev-parse", "--verify", "--quiet", "HEAD^{tree}"]).trim();
+  } catch {
+    try {
+      return git(folder, ["hash-object", "-t", "tree", "/dev/null"]).trim();
+    } catch {
+      return undefined;
+    }
+  }
+}
+
+/**
+ * Names the submodules that have changes inside which are not committed there. A tree does not show them.
+ *
+ * @param folder - a folder in the checkout
+ * @returns their folders, from the top of the repository; none when git cannot tell
+ */
+// TEST:snapshot.test.ts[submodule]
+export function insideSubmodules(folder: string): string[] {
+  try {
+    const entries = git(folder, ["status", "--porcelain=v2", "-z", "--no-renames", "--untracked-files=no", "--ignore-submodules=none"]).split("\0");
+    // "1 XY Scmu mode mode mode id id path": m stands for changed files in the submodule, u for new ones.
+    return entries.flatMap((entry) => /^1 \S+ S.(?:M.|.U) (?:\S+ ){5}([^]+)$/.exec(entry)?.[1] ?? []);
+  } catch {
+    return [];
+  }
+}

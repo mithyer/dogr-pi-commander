@@ -347,6 +347,30 @@ export class SpaceScope {
   }
 
   /**
+   * Commits whole files and nothing else; what is staged of other files stays staged. The hooks of the repository run.
+   *
+   * @param folder - a folder in the checkout
+   * @param files - the files, from the top of the repository
+   * @param message - the message of the commit
+   * @throws Error with the words of git, for example when a hook refuses. Nothing is staged then that was not before.
+   */
+  // TEST:extension.test.ts[uncommitted]
+  async commitFiles(folder: string, files: string[], message: string): Promise<void> {
+    const only = (paths: string[]) => ["--", ...paths.map((path) => `:(top,literal)${path}`)];
+    const { code, stdout } = await this.#git(folder, ["ls-files", "--others", "--full-name", "-z", ...only(files)]);
+    if (code !== 0) throw new Error("Git could not tell which files are new.");
+    const fresh = stdout.split("\0").filter(Boolean);
+    // git commits a new file by its name only when the index knows of it.
+    if (fresh.length) await this.#change(folder, ["add", "--intent-to-add", ...only(fresh)]);
+    try {
+      await this.#change(folder, ["commit", "--quiet", "--only", "-m", message, ...only(files)]);
+    } catch (error) {
+      if (fresh.length) await this.#git(folder, ["rm", "--cached", "--quiet", "--force", ...only(fresh)]);
+      throw error;
+    }
+  }
+
+  /**
    * The document with the claims of the spaces of this machine. It is the only document the commander writes.
    *
    * @returns the document
