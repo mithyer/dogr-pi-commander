@@ -299,6 +299,121 @@ test("form: covered by the settings it still blocks", async (t) => {
   assert.equal(terminal.statuses.at(-1)?.state, "working");
 });
 
+test("form: new questions block without another record of pi, also when it was aside", async (t) => {
+  const { terminal, told, write } = open(t);
+  const last = () => terminal.statuses.at(-1);
+  await until(() => told().length > 1, "pi listens");
+  write("ask me");
+  await until(() => last()?.state === "blocked", "the question is reported");
+  await sleep(600);
+  terminal.press("\x1b");
+  assert.equal(last()?.state, "working");
+  write("ask me later");
+  terminal.written = "";
+  await until(() => terminal.text.includes("It is tomorrow."), "the form is back");
+  // The form was drawn after its record was taken in, and nothing follows that record.
+  assert.deepEqual(last(), ASKED);
+  await sleep(600);
+});
+
+/** What is reported while a card with this title is open. */
+const waiting = (title: string): ProgramStatus => ({ app: "dgrm", state: "blocked", kind: "question", message: title });
+
+/** Lets an agent work in the folder with the tasks. */
+function agentAtWork(tasks: string): void {
+  const folder = TaskFolder.create(tasks, { role: "coder", title: "Export", folder: "/made-up/shop", models: [{ model: "local/strong" }], since: 1 });
+  folder.note({ kind: "started", pid: process.pid });
+}
+
+test("confirmation: one of the window itself blocks, also below a card of pi and while the form is aside", async (t) => {
+  const { terminal, told, write, tasks } = open(t);
+  const last = () => terminal.statuses.at(-1);
+  await until(() => told().length > 1, "pi listens");
+  agentAtWork(tasks);
+  await until(() => last()?.state === "working", "the work of the agent is reported");
+  write("/stop");
+  assert.deepEqual(last(), waiting("Stop all work?"));
+  await sleep(600);
+  terminal.press("\r");
+  assert.deepEqual(last(), { app: "dgrm", state: "working" });
+  // A card of pi covers it, and it comes back after that.
+  write("ask later");
+  write("/stop");
+  assert.deepEqual(last(), waiting("Stop all work?"));
+  await until(() => last()?.message === "New branch", "the card of pi is reported");
+  await sleep(600);
+  terminal.press("\r");
+  assert.deepEqual(last(), waiting("Stop all work?"));
+  await sleep(600);
+  terminal.press("\r");
+  assert.equal(last()?.state, "working");
+  // With the form aside.
+  write("ask me");
+  await until(() => last()?.state === "blocked", "the question is reported");
+  await sleep(600);
+  terminal.press("\x1b");
+  assert.equal(last()?.state, "working");
+  write("/stop");
+  assert.deepEqual(last(), waiting("Stop all work?"));
+  await sleep(600);
+  terminal.press("\r");
+  assert.equal(last()?.state, "working");
+});
+
+test("confirmation: /new blocks, and cancelled over the form it leaves the question of that", async (t) => {
+  const { terminal, told, write } = open(t);
+  const last = () => terminal.statuses.at(-1);
+  await until(() => told().length > 1, "pi listens");
+  write("ask me later");
+  await until(() => last()?.state === "working", "the commander works");
+  write("/new");
+  assert.deepEqual(last(), waiting("Start a new conversation?"));
+  await until(() => ofType(told, "later").length === 1, "the commander asked");
+  await sleep(600);
+  // The card is above the form.
+  assert.deepEqual(last(), waiting("Start a new conversation?"));
+  terminal.press("\r");
+  assert.deepEqual(last(), ASKED);
+  await sleep(600);
+});
+
+test("confirmation: once /new is confirmed, a question of the old conversation is not reported any more", async (t) => {
+  const { terminal, told, write } = open(t);
+  const last = () => terminal.statuses.at(-1);
+  await until(() => told().length > 1, "pi listens");
+  write("ask me later");
+  await until(() => last()?.state === "working", "the commander works");
+  write("/new");
+  await until(() => ofType(told, "later").length === 1, "the commander asked");
+  await until(() => last()?.state === "blocked", "somebody is waited for");
+  await sleep(600);
+  terminal.press("\x1b[D");
+  terminal.press("\r");
+  // Before pi has answered.
+  assert.deepEqual(last(), { app: "dgrm", state: "working" });
+  await until(() => ofType(told, "new_session").length === 1, "a new conversation");
+});
+
+test("confirmation: /resume blocks once a conversation was taken, not while the list is open", async (t) => {
+  const folder = mkdtempSync(join(tmpdir(), "dgrm-earlier-"));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  writeFileSync(join(folder, "earlier.jsonl"), [{ type: "session", version: 3, id: "e", cwd: folder }, { type: "message", id: "m", parentId: null, message: { role: "user", content: "Add an export" } }].map((line) => `${JSON.stringify(line)}\n`).join(""));
+  const { terminal, told, write, tasks } = open(t, { ...ALONE, conversations: folder });
+  const last = () => terminal.statuses.at(-1);
+  await until(() => told().length > 1, "pi listens");
+  agentAtWork(tasks);
+  await until(() => last()?.state === "working", "the work of the agent is reported");
+  write("/resume");
+  await until(() => terminal.text.includes("Add an export"), "it is listed");
+  assert.equal(last()?.state, "working");
+  terminal.press("\r");
+  assert.deepEqual(last(), waiting("Go back to that conversation?"));
+  await sleep(600);
+  terminal.press("\r");
+  assert.equal(last()?.state, "working");
+  assert.deepEqual(ofType(told, "switch_session"), []);
+});
+
 test("window: a new conversation begins at once when nothing is at work; stopping answers the question with the harmless button", async (t) => {
   const { terminal, told, write } = open(t);
   await until(() => told().length > 1, "pi listens");

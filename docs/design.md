@@ -274,7 +274,7 @@ agent. pi in `--mode rpc` reports nothing itself.
 
 | Reported | When |
 |---|---|
-| `blocked` | A question to the user is open in the window: one of plain code, or the form of the commander as long as the user has not put it aside |
+| `blocked` | A question to the user is open in the window: one of plain code, a confirmation of the window itself (`/new`, `/resume`, `/stop`), or the form of the commander as long as the user has not put it aside |
 | `working` | The commander works, or an agent it directs does: it ends its turn after it handed out work |
 | `done` | It and its agents rest after a run |
 | `error` | Its model failed and no other one went on |
@@ -286,8 +286,11 @@ agent. pi in `--mode rpc` reports nothing itself.
   at once. The bridge behind the phone app refuses text for a program that is `blocked`, although the text would go into the free box.
   Brought back, or opened again by new questions, the form counts again. The settings or another window over it change nothing, and a
   question of plain code is `blocked` also while the form is aside.
+- So is a confirmation of the window itself, from the moment it opens until it is answered: its card has the keys, and a text from the
+  phone would press one of its buttons.
 - When the commander rests, putting the form aside is reported as `working` and, after the five seconds, as how its last run ended, just
-  as after an answer. After a run that the user interrupted it is `idle` at once.
+  as after an answer. It is `idle` at once after a run that the user interrupted, and when the form
+  comes from a resumed conversation and is put aside before any run.
 - It reports as `dgrm`, not as `pi`. Whoever knows pi would look for its conversation in the folder and could find that of an agent.
 - A question that the commander writes as plain text while agents work is not told apart from work. It counts once all of them rest.
 

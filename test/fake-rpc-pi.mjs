@@ -17,6 +17,21 @@ if (process.env.FAKE_BROKEN && process.argv.includes(process.env.FAKE_BROKEN)) {
 }
 note({ args: process.argv.slice(2), renewed: process.env.DOGR_COMMANDER_RENEWED });
 let rest = "";
+/** Opens a card of an extension. */
+const card = () => send({ type: "extension_ui_request", id: "q1", method: "confirm", title: "New branch", message: "Switch anyway?" });
+/** Ends the tool call with which the commander asks the user. */
+const askUser = () => {
+  const option = (label) => ({ label, what: `It is ${label}.`, pros: ["good"], cons: ["bad"] });
+  const details = { questions: [{ topic: "time", question: "When is it done?", options: [option("today"), { ...option("tomorrow"), recommended: "There is time." }] }] };
+  send({ type: "tool_execution_end", toolName: "ask_user", isError: false, result: { content: [{ type: "text", text: "The form is open." }], details } });
+};
+/** Does something after a second, long enough to open a window before it. No other record follows, and the note tells the test. */
+const later = (act) => {
+  setTimeout(() => {
+    act();
+    note({ type: "later" });
+  }, 1_000);
+};
 /** How many conversations there were. */
 let sessions = 1;
 /** The earlier conversation that was gone back to, if any. */
@@ -48,13 +63,16 @@ process.stdin.on("data", (piece) => {
     } else if (record.type === "set_model") send({ type: "response", command: "set_model", success: true, data: {} });
     else if (record.type === "extension_ui_response") say("Thank you.");
     else if (record.type === "prompt" && record.message === "ask") {
-      send({ type: "extension_ui_request", id: "q1", method: "confirm", title: "New branch", message: "Switch anyway?" });
+      card();
+    } else if (record.type === "prompt" && record.message === "ask later") {
+      later(card);
     } else if (record.type === "prompt" && record.message === "ask me") {
-      const option = (label) => ({ label, what: `It is ${label}.`, pros: ["good"], cons: ["bad"] });
-      const details = { questions: [{ topic: "time", question: "When is it done?", options: [option("today"), { ...option("tomorrow"), recommended: "There is time." }] }] };
       send({ type: "agent_start" });
-      send({ type: "tool_execution_end", toolName: "ask_user", isError: false, result: { content: [{ type: "text", text: "The form is open." }], details } });
+      askUser();
       send({ type: "agent_settled" });
+    } else if (record.type === "prompt" && record.message === "ask me later") {
+      send({ type: "agent_start" });
+      later(askUser);
     } else if (record.type === "prompt" && record.message.startsWith("/")) {
       // A command of an extension; it is no run.
       send({ type: "response", command: "prompt", success: true });

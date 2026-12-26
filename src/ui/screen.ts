@@ -119,7 +119,7 @@ export interface ScreenActions {
   reload(): void;
   /** Answers a question with one of its buttons. */
   answer(question: Question, choice: number): void;
-  /** The user put the form with the questions aside or brought it back, so {@link Screen.waitsFor} may be another. */
+  /** The user put the form aside or brought it back, or a question of the window itself came or went: {@link Screen.waitsFor} may be another. */
   turned(): void;
   /** Ends the program. */
   quit(): void;
@@ -867,13 +867,14 @@ export class Screen {
   }
 
   /**
-   * The title of the question that the window waits with, if any. One of the program always counts. Those of the commander do not while
+   * The title of the question that the window waits with, if any, in the order in which {@link update} shows them. One of pi or of the
+   * window itself always counts: its card has the keys, and a text that came now would answer it. Those of the commander do not while
    * the user has put the form aside: the box is free then, and a text for it must not be held back. What only covers the form for a
    * moment changes nothing. New questions open the form in {@link update}, so this is right only after it.
    */
-  // TEST:ui.test.ts[form]
+  // TEST:ui.test.ts[form, confirmation]
   get waitsFor(): string | undefined {
-    return this.#talk.questions[0]?.title ?? (this.#formAside ? undefined : this.#talk.asked[0]?.question);
+    return (this.#talk.questions[0] ?? this.#own?.question)?.title ?? (this.#formAside ? undefined : this.#talk.asked[0]?.question);
   }
 
   /** Puts the form aside. A button below the box brings it back. */
@@ -1047,10 +1048,12 @@ export class Screen {
   }
 
   /** Has the user confirm something of the window itself. The harmless button is chosen at the start. */
+  // TEST:ui.test.ts[confirmation]
   #ask(title: string, message: string, label: string, go: () => void): void {
     const choices = [label, "Cancel"].map((each) => ({ label: each, reply: {} }));
     this.#own = { question: { id: "", title, message, choices }, presses: [go, () => {}] };
     this.update();
+    this.#actions.turned();
   }
 
   /** Takes the answer to a question of pi or of the window itself. */
@@ -1060,6 +1063,8 @@ export class Screen {
     this.#own = undefined;
     own.presses[choice]?.();
     this.update();
+    // After the button did its work: it may have taken the questions of the commander away, too.
+    this.#actions.turned();
   }
 
   #showSettings(): void {
