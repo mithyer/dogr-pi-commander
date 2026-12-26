@@ -14,6 +14,7 @@ import {
   visibleWidth,
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
+import { bright } from "./beat.ts";
 import { BAR, type Hue, SEAT_HUES, bold, ink, inverse } from "./colors.ts";
 import { type Exchange, type Turn, latest } from "./exchange.ts";
 import { CROSS, FRAME, frame, onCross, pill, thumbStyle } from "./frame.ts";
@@ -62,6 +63,17 @@ export function stateOf({ agent, turns }: Exchange): { word: string; hue: Hue } 
   // How the work of a closed agent ended says more than that it is closed.
   if (agent.state === "gone") return { word: report?.word ?? RESTS.gone!, hue: "grey" };
   return { word: RESTS[agent.state] ?? agent.state, hue: STATES[agent.state] ?? "grey" };
+}
+
+/** Tells whether an agent is at work now. One that waits for an answer is not. */
+const works = ({ agent }: Exchange): boolean => agent.state === "working" && !agent.asks;
+
+/** Writes the state of an agent on a small block. That of an agent at work blinks: every other half second its colors are swapped. */
+// TEST:agents.test.ts[blink]
+function badge(exchange: Exchange): string {
+  const { word, hue } = stateOf(exchange);
+  const text = pill(hue, word);
+  return works(exchange) && bright() ? inverse(text) : text;
 }
 
 /**
@@ -152,7 +164,9 @@ export class AgentCards implements Component, Focusable {
   }
 
   render(width: number): string[] {
-    const of = JSON.stringify([width, this.focused, this.#chosen]);
+    // Only the state of an agent at work changes with the time.
+    const beat = this.#exchanges.some(works) && bright();
+    const of = JSON.stringify([width, this.focused, this.#chosen, beat]);
     if (this.#drawn?.of !== of) this.#drawn = { of, lines: this.#draw(width) };
     return filled(this.#drawn.lines, this.#height());
   }
@@ -193,9 +207,9 @@ export class AgentCards implements Component, Focusable {
       const height = Math.max(...faces.map((each) => each.length));
       const cards = row.map((exchange, i) => {
         const { task, role, model } = exchange.agent;
-        const { word, hue } = stateOf(exchange);
+        const { hue } = stateOf(exchange);
         const title = `${named(task)} ${grey(`${role} · ${clean(model.slice(model.indexOf("/") + 1))}`)}`;
-        const parts = { title, end: pill(hue, word), heavy: stands(task) };
+        const parts = { title, end: badge(exchange), heavy: stands(task) };
         return frame(hue, filled(faces[i]!, height), size, parts);
       });
       row.forEach(({ agent: { task } }, i) => {
@@ -299,10 +313,10 @@ export class AgentWindow implements Component, Focusable {
     const room = Math.max(1, Math.min(this.#height() - 2, Math.max(LOWEST, lines.length)));
     const top = this.#scroll.lay(lines.length, room);
     const { agent } = this.#exchange;
-    const { word, hue } = stateOf(this.#exchange);
+    const { hue } = stateOf(this.#exchange);
     return frame(hue, filled(lines.slice(top, top + room), room), width, {
       title: `${named(agent.task)} ${bold(clean(agent.title).replace(/\s+/g, " "))}`,
-      end: `${pill(hue, word)} ${CROSS}`,
+      end: `${badge(this.#exchange)} ${CROSS}`,
       foot: grey("Esc closes · ↑↓ scroll · ←→ other agents"),
       footEnd: grey(this.place),
       thumb: (line) => this.#scroll.thumb(line),

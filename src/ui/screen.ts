@@ -30,6 +30,7 @@ import {
 import type { Conversation } from "../conversation.ts";
 import type { Choice } from "../roles.ts";
 import { AgentCards, AgentWindow } from "./agents.ts";
+import { TICK, spinner } from "./beat.ts";
 import {
   BAR,
   type Hue,
@@ -124,11 +125,15 @@ export interface ScreenActions {
   use(choice: Choice): void;
 }
 
-/** Draws the state of the space: its name, and each agent in the color of what it does. */
-function stateLine(doing: string | undefined, status: string, width: number): string {
+/**
+ * Draws the state of the space: its name, and each agent in the color of what it does. A spinner stands before it while the commander
+ * (violet) or only an agent of it (blue) works.
+ */
+function stateLine(doing: string | undefined, agentsWork: boolean, status: string, width: number): string {
   const [space = "", ...agents] = status.split(" · ");
   const parts = agents.map((agent) => onBlock(STATES[agent.split(" ").at(-1)!] ?? "grey", ` ${named(agent)} `));
-  return truncateToWidth([...(doing ? [pill("violet", doing)] : []), grey(space), ...parts].join(" "), width);
+  const spin = doing || agentsWork ? [ink(doing ? "violet" : STATES.working!)(spinner())] : [];
+  return truncateToWidth([...spin, ...(doing ? [pill("violet", doing)] : []), grey(space), ...parts].join(" "), width);
 }
 
 /** Tells whether the side with the agents shows an entry of the conversation, too. */
@@ -594,6 +599,10 @@ export class Screen {
   #float?: OverlayHandle;
   /** The agents as they were read last. */
   #exchanges: Exchange[] = [];
+  /** Whether an agent works for the commander now. */
+  #agentsWork = false;
+  /** Draws the window again and again while something in it moves. */
+  #ticker?: NodeJS.Timeout;
   /** Whether an agent was at work in this conversation. Those that were closed long ago take no room from the conversation. */
   #directed = false;
   /** Whether the keys belong to the agents. In a narrow window they are shown then in place of the conversation. */
@@ -702,7 +711,7 @@ export class Screen {
     });
     const status: Component = {
       // The agents have cards of their own beside the conversation, so only the space is named then.
-      render: (width) => [stateLine(this.#talk.busy ? "working" : this.#talk.shortening ? "shortening" : undefined, this.#wasSplit ? this.#talk.status.split(" · ")[0]! : this.#talk.status, width)],
+      render: (width) => [stateLine(this.#talk.busy ? "working" : this.#talk.shortening ? "shortening" : undefined, this.#agentsWork, this.#wasSplit ? this.#talk.status.split(" · ")[0]! : this.#talk.status, width)],
       invalidate: () => {},
     };
     // What stands on a small block has an empty column of its own before its text.
@@ -782,6 +791,8 @@ export class Screen {
   }
 
   stop(): void {
+    clearInterval(this.#ticker);
+    this.#ticker = undefined;
     this.#tui.stop();
   }
 
@@ -795,8 +806,19 @@ export class Screen {
     this.#tui.terminal.setProgramStatus(status);
   }
 
+  /** Lets the spinner and the blinking words move while somebody works. A window at rest is not drawn for nothing. */
+  // TEST:ui.test.ts[spinner]
+  #move(): void {
+    const moves = this.#talk.busy || this.#talk.shortening || this.#agentsWork;
+    if (moves === (this.#ticker !== undefined)) return;
+    clearInterval(this.#ticker);
+    // It must not hold the program open.
+    this.#ticker = moves ? setInterval(() => this.#tui.requestRender(), TICK).unref() : undefined;
+  }
+
   /** Brings the window up to date with the conversation. */
   update(): void {
+    this.#move();
     const question = this.#talk.questions[0] ?? this.#own?.question;
     if (this.#card?.question !== question) {
       this.#cardFloat?.hide();
@@ -853,6 +875,7 @@ export class Screen {
   // TEST:ui.test.ts[agents]
   set exchanges(exchanges: Exchange[]) {
     this.#exchanges = exchanges;
+    this.#agentsWork = exchanges.some(({ agent }) => agent.state === "working");
     this.#directed ||= this.#anyAtWork();
     this.#cards.exchanges = exchanges;
     if (this.#whole) {

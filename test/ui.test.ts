@@ -722,3 +722,19 @@ test("update line: the button stands behind the text, and a click finds it at ev
   line.renewal = { version: VERSION, step: "waiting" };
   assert.match(line.render(130).map(stripTerminalSequences).join("\n"), /Plugins The commander starts again to change its plugins\. .*Restarting when done/);
 });
+
+test("spinner: it turns while an agent works, although the commander rests, and stands still afterwards", async (t) => {
+  const { terminal, told, tasks } = open(t);
+  await until(() => told().length > 1, "pi listens");
+  const pictures = () => new Set(terminal.text.match(/[⠋⠙⠹⠸⠼⠴⠦⠧⠇⠏]/g));
+  await sleep(300);
+  assert.equal(pictures().size, 0);
+  const folder = TaskFolder.create(tasks, { role: "coder", title: "Export", folder: "/made-up/shop", models: [{ model: "local/strong" }], since: 1 });
+  folder.note({ kind: "started", pid: process.pid });
+  await until(() => pictures().size >= 5, "the spinner turns");
+  folder.note({ kind: "ended" });
+  await sleep(1500);
+  terminal.written = "";
+  await sleep(500);
+  assert.equal(pictures().size, 0);
+});
