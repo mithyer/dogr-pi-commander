@@ -90,6 +90,31 @@ test("requests: the harmless button is last, and no dialog asks for text", () =>
   assert.deepEqual(talk.entries.at(-1), { kind: "line", text: "No check of c1: small", tone: "info", notice: true });
 });
 
+test("asked: questions of the commander stay open until they are answered, also after a restart", () => {
+  const options = [{ label: "yes\x1b[2J", what: "It\nhappens.", pros: ["good"], cons: [] }, { label: "no", what: "Nothing.", pros: [], cons: [] }];
+  const details = { questions: [{ topic: "time", question: "Now?", options }] };
+  const content = [{ type: "text", text: "The form is open." }];
+  const talk = new Talk();
+  talk.apply({ type: "tool_execution_start", toolName: "ask_user", args: details });
+  assert.deepEqual([talk.entries, talk.asked], [[], []], "nothing is asked before the call was checked");
+  talk.apply({ type: "tool_execution_end", toolName: "ask_user", isError: true, result: { content: [{ type: "text", text: "Two options have the same label." }] } });
+  assert.deepEqual([talk.entries.length, talk.asked.length], [1, 0]);
+  talk.apply({ type: "tool_execution_end", toolName: "ask_user", isError: false, result: { content, details } });
+  assert.deepEqual(talk.entries.at(-1), { kind: "asked", questions: ["Now?"] });
+  assert.deepEqual([talk.asked[0]!.options[0]!.label, talk.asked[0]!.options[0]!.what], ["yes", "It happens."]);
+  // A question that is asked again is there once.
+  talk.apply({ type: "tool_execution_end", toolName: "ask_user", isError: false, result: { content, details } });
+  assert.equal(talk.asked.length, 1);
+  const history = [{ role: "user", content: "do it" }, { role: "toolResult", toolName: "ask_user", content, details, isError: false }];
+  talk.load(history);
+  assert.equal(talk.asked.length, 1);
+  talk.load([...history, { role: "user", content: "yes" }]);
+  assert.deepEqual(talk.asked, []);
+  talk.load(history);
+  talk.clear();
+  assert.deepEqual(talk.asked, []);
+});
+
 test("load: the history of a session is shown again, with what was said meanwhile", () => {
   const talk = new Talk();
   talk.note("The settings are broken.", "error");
@@ -99,7 +124,7 @@ test("load: the history of a session is shown again, with what was said meanwhil
     { role: "toolResult", content: [{ type: "text", text: "Space app" }] },
     news({ task: "c1", role: "coder", title: "both", state: "silent" }),
   ]);
-  assert.deepEqual(talk.entries.map((entry) => (entry.kind === "plan" ? entry.plan : entry.text)), [
+  assert.deepEqual(talk.entries.map((entry) => (entry.kind === "plan" ? entry.plan : entry.kind === "asked" ? "" : entry.text)), [
     "do it",
     "On it.",
     "Looked at the space",

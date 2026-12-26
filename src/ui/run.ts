@@ -272,6 +272,8 @@ export function runUi(
           if (talk.shortening) held.push(text);
           else tell(text);
           screen.update();
+          // It may have been the answer that the terminal was told about.
+          tellStatus();
         },
         stop: () => {
           declineAll();
@@ -325,7 +327,7 @@ export function runUi(
     let agentsWork = false;
     /** Tells the terminal what the commander does now. */
     const tellStatus = () => {
-      if (!ending) status.update(talk.questions[0]?.title, agentsWork);
+      if (!ending) status.update(talk.questions[0]?.title ?? talk.asked[0]?.question, agentsWork);
     };
 
     /** Takes the answers that belong to the settings; tells whether it was one. */

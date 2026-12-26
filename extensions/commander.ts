@@ -17,6 +17,7 @@ import { ANY, type Allowed, grantText } from "../src/grants.ts";
 import { installedPlugins, judgePlugin, listCall, pluginOf } from "../src/plugins.ts";
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
 import { purpose, purposeIn } from "../src/purpose.ts";
+import { ASK_PARAMETERS, ASK_USER, checkQuestions } from "../src/questions.ts";
 import { type Choice, ROLES, type Role, debuggerIncomplete, distinct, isModelName, orderFor, readSettings, settingsFile, settingsText, writeSettings } from "../src/roles.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
 import { differences, snapshot } from "../src/snapshot.ts";
@@ -48,7 +49,7 @@ interface Parts {
 const TOOLS = new Set([
   ...["space_status", "project_facts", "agent_start", "agent_send", "agent_reopen", "agent_answer", "agent_stop", "agent_read", "task_report"],
   ...["worktree_add", "worktree_remove", "branch_add", "branch_switch", "review_skip", "pane_read"],
-  ...["git_commit", "git_push", "git_pull", "tag_add"],
+  ...["git_commit", "git_push", "git_pull", "tag_add", ASK_USER],
 ]);
 
 /** The longest message of a commit or tag. The user has to be able to read it. */
@@ -669,14 +670,15 @@ export default function commander(pi: ExtensionAPI): void {
    * @param name - its name
    * @param description - what the model reads about it
    * @param properties - its parameters; all are needed except those in `optional`
-   * @param run - does the work and returns the text for the model; with `last` the model has nothing to add and is not called again
+   * @param run - does the work and returns the text for the model; with `last` the model has nothing to add and is not called again,
+   * and `details` are for the window
    * @param optional - the names of parameters that may be missing
    */
   const tool = (
     name: string,
     description: string,
     properties: Record<string, object>,
-    run: (parts: Parts, params: any, ctx: ExtensionContext) => Promise<string | { text: string; last: boolean }>,
+    run: (parts: Parts, params: any, ctx: ExtensionContext) => Promise<string | { text: string; last: boolean; details?: object }>,
     optional: string[] = [],
   ) => {
     const required = Object.keys(properties).filter((key) => !optional.includes(key));
@@ -689,8 +691,8 @@ export default function commander(pi: ExtensionAPI): void {
       executionMode: "sequential",
       async execute(_id, params, _signal, _update, ctx) {
         const said = await run(await parts(), params, ctx);
-        const { text, last } = typeof said === "string" ? { text: said, last: false } : said;
-        return { content: [{ type: "text", text }], details: undefined, ...(last ? { terminate: true } : {}) };
+        const { text, last, details } = typeof said === "string" ? { text: said, last: false } : said;
+        return { content: [{ type: "text", text }], details, ...(last ? { terminate: true } : {}) };
       },
     });
   };
@@ -1377,6 +1379,23 @@ export default function commander(pi: ExtensionAPI): void {
       // Told with a question only: that is when the commander decides about a command of the agent.
       const shared = (await writersThere(scope, found.agent.folder)).length;
       return JSON.stringify(shared ? { ...found, shared } : found);
+    },
+  );
+
+  tool(
+    ASK_USER,
+    "Asks the user up to four questions in a form: for each question its options with what happens, what speaks for and against each, and " +
+      "which one you recommend and why. The user can also answer in their own words. Use it for every decision you need, also for a yes " +
+      "to a plan. Ask together what belongs together. Write in the language of the user, and so that somebody who has not followed the " +
+      "work can decide. The form does not wait: your turn ends with it, and the answers come as a message of the user. So do everything " +
+      "that does not need an answer first, and call it last and alone.",
+    ASK_PARAMETERS,
+    async (_parts, params, ctx) => {
+      if (!ctx.hasUI) throw new Error("Nobody sees a form here. Write the question into your answer.");
+      checkQuestions(params.questions);
+      const text = "The form is open. The answers come as a message of the user; until then nothing is agreed.";
+      // The window takes the questions from here, also when it shows the conversation again after a restart.
+      return { text, last: true, details: { questions: params.questions } };
     },
   );
 }

@@ -14,7 +14,8 @@ import { SettingsWindow } from "../src/ui/settings.ts";
 import { TaskFolder } from "../src/tasks.ts";
 import { type Resume, asText, records, runUi } from "../src/ui/run.ts";
 import { SEAT_HUES, bold, ink, onBlock, setTerminalColors } from "../src/ui/colors.ts";
-import { Buttons, Card, Transcript, UpdateLine, leftWidth } from "../src/ui/screen.ts";
+import { Buttons } from "../src/ui/buttons.ts";
+import { Card, Transcript, UpdateLine, leftWidth } from "../src/ui/screen.ts";
 import { Talk } from "../src/ui/talk.ts";
 import { named } from "../src/ui/text.ts";
 import { VERSION } from "../src/version.ts";
@@ -162,6 +163,28 @@ test("window: a question needs a button, a moment after it appeared", async (t) 
   terminal.press("\r");
   await until(() => terminal.text.includes("Thank you."), "pi was answered");
   assert.deepEqual(answers(), [{ type: "extension_ui_response", id: "q1", confirmed: true }]);
+});
+
+test("form: questions of the commander can be put aside, and the answer goes to pi as a text", async (t) => {
+  const { terminal, told, write } = open(t);
+  await until(() => told().length > 1, "pi listens");
+  write("ask me");
+  await until(() => terminal.text.includes("It is tomorrow."), "the form is drawn");
+  assert.deepEqual(terminal.statuses.at(-1), { app: "dgrm", state: "blocked", kind: "question", message: "When is it done?" });
+  await sleep(600);
+  terminal.written = "";
+  terminal.press("\x1b");
+  await until(() => terminal.text.includes("Answer the question (Ctrl+G)"), "a button brings it back");
+  // Meanwhile the box is free, and what is said there does not take the question away.
+  write("hello");
+  await until(() => terminal.text.includes("Heard hello."), "the commander can be talked to");
+  terminal.written = "";
+  terminal.press("\x07");
+  await until(() => terminal.text.includes("It is tomorrow."), "the form is back");
+  terminal.press("\r");
+  await until(() => terminal.text.includes("Heard My answer:"), "pi got the answer");
+  assert.equal(ofType(told, "prompt").at(-1).message, "My answer:\nWhen is it done?\n   → tomorrow");
+  await until(() => terminal.statuses.at(-1)?.state !== "blocked", "nobody is waited for any more");
 });
 
 test("window: the terminal is told what the commander does", async (t) => {

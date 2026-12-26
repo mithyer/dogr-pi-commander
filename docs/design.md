@@ -188,6 +188,7 @@ In a terminal, `dgrm` therefore runs pi with `--mode rpc` as its child and draws
 | Agents | At the right of the conversation (asked, 2026-12-25), see below. |
 | See and plan | `agent_start`, `agent_send` and `agent_reopen` require `saw` and `plan`, which are shown in a frame before the step. |
 | Questions | Every question of plain code (section 8) is a floating window in the middle with buttons, clicked or chosen with the arrows (asked, 2026-12-25: a long one used to push its buttons out of the window). A long text scrolls and the buttons stay. The harmless choice is last; Enter takes it at the start and Escape always does. It takes nothing for a moment after it appeared, and a click beside it is no answer; the wheel there still scrolls the conversation. The parameters of a plugin's call stand below each other, further lines of a text indented, so that no text can pass for another parameter. |
+| Questions of the commander | A form in a floating window (asked, 2026-12-26), one page for each question and, when there are several, one with all answers before they are sent. Each option is a card: what happens, what speaks for it (green) and against it (red) side by side, and for the recommended one a mark and the reason. The keys start there. Enter takes an option, Space ticks where several can be chosen, a digit chooses, and typing begins an answer in the user's own words. A click chooses but never sends; only a button or Enter does. Escape, the cross or a click beside it puts the form aside with everything filled in, and a button below the box (Ctrl+G) brings it back. A question of plain code covers it. See section 5. |
 | Box | Plain text, in a frame. A single word behind a slash is a command of the window (below); a text that only begins with one, such as a path, goes to the commander with a space before it, so that no command of pi runs. |
 | Keys and buttons | Below the box stand only the buttons that something can be done with right now. Escape stops the run; Ctrl+O opens the settings; Ctrl+T goes to the agents and back, and Shift with the arrows moves the line there; Ctrl+C closes at the second press and Ctrl+D on an empty box. |
 | Commands | Asked on 2026-12-25 in place of the buttons for a new conversation, the models and the plugins. A slash in the empty box lists them. `/new`, `/resume`, `/compact`, `/setting` and `/stop`; see below. |
@@ -378,7 +379,22 @@ kept outside the repository.
 | `git_pull` | Fetches, and moves the branch forward when that needs no merge (below) | `shell exec` with fixed commands | yes |
 | `tag_add` | Makes a tag with a message; none is ever moved | `shell exec` with a fixed command | yes |
 
-It asks the user by simply writing in its own pane, so there is no tool for that.
+| `ask_user` | Opens the form with up to four questions, each with options, what speaks for and against them, and the advice (below) | none | no |
+
+### Questions of the commander (asked, 2026-12-26)
+
+A question in the middle of a text was easy to miss and left the user to work out what each answer would mean. The model on which this is
+built is the extension `rpiv-ask-user-question`; what differs:
+
+- **Nobody waits.** `ask_user` checks the questions and ends the turn. The window takes them from the result of the tool, and the answers go back
+  as a message of the user. A dialog of pi would hold the commander still, and an agent that waits for a permission is refused after ten
+  minutes.
+- **The form survives.** Questions belong to the conversation: after a restart they are open again unless the user wrote something after
+  them. While the window runs, a text in the box does not close the form. New questions become further pages, and one that is asked again
+  replaces the old one.
+- **Silence is no yes.** A question without an answer is sent as "no answer: decide yourself, but take this for no permission".
+- The form replaces no question of plain code (section 8): an answer in it allows nothing that plain code asks about.
+- The parts are `src/questions.ts` (what is checked, and how the answers are written) and `src/ui/form.ts` (the window).
 
 ### Git steps of the commander (asked, 2026-12-26)
 

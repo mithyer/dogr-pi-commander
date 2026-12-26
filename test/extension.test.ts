@@ -26,9 +26,21 @@ test("lock: only the tools of the commander may run", async () => {
   assert.deepEqual([...tools.keys()], [
     ...["space_status", "project_facts", "agent_start", "worktree_add", "worktree_remove", "branch_add", "branch_switch"],
     ...["git_commit", "git_push", "git_pull", "tag_add", "review_skip"],
-    ...["agent_send", "agent_reopen", "agent_answer", "agent_stop", "agent_read", "pane_read", "task_report"],
+    ...["agent_send", "agent_reopen", "agent_answer", "agent_stop", "agent_read", "pane_read", "task_report", "ask_user"],
   ]);
   for (const toolName of tools.keys()) assert.equal(await ask({ toolName }), undefined, toolName);
+});
+
+test("ask_user: the questions go to the window, and the turn ends without waiting", async (t) => {
+  const { tools, ctx } = await inSpace(t, {});
+  const option = (label: string) => ({ label, what: "It happens.", pros: ["good"], cons: [] });
+  const questions = [{ topic: "time", question: "Now?", options: [option("yes"), option("no")] }];
+  const ask = (params: object, ui: object = { ...ctx, hasUI: true }) => tools.get("ask_user").execute("1", params, undefined, undefined, ui);
+  const { content, details, terminate } = await ask({ questions });
+  assert.match(content[0].text, /until then nothing is agreed/);
+  assert.deepEqual([details, terminate], [{ questions }, true]);
+  await assert.rejects(ask({ questions: [...questions, ...questions] }), /there twice/);
+  await assert.rejects(ask({ questions }, ctx), /Write the question into your answer/);
 });
 
 test("plugins: the user allows what a plugin of the commander does, and nobody allows a push", async (t) => {

@@ -41,9 +41,11 @@ import {
   onBlock,
   setTerminalColors,
 } from "./colors.ts";
+import { Buttons } from "./buttons.ts";
 import { type Command, CommandList, typed } from "./commands.ts";
 import type { Exchange } from "./exchange.ts";
-import { FRAME, Inset, buttonText, frame, pill, thumbStyle } from "./frame.ts";
+import { Form } from "./form.ts";
+import { FRAME, Inset, frame, pill, thumbStyle } from "./frame.ts";
 import { logo } from "./logo.ts";
 import { SessionsWindow } from "./sessions.ts";
 import { VERSION } from "../version.ts";
@@ -138,58 +140,6 @@ function stateLine(doing: string | undefined, agentsWork: boolean, status: strin
 
 /** Tells whether the side with the agents shows an entry of the conversation, too. */
 const isBeside = (entry: Entry) => (entry.kind === "news" || entry.kind === "line") && entry.beside === true;
-
-/** A row of buttons, which goes on in the next line when they do not fit beside each other. */
-export class Buttons implements Component {
-  /** The button that Enter presses. */
-  chosen = 0;
-  labels: string[];
-  /** The colors of the buttons; grey where none is given. */
-  hues: (Hue | undefined)[] = [];
-  /** Called with the number of the pressed button. */
-  #press: (at: number) => void;
-  /** Whether the chosen button is shown as such. */
-  #showsChosen: boolean;
-  /** Where each button was drawn: line, first column and the column behind it. */
-  #places: { y: number; from: number; to: number }[] = [];
-
-  constructor(labels: string[], press: (at: number) => void, showsChosen = true) {
-    this.labels = labels;
-    this.#press = press;
-    this.#showsChosen = showsChosen;
-  }
-
-  render(width: number): string[] {
-    this.#places = [];
-    let column = 0;
-    const lines: string[] = [""];
-    this.labels.forEach((label, at) => {
-      const text = truncateToWidth(buttonText(label, this.hues[at], this.#showsChosen && at === this.chosen), width);
-      const size = visibleWidth(text);
-      if (column && column + 1 + size > width) {
-        lines.push("");
-        column = 0;
-      } else if (column) {
-        lines[lines.length - 1] += " ";
-        column++;
-      }
-      this.#places.push({ y: lines.length - 1, from: column, to: column + size });
-      column += size;
-      lines[lines.length - 1] += text;
-    });
-    return lines;
-  }
-
-  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
-    if (event.type !== "click" || event.button !== "left") return undefined;
-    const at = this.#places.findIndex((place) => place.y === event.y && event.x >= place.from && event.x < place.to);
-    if (at < 0) return undefined;
-    this.#press(at);
-    return { handled: true };
-  }
-
-  invalidate(): void {}
-}
 
 /** Says in one line that another version can take over, with the button for it right behind. Both are red, so that it is not overlooked. */
 // TEST:ui.test.ts[update line]
@@ -396,6 +346,8 @@ function draw(entry: Entry, width: number): readonly string[] {
       return new Markdown(entry.text, BAR, 0, MARKDOWN).render(width);
     case "plan":
       return frame("violet", [...point("Sees", entry.saw), ...point("Plan", entry.plan)], width);
+    case "asked":
+      return frame("violet", entry.questions.flatMap((each) => marked(`${bold(ink("violet")("Asks"))}  `, each, Math.max(1, width - FRAME))), width);
     case "news":
       return block(SENSES[entry.sense], wrapTextWithAnsi(named(entry.text), inner), width);
     case "line": {
@@ -633,6 +585,12 @@ export class Screen {
   #card?: Card;
   /** Hides its window. */
   #cardFloat?: OverlayHandle;
+  /** The questions of the commander while they are open, and what hides them. */
+  #form?: Form;
+  #formFloat?: OverlayHandle;
+  /** Whether the user put the form aside, and whether it was shown when the window was brought up to date last. */
+  #formAside = false;
+  #formWasShown = false;
   /** Tells whether the agents stand beside the conversation, in a window of this width or as it is now. */
   readonly #split: (width?: number) => boolean;
   /** Moves the line between the sides by some columns. */
@@ -663,6 +621,11 @@ export class Screen {
           this.#steps.clickBeside();
           this.update();
         }
+        return event.type !== "wheel";
+      }
+      if (this.#formShown) {
+        // Nothing is lost: the form keeps what was filled in.
+        if (event.type === "click") this.#putAside();
         return event.type !== "wheel";
       }
       if (!this.#whole || this.#float?.isHidden()) return false;
@@ -825,9 +788,12 @@ export class Screen {
       this.#card = question && new Card(question, (choice) => this.#answer(question, choice), this.#highest);
       this.#cardFloat = this.#card && this.#showFloat(this.#card, (most) => this.#card?.width(most) ?? most);
     }
+    this.#updateForm();
     const { renewal } = this;
+    const open = this.#form && !this.#formShown ? this.#talk.asked.length : 0;
     const split = (this.#wasSplit = this.#split());
     const buttons: { label: string; hue?: Hue; press: () => void }[] = [
+      ...(open ? [{ label: `${open > 1 ? `Answer ${open} questions` : "Answer the question"} (Ctrl+G)`, hue: "violet" as const, press: () => this.#openForm() }] : []),
       ...(this.#talk.busy ? [{ label: "Stop (Esc)", hue: "red" as const, press: () => this.#actions.stop() }] : []),
       ...(this.#exchanges.length && !split ? [{ label: "Agents (Ctrl+T)", press: () => this.#goToAgents() }] : []),
     ];
@@ -853,7 +819,8 @@ export class Screen {
     this.#head.text = () => `${bold("Agents")}  ${grey(hint)}`;
     // A question floats above whatever is shown and gets the keys.
     const steps = this.#card ? undefined : this.#steps;
-    const floats = this.#whole !== undefined && !this.#steps && !this.#card;
+    const form = this.#formShown ? this.#form : undefined;
+    const floats = this.#whole !== undefined && !this.#steps && !this.#card && !form;
     if (this.#whole) {
       const { order } = this.#cards;
       this.#whole.place = `${order.indexOf(this.#whole.exchange.agent.task) + 1} of ${order.length}`;
@@ -862,9 +829,52 @@ export class Screen {
     this.#float?.setHidden(!floats);
     // Hidden behind a question, too: a click beside the question must not press anything there.
     this.#stepsFloat?.setHidden(!steps);
+    this.#formFloat?.setHidden(!form);
     this.#tui.setLayoutRoot(keys && !split ? this.#agents : this.#main);
-    this.#tui.setFocus(this.#card ?? steps ?? (floats ? this.#whole! : keys ? this.#cards : this.#editor));
+    this.#tui.setFocus(this.#card ?? steps ?? form ?? (floats ? this.#whole! : keys ? this.#cards : this.#editor));
     this.#tui.requestRender();
+  }
+
+  /** Whether the form is to be seen. The questions of the program and the settings cover it until they are gone. */
+  get #formShown(): boolean {
+    return this.#form !== undefined && !this.#formAside && !this.#card && !this.#steps;
+  }
+
+  /** Opens the form for new questions of the commander and closes it when none is left. */
+  // TEST:ui.test.ts[form]
+  #updateForm(): void {
+    const { asked } = this.#talk;
+    if (!asked.length) {
+      this.#formFloat?.hide();
+      this.#form = this.#formFloat = undefined;
+    } else {
+      if (!this.#form) {
+        const send = (text: string) => {
+          this.#talk.asked = [];
+          this.#actions.say(text);
+        };
+        this.#form = new Form({ send, later: () => this.#putAside() }, this.#highest);
+        this.#formFloat = this.#showFloat(this.#form, (most) => most);
+      }
+      if (this.#form.take(asked)) this.#formAside = false;
+    }
+    const shown = this.#formShown;
+    // It comes up below something that was just closed, perhaps with a key that is pressed once more.
+    if (shown && !this.#formWasShown) this.#form!.arm();
+    this.#formWasShown = shown;
+  }
+
+  /** Puts the form aside. A button below the box brings it back. */
+  #putAside(): void {
+    this.#formAside = true;
+    this.update();
+  }
+
+  /** Shows the form again. The user asked for it, so it takes keys at once. */
+  #openForm(): void {
+    this.#formAside = false;
+    this.#formWasShown = this.#formShown;
+    this.update();
   }
 
   /**
@@ -1075,6 +1085,10 @@ export class Screen {
       if (!matchesKey(data, Key.ctrl("c")) && !settings) return undefined;
       this.#closeSteps();
     } else if (settings && !this.#card) this.#showSettings();
+    else if (this.#formShown) {
+      if (!matchesKey(data, Key.ctrl("c")) && !matchesKey(data, Key.ctrl("g"))) return undefined;
+      this.#putAside();
+    } else if (this.#form && !this.#card && matchesKey(data, Key.ctrl("g"))) this.#openForm();
     else if ((this.#atAgents || this.#whole) && !this.#card) {
       const line = this.#wasSplit && !this.#whole;
       // As on the pages: every other key belongs to what is shown.

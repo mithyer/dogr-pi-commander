@@ -49,6 +49,12 @@ process.stdin.on("data", (piece) => {
     else if (record.type === "extension_ui_response") say("Thank you.");
     else if (record.type === "prompt" && record.message === "ask") {
       send({ type: "extension_ui_request", id: "q1", method: "confirm", title: "New branch", message: "Switch anyway?" });
+    } else if (record.type === "prompt" && record.message === "ask me") {
+      const option = (label) => ({ label, what: `It is ${label}.`, pros: ["good"], cons: ["bad"] });
+      const details = { questions: [{ topic: "time", question: "When is it done?", options: [option("today"), { ...option("tomorrow"), recommended: "There is time." }] }] };
+      send({ type: "agent_start" });
+      send({ type: "tool_execution_end", toolName: "ask_user", isError: false, result: { content: [{ type: "text", text: "The form is open." }], details } });
+      send({ type: "agent_settled" });
     } else if (record.type === "prompt" && record.message.startsWith("/")) {
       // A command of an extension; it is no run.
       send({ type: "response", command: "prompt", success: true });

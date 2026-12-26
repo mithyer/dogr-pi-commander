@@ -1,6 +1,7 @@
 // What the user and the commander have said, built from the records of `pi --mode rpc`. No terminal is touched here.
 
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { ASK_USER, type Asked } from "../questions.ts";
 
 /** How urgent a line is. */
 export type Tone = "info" | "warning" | "error";
@@ -14,6 +15,8 @@ export type Entry =
   | { kind: "commander"; text: string }
   /** What the commander sees and whom it gives what, said when it hands out work. */
   | { kind: "plan"; saw: string; plan: string }
+  /** Questions of the commander, which the user answers in the form. */
+  | { kind: "asked"; questions: string[] }
   /** What happened to an agent. `beside` marks what the side with the agents shows, too. */
   | { kind: "news"; text: string; sense: Sense; beside?: true }
   /** A step, an answer or a notice. `notice` marks those that the history of pi does not hold, `beside` is as with news. */
@@ -49,6 +52,24 @@ export function clean(text: unknown): string {
 /** The steps that show in the block of the agent. */
 const BESIDE = new Set(["agent_start", "agent_send", "agent_reopen", "agent_answer", "agent_stop"]);
 
+/** Makes a question of the commander safe to draw. Each text is one line: a further one could look like another part of the form. */
+function cleanAsked({ topic, question, background, several, options }: Asked): Asked {
+  const line = (text: unknown) => clean(text).replace(/\s+/g, " ");
+  return {
+    topic: line(topic),
+    question: line(question),
+    ...(background ? { background: line(background) } : {}),
+    ...(several ? { several } : {}),
+    options: options.map(({ label, what, pros, cons, recommended }) => ({
+      label: line(label),
+      what: line(what),
+      pros: pros.map(line),
+      cons: cons.map(line),
+      ...(recommended ? { recommended: line(recommended) } : {}),
+    })),
+  };
+}
+
 /** The first line of a text. */
 export const firstLine = (text: string) => text.split("\n", 1)[0]!;
 
@@ -82,8 +103,8 @@ function step(name: string, args: PiRecord): string | undefined {
     git_pull: "Getting the news of the remote",
     tag_add: `Making the tag ${clean(args.name)}`,
   };
-  // The program says itself why a check is left out.
-  if (name === "review_skip") return undefined;
+  // The program says itself why a check is left out, and the questions stand in the conversation once they are asked.
+  if (name === "review_skip" || name === ASK_USER) return undefined;
   return steps[name] ?? clean(name).replaceAll("_", " ");
 }
 
@@ -94,6 +115,8 @@ export class Talk {
   entries: Entry[] = [];
   /** The questions that wait; the first one is shown. */
   questions: Question[] = [];
+  /** The questions of the commander that are open. It does not wait for them: the answers are a message of the user. */
+  asked: Asked[] = [];
   /** What runs in the space, as the extension tells it. */
   status = "";
   /** What stands under the logo: the version, the model and the folder. */
@@ -133,7 +156,7 @@ export class Talk {
         this.#called(record.toolName, record.args ?? {});
         break;
       case "tool_execution_end":
-        this.#result(record.result, record.isError);
+        this.#result(record.result, record.isError, record.toolName);
         break;
       case "auto_retry_start":
         this.#notice("The model did not answer; trying again.", "warning");
@@ -159,13 +182,18 @@ export class Talk {
     // Notices are not part of the history: those that came in meanwhile stay.
     const notices = this.entries.filter((entry) => entry.kind === "line" && entry.notice);
     this.entries = [];
+    this.asked = [];
     this.#growing = undefined;
     for (const message of messages) {
-      if (message.role === "user") this.said(textOf(message.content));
+      if (message.role === "user") {
+        this.said(textOf(message.content));
+        // Whatever the user said after a question, the conversation went on from there.
+        this.asked = [];
+      }
       else if (message.role === "assistant") {
         this.#message(message);
         for (const part of message.content ?? []) if (part.type === "toolCall") this.#called(part.name, part.arguments ?? {});
-      } else if (message.role === "toolResult") this.#result(message, message.isError);
+      } else if (message.role === "toolResult") this.#result(message, message.isError, message.toolName);
       else this.#message(message);
     }
     this.entries.push(...notices);
@@ -196,6 +224,7 @@ export class Talk {
   /** Forgets the conversation, for a new one. */
   clear(): void {
     this.entries = [];
+    this.asked = [];
     this.#growing = undefined;
   }
 
@@ -236,8 +265,16 @@ export class Talk {
     this.#growing = undefined;
   }
 
-  /** Shows a tool call that did not do what it was called for. */
-  #result(result: PiRecord | undefined, failed: boolean): void {
+  /** Shows a tool call that did not do what it was called for, and opens the questions of one that asks the user. */
+  // TEST:talk.test.ts[asked]
+  #result(result: PiRecord | undefined, failed: boolean, name?: string): void {
+    if (name === ASK_USER && !failed && Array.isArray(result?.details?.questions)) {
+      const fresh = (result.details.questions as Asked[]).map(cleanAsked);
+      // Asked again, a question takes the place of its older self.
+      this.asked = [...this.asked.filter(({ question }) => !fresh.some((each) => each.question === question)), ...fresh];
+      this.entries.push({ kind: "asked", questions: fresh.map(({ question }) => question) });
+      return;
+    }
     const text = clean(textOf(result?.content));
     if (failed || /^Not [a-z]+:/.test(text)) this.entries.push({ kind: "line", text: firstLine(text), tone: "warning" });
   }
