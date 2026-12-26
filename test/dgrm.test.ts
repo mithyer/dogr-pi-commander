@@ -50,6 +50,7 @@ test("dgrm: claims the space, starts pi locked down, refuses a second one, and g
     assert.equal(pi.args[pi.args.indexOf("--session-dir") + 1], conversationsPlace(r.env, key));
     assert.deepEqual([pi.machine, pi.space], ["local", "sp-home"]);
     assert.equal(holder(r).token, pi.token);
+    assert.equal(pi.cache, "long", "its cache outlasts the time it waits for an agent");
 
     const second = await start({ ...r.env, HC_TERMINAL_ID: "t2" }).ended;
     assert.equal(second.code, 1);
@@ -69,9 +70,10 @@ test("dgrm: takes over after a commander that was killed", async () => {
   try {
     const settings = join(r.dir, "settings.json");
     writeFileSync(settings, JSON.stringify({ templates: [{ id: "m1", model: "a/first" }, { id: "m2", model: "a/second" }], roles: { commander: { main: "m1", backup: "m2" } } }));
-    const first = start({ ...r.env, DOGR_COMMANDER_CONFIG: settings });
+    const first = start({ ...r.env, DOGR_COMMANDER_CONFIG: settings, PI_CACHE_RETENTION: "short" });
     const pi = await piOf(r);
     assert.deepEqual(pi.args.slice(-2), ["--model", "a/first"]);
+    assert.equal(pi.cache, "short", "what the user set stays");
     first.child.kill("SIGKILL");
     writeFileSync(join(r.dir, "stop"), "0");
     await first.ended;

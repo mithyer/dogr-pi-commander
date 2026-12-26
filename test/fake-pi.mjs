@@ -8,9 +8,9 @@ if (process.argv.includes("--version")) {
   process.stdout.write(`${process.env.FAKE_PI_VERSION ?? "1.11.0"}\n`);
 } else {
   const dir = process.env.FAKE_DIR;
-  const { DOGR_COMMANDER_SPACE: space, DOGR_COMMANDER_MACHINE: machine, DOGR_COMMANDER_TOKEN: token } = process.env;
+  const { DOGR_COMMANDER_SPACE: space, DOGR_COMMANDER_MACHINE: machine, DOGR_COMMANDER_TOKEN: token, PI_CACHE_RETENTION: cache } = process.env;
   // The test reads this file as soon as it is there, so it has to be whole then.
-  writeFileSync(join(dir, "pi.part"), JSON.stringify({ args: process.argv.slice(2), space, machine, token }));
+  writeFileSync(join(dir, "pi.part"), JSON.stringify({ args: process.argv.slice(2), space, machine, token, cache }));
   renameSync(join(dir, "pi.part"), join(dir, "pi.json"));
   const timer = setInterval(() => {
     // A test that failed removes its folder without saying stop; this must not stay behind and hold the run open.

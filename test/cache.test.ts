@@ -1,0 +1,59 @@
+import assert from "node:assert/strict";
+import { mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
+import { test } from "node:test";
+import worker from "../extensions/worker.ts";
+import { nameSession, withSession } from "../src/cache.ts";
+import { TASK_VAR, TaskFolder } from "../src/tasks.ts";
+import { load } from "./space.ts";
+
+const SESSION = "019b0000-1111-7222-8333-444455556666";
+const GATEWAY = { api: "anthropic-messages", provider: "made-up" };
+
+/** The name in a request, or undefined when nothing was added. */
+const nameIn = (request: object | undefined) => (request as { metadata?: { user_id?: string } } | undefined)?.metadata?.user_id;
+
+test("withSession: a request to a gateway names its session, always in the same way", () => {
+  const payload = { model: "m", messages: [{ role: "user", content: "a" }] };
+  const request = withSession(payload, SESSION, GATEWAY);
+  // What sub2api looks for (`legacyUserIDRegex`). Letters, digits, `-` and `_` only, which stricter services ask for.
+  assert.match(nameIn(request)!, new RegExp(`^user_[a-f0-9]{64}_account__session_${SESSION}$`));
+  assert.deepEqual({ ...request, metadata: undefined }, { ...payload, metadata: undefined }, "the rest is as it was");
+  assert.equal("metadata" in payload, false, "pi's own request is not changed");
+  const later = withSession({ ...payload, messages: [...payload.messages, { role: "user", content: "b" }] }, SESSION, GATEWAY);
+  assert.equal(nameIn(later), nameIn(request));
+  assert.notEqual(nameIn(withSession(payload, SESSION.replace("6666", "7777"), GATEWAY)), nameIn(request));
+});
+
+test("withSession: any other request stays as it is", () => {
+  for (const model of [undefined, { api: "openai-responses", provider: "made-up" }, { ...GATEWAY, provider: "anthropic" }, { ...GATEWAY, provider: "github-copilot" }]) {
+    assert.equal(withSession({}, SESSION, model), undefined);
+  }
+  assert.equal(withSession({ metadata: { user_id: "own" } }, SESSION, GATEWAY), undefined);
+  assert.equal(withSession({}, "made up", GATEWAY), undefined);
+  for (const payload of [undefined, null, "text"]) assert.equal(withSession(payload, SESSION, GATEWAY), undefined);
+  assert.ok(nameIn(withSession({ metadata: {} }, SESSION, GATEWAY)));
+});
+
+test("nameSession: the commander and its agents name their session", async (t) => {
+  // The extension of an agent asks for its task as soon as it is loaded.
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-cache-"));
+  const before = process.env[TASK_VAR];
+  process.env[TASK_VAR] = TaskFolder.create(dir, { role: "coder", title: "made-up task", folder: dir, models: [{ model: "made/up", thinking: "off" }], since: 1 }).path;
+  t.after(() => {
+    if (before === undefined) delete process.env[TASK_VAR];
+    else process.env[TASK_VAR] = before;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  const ctx = { model: GATEWAY, sessionManager: { getSessionId: () => SESSION } };
+  /** Collects the handlers of an extension, which may only listen while it is loaded. */
+  const listen = (extension: (pi: any) => void) => {
+    const handlers = new Map<string, any>();
+    extension(new Proxy({}, { get: (_pi, name) => (name === "on" ? (event: string, run: any) => handlers.set(event, run) : () => undefined) }));
+    return handlers;
+  };
+  for (const handlers of [listen(nameSession), listen(worker), load().handlers]) {
+    assert.ok(nameIn(await handlers.get("before_provider_request")({ payload: {} }, ctx)));
+  }
+});

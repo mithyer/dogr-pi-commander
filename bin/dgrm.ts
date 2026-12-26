@@ -6,6 +6,7 @@ import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
 import { fileURLToPath } from "node:url";
 import { findBridge, isAntigravity } from "../src/antigravity.ts";
+import { RETENTION_VAR } from "../src/cache.ts";
 import { type Claim, claimSpace, releaseSpace } from "../src/claim.ts";
 import { processRuns } from "../src/crew.ts";
 import { OLDEST_PI, RENEWED_VAR, handOver, isSupportedPi, piArguments, withPreferred } from "../src/launch.ts";
@@ -210,7 +211,14 @@ async function main(extra: string[]): Promise<number> {
           }
         : {}),
     };
-    const env = { ...handOver(scope.home, mine.token), ...bridge?.env, ...(left?.renewed ? { [RENEWED_VAR]: "1" } : {}) };
+    const env = {
+      ...handOver(scope.home, mine.token),
+      ...bridge?.env,
+      ...(left?.renewed ? { [RENEWED_VAR]: "1" } : {}),
+      // The commander waits for its agents and for the user, mostly longer than the five minutes that are usual. An agent works without
+      // such breaks, and for it the higher price of writing would not pay; this variable does not reach it.
+      [RETENTION_VAR]: process.env[RETENTION_VAR] ?? "long",
+    };
     status = await run(program, args, env, undefined, resume, tasksPlace(process.env, scope.key));
   } finally {
     leave();

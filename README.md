@@ -104,6 +104,9 @@ An agent's tab is started by the backend of your space, not by your shell. The c
 `PI_CODING_AGENT_DIR`, because every user of the computer can read a command line. So a key that you exported only in the shell
 where you ran `dgrm` does not reach the agents: log in with `/login` in pi, or set it where the backend starts.
 
+The commander keeps its prompt cache for an hour where the provider offers that, because it waits for its agents. Set
+`PI_CACHE_RETENTION=short` before you start `dgrm` if you do not want that.
+
 The coder commits on the branch that is checked out, or on a new one the commander agreed on with you. Tasks that change files at the
 same time get a worktree each, except the first: a folder `~/.dogr/worktrees/<repository>/<branch>` with a branch of its own. The
 commander asks before such a branch is merged and removes the folder afterwards; the branch stays.

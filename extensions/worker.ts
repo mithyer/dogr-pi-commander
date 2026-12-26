@@ -3,6 +3,7 @@
 
 import { dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { nameSession } from "../src/cache.ts";
 import { FROM_COMMANDER } from "../src/conversation.ts";
 import { agentTools, judge } from "../src/guard.ts";
 import { installedPlugins, judgePlugin, pluginOf } from "../src/plugins.ts";
@@ -75,6 +76,7 @@ const REPORT_PARAMETERS = {
  */
 // TEST:worker.test.ts
 export default function worker(pi: ExtensionAPI): void {
+  nameSession(pi);
   const path = process.env[TASK_VAR];
   if (!path) throw new Error("This extension belongs to an agent of the commander.");
   const folder = new TaskFolder(path);

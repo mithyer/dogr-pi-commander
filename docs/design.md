@@ -327,6 +327,28 @@ Version 0.1.0 has no button and lay in the folder itself; its files stay there. 
 damaged version is refused, a good one takes over with the same process id, and the old folders are gone. Not checked: the change with
 a real model and real agents.
 
+### The prompt cache (asked, 2026-12-26)
+
+What a model has read once costs a tenth when it is still in the cache. Two things threw it away (`src/cache.ts`):
+
+- **No name for the session.** A gateway that shares its requests among several accounts keeps a session on one account, because a cache
+  belongs to an account. sub2api takes the session from `metadata.user_id`; without it, it goes by the text of the message that is marked
+  for the cache, and that is a new one after every line of the user. pi can send this field but never fills it in (earendil-works/pi#11821,
+  closed without an answer), and its header `x-session-affinity` is not read there. So the commander and its agents add the name to
+  requests of the kind `anthropic-messages`, except to Anthropic itself and GitHub Copilot, which need none. The name is made from
+  the id of pi's session only and tells nothing about the person or the computer. A name that is already there stays.
+  **Checked** with 16 sessions at the same time through such a gateway, 72 later calls each: 8 of them found nothing cached without a
+  name, none with it.
+- **The commander waits longer than five minutes** for its agents and for the user, and by then the usual cache is gone: 44 of 45 such
+  breaks lost all of it. `dgrm` therefore starts its pi with `PI_CACHE_RETENTION=long` (one hour), unless the user set the variable.
+  Writing costs more then. By the recorded sessions the commander gets 7% cheaper; agents work without such breaks and would get
+  16% dearer, so they keep the five minutes.
+
+The price: agents with the same prompt could share an account, and its cache, before; with a name each they may not.
+
+A planner as a fork of the commander's conversation was looked at for the same reason and dropped. A cache is found only with the same
+tools and the same system prompt, and the commander must not have the tools of an agent.
+
 ## 4. Scope (proposed)
 
 In Dogr a worktree is a space of its own. "Only its space" and "works with worktrees" therefore need one definition:

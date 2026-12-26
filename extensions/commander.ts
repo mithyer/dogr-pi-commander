@@ -6,6 +6,7 @@ import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { nameSession } from "../src/cache.ts";
 import { holdsSpace } from "../src/claim.ts";
 import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, usualAgentDir } from "../src/conversation.ts";
 import { type AgentFacts, Crew, type News } from "../src/crew.ts";
@@ -263,6 +264,7 @@ export function tell({ agent, outcome, late, question, unchecked, discarded, tou
  */
 // TEST:extension.test.ts[lock, unclaimed]
 export default function commander(pi: ExtensionAPI): void {
+  nameSession(pi);
   /** The space and its agents, once the claim was checked; every tool waits for it. */
   let opened: Promise<Parts> | undefined;
   /** Looks for news while the session is open. */
