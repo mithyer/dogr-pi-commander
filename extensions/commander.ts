@@ -77,6 +77,7 @@ const NEWS_TEXT: Record<AgentFacts["state"], string> = {
   stopped: "was interrupted",
   error: "stopped because its model failed",
   user: "finished something the user asked it directly",
+  unreported: "stopped again after the user typed into its pane; your last instruction still has no report",
   working: "is working",
   gone: "is gone: its pi was closed",
 };

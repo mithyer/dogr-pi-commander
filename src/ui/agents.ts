@@ -44,6 +44,7 @@ const RESTS: Partial<Record<Exchange["agent"]["state"], string>> = {
   stopped: "interrupted",
   error: "model failed",
   user: "with you",
+  unreported: "no report",
   gone: "closed",
 };
 

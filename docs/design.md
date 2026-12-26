@@ -492,6 +492,11 @@ talk -> goal and acceptance -> user agrees -> plan -> code -> check -> report
   limit of failures.
 - **The user wins.** An instruction waits while a run the user began is going on. After the user typed into a pane, the commander asks
   before it instructs, interrupts or closes that agent. What the commander's own instruction led to is still told.
+- **What the user lets go on still belongs to the instruction.** While the last instruction has no report (the agent was interrupted, its
+  model failed, or it stopped without one), a run the user begins there may finish it: `report` is accepted, what the run changes is
+  noted, and the commander hears when it ends, with a report or without. Without one it counts as neither done nor failed, because the
+  user may only have asked something. Nothing is done by itself in such a run: no other model, no reminder. Once the report is in, or
+  in another conversation opened in that pane, what the user types is theirs alone and wakes nobody.
 - **Nothing is said to an interrupted run.** The next order waits until the run is over.
 - **A message pi cannot send** (no login, no model) shows only in the pane, so a run that does not begin within 20 seconds counts as
   an error of the model.

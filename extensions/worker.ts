@@ -8,7 +8,7 @@ import { agentTools, judge } from "../src/guard.ts";
 import { installedPlugins, judgePlugin, pluginOf } from "../src/plugins.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
-import { type Answer, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder } from "../src/tasks.ts";
+import { type Answer, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder, owesReport } from "../src/tasks.ts";
 import { useVersion } from "../src/version.ts";
 import { oneLine } from "../src/world.ts";
 
@@ -36,6 +36,11 @@ const REMINDER =
 
 /** Sent to the next model after one failed. The work so far stays in the session, so it only has to go on. */
 const GO_ON = `${FROM_COMMANDER}\nThe model before you failed. Go on with the last instruction where it stopped. Look at what is already there first.`;
+
+/** Goes along with what the user types while an instruction has no report yet. Only the model can tell a question from a "go on". */
+const STILL_OWED =
+  "[note of dgrm, not a message of the user] The last instruction of the commander has no report yet. If the user lets you go on with " +
+  "it, finish it and then call the tool `report`. If the user only asks or wants something else, answer here without `report`.";
 
 /** The parameters of the tool `report`; the same fields as {@link Report}. */
 const REPORT_PARAMETERS = {
@@ -82,6 +87,8 @@ export default function worker(pi: ExtensionAPI): void {
   let busy = false;
   /** Who began the current run. */
   let by: "commander" | "user" = "commander";
+  /** Whether the user began the current run while an instruction still had no report: the run may finish that work. */
+  let owed = false;
   /** Whether the current run handed in a report. */
   let reported = false;
   /** Whether the agent was already asked for its report in this run. */
@@ -179,12 +186,13 @@ export default function worker(pi: ExtensionAPI): void {
   /** Starts to count a run anew. */
   const begin = (who: typeof by) => {
     by = who;
+    owed = who === "user" && owesReport(folder.notes(), folder.orders());
     reported = false;
     reminded = false;
     error = undefined;
   };
 
-  /** Notes what the folder holds before a run on an instruction, so that nobody has to take the agent's word for what it changed. */
+  /** Notes what the folder holds before a run on an instruction, or one that may go on with it, so that nobody has to take the agent's word for what it changed. */
   const lookBefore = () => {
     // A planner writes only its plan, which lies outside of the project. What it is allowed to change is noted call by call.
     before = task.role === "planner" ? undefined : snapshot(task.folder);
@@ -274,7 +282,7 @@ export default function worker(pi: ExtensionAPI): void {
       // Unless an order to stop or to close follows, which takes the waiting instruction with it.
       const cancelled = waits && orders.slice(index + 1).some((later) => later.kind !== "instruction");
       if (waits && !cancelled) return;
-      folder.note({ kind: "took", order: index, at: Date.now() });
+      folder.note({ kind: "took", order: index, at: Date.now(), ...(cancelled ? { dropped: true as const } : {}) });
       if (cancelled) {
         dropped = true;
       } else if (order.kind === "end") {
@@ -337,8 +345,15 @@ export default function worker(pi: ExtensionAPI): void {
     if (!busy) begin("user");
   });
 
+  pi.on("before_agent_start", async () => {
+    if (by === "user" && owed) return { message: { customType: "still-owed", content: STILL_OWED, display: false } };
+  });
+
   pi.on("agent_start", async () => {
     starting = undefined;
+    // Not before the run is sure to begin: a note without its counterpart would count as a change that nobody knows. One is there
+    // already when the user typed in the moment between an instruction and its run.
+    if (!busy && by === "user" && owed && !before) lookBefore();
     if (!busy) folder.note({ kind: "busy", by });
     busy = true;
   });
@@ -368,8 +383,10 @@ export default function worker(pi: ExtensionAPI): void {
       pi.sendUserMessage(text);
     };
     if (reported) return rest("report");
-    if (by === "user") return rest("user");
+    if (by === "user" && !owed) return rest("user");
     if (aborted) return rest("stopped");
+    // The user is there, so nothing is done by itself: no other model, and no reminder after what may have been only a question.
+    if (by === "user") return error ? rest("error", error) : rest("unreported");
     // pi tried again on its own before this, so the model or its provider really is of no use now.
     if (error && (await nextModel(ctx))) {
       begin("commander");
@@ -443,8 +460,9 @@ export default function worker(pi: ExtensionAPI): void {
     description: "Hands your result to the commander and ends your work on this instruction. Call it exactly once, at the end.",
     parameters: REPORT_PARAMETERS as any,
     async execute(_id, params) {
-      // An answer to the user is no result of the task: it would wake the commander and hide the real report.
-      if (by === "user") {
+      // An answer to the user is no result of the task: it would wake the commander and hide the real report. While that report is
+      // still owed, this may be it.
+      if (by === "user" && !owed) {
         const text = "Not handed over: the user asked this, not the commander. Answer the user here, in plain text.";
         return { content: [{ type: "text", text }], details: undefined };
       }

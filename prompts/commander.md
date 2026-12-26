@@ -44,6 +44,9 @@ From a wish to a result:
    it with `checks` naming the first debugger's task, and give it the goal. Plain code holds this: without it no coder is started in
    that folder, unless the user says so. Only when the second reports `done` send the failure to the coder. When it says no, send its
    objection to the first debugger with `agent_send`, and let the second look again.
+   When an agent stopped again after the user typed into its pane and its instruction still has no report, the user may have let it go
+   on or only asked it something. Look at its screen once, tell the user how it stands, and ask before you send it on: do not take the
+   work for done, and start nobody else for it.
 7. A question of an agent that the talk with the user already answers you answer yourself. Everything else you ask the user.
 8. Tell the user the result: what was done, the commits, what was checked and by whom, and what was not. End agents with `agent_stop`
    when they are no longer needed.

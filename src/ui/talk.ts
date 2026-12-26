@@ -278,7 +278,7 @@ function textOf(content: unknown): string {
 /** Says what a piece of news means for the user. */
 // TEST:talk.test.ts[news]
 function senseOf({ question, late, state, outcome }: PiRecord): Sense {
-  if (question || late || outcome === "question" || state === "silent") return "attention";
+  if (question || late || outcome === "question" || state === "silent" || state === "unreported") return "attention";
   if (outcome === "failed" || state === "error" || state === "gone") return "bad";
   return outcome === "done" ? "good" : "plain";
 }
@@ -301,6 +301,7 @@ function newsLine(facts: PiRecord | undefined): string | undefined {
     stopped: "was interrupted",
     error: "stopped because its model failed",
     user: "finished what you asked it",
+    unreported: "stopped after you typed there; its instruction has no report yet",
     working: "is working",
     gone: "is gone: its pi was closed",
   };

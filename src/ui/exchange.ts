@@ -33,6 +33,7 @@ const RESTS: Partial<Record<string, string>> = {
   silent: "Stopped without a report",
   stopped: "Was interrupted",
   error: "Its model failed",
+  unreported: "Stopped after you typed, without a report",
 };
 
 /** Who answered a question, for the user. */

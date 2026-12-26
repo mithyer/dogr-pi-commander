@@ -3,7 +3,7 @@ import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type Task, TaskFolder, tasksPlace } from "../src/tasks.ts";
+import { type Note, type Order, type Task, TaskFolder, owesReport, tasksPlace } from "../src/tasks.ts";
 
 /** A task without its id. */
 const task: Omit<Task, "id"> = { role: "coder", title: "made-up", folder: "/work", models: [{ model: "local/fake" }], since: 1 };
@@ -71,4 +71,21 @@ test("log: an unfinished line waits, a broken one is skipped", (t) => {
   assert.deepEqual(folder.notes(), [{ kind: "user" }]);
   appendFileSync(join(folder.path, "notes.jsonl"), 'ded"}\n');
   assert.deepEqual(folder.notes(), [{ kind: "user" }, { kind: "ended" }]);
+});
+
+test("owes: a report is owed from the instruction until it is there, in the conversation that knows it", () => {
+  const orders: Order[] = [{ kind: "instruction", text: "a" }, { kind: "stop" }, { kind: "instruction", text: "b" }];
+  const started = (session: string): Note => ({ kind: "started", pid: 1, session });
+  const took = (order: number): Note => ({ kind: "took", order, at: 1 });
+  const report: Note = { kind: "report", report: { outcome: "done", summary: "" }, at: 1 };
+  const stopped: Note = { kind: "rest", why: "stopped" };
+  assert.equal(owesReport([started("one")], orders), false);
+  assert.equal(owesReport([started("one"), took(0), took(1), stopped], orders), true);
+  assert.equal(owesReport([started("one"), took(0), report], orders), false);
+  assert.equal(owesReport([started("one"), took(0), report, took(2), stopped], orders), true);
+  // The agent never read an instruction that was cancelled.
+  assert.equal(owesReport([started("one"), { kind: "took", order: 0, at: 1, dropped: true }, took(1), stopped], orders), false);
+  // Closed and opened again it is the same conversation; one of the user's own is not.
+  assert.equal(owesReport([started("one"), took(0), stopped, { kind: "ended" }, started("one")], orders), true);
+  assert.equal(owesReport([started("one"), took(0), stopped, started("two")], orders), false);
 });

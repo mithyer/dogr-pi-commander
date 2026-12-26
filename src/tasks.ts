@@ -101,8 +101,11 @@ export interface Report {
   files?: string[];
 }
 
-/** Why an agent came to rest. */
-export type Rest = "report" | "silent" | "stopped" | "error" | "user";
+/**
+ * Why an agent came to rest. `user` ends a run of the user's own; `unreported` ends one that the user began while an instruction of the
+ * commander still had no report, so that the commander has to hear of it.
+ */
+export type Rest = "report" | "silent" | "stopped" | "error" | "user" | "unreported";
 
 /** One line in the log of an agent. */
 export type Note =
@@ -111,8 +114,8 @@ export type Note =
    * the conversation when it is the agent's own, and not one of the user's that was opened in its pane.
    */
   | { kind: "started"; pid: number; at?: number; session?: string }
-  /** The order with this number was taken. */
-  | { kind: "took"; order: number; at: number }
+  /** The order with this number was taken; `dropped` when a later order cancelled it, so that the agent never read it. */
+  | { kind: "took"; order: number; at: number; dropped?: true }
   /** This model is used in place of the one before: that one failed, or with `back` the agent returned to a model it prefers. */
   | { kind: "model"; model: string; after: string; back?: boolean }
   /**
@@ -188,6 +191,22 @@ export function sinceOpened(notes: Note[]): Note[] {
 // TEST:crew.test.ts[user, report]
 export function lastInstruction(notes: Note[], orders: Order[]): number {
   return notes.findLastIndex((note) => note.kind === "took" && orders[note.order]?.kind === "instruction");
+}
+
+/**
+ * Tells whether the agent still owes the commander a report on its last instruction. What the user types then may let that work go on.
+ * In another conversation, which the user opened in the pane, nothing is owed: the instruction is not known there.
+ *
+ * @param notes - its notes
+ * @param orders - its orders
+ * @returns whether the last instruction it read has no report yet
+ */
+// TEST:tasks.test.ts[owes], worker.test.ts[goes on]
+export function owesReport(notes: Note[], orders: Order[]): boolean {
+  const took = notes.findLastIndex((note) => note.kind === "took" && !note.dropped && orders[note.order]?.kind === "instruction");
+  if (took < 0 || notes.slice(took).some((note) => note.kind === "report")) return false;
+  const conversation = (of: Note[]) => (of.findLast((note) => note.kind === "started") as Extract<Note, { kind: "started" }> | undefined)?.session;
+  return conversation(notes) === conversation(notes.slice(0, took));
 }
 
 /**

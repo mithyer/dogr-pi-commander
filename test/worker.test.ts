@@ -283,6 +283,47 @@ test("user first: an instruction waits until the run of the user is over", async
   assert.deepEqual(crew.news(30).map((each) => each.outcome), ["done"]);
 });
 
+/** Gives an instruction to an agent of a repository, interrupts it as the user does with Escape, and has the commander hear of it. */
+async function interrupted(t: TestContext, answers: Answer[]) {
+  const all = await agent(t, [{ text: "Working.", after: 3000 }, ...answers]);
+  const { crew, folder, work, child, model, rest } = all;
+  execFileSync("git", ["init", "--quiet"], { cwd: work });
+  folder.order({ kind: "instruction", text: "Make the file." });
+  await until(() => model.requests.length);
+  child.stdin!.write(`${JSON.stringify({ type: "abort" })}\n`);
+  await rest();
+  assert.deepEqual(crew.news(30).map((each) => each.agent.state), ["stopped"]);
+  return all;
+}
+
+test("goes on: after an interrupt the user lets it go on, and the commander gets the report and the changes", async (t) => {
+  const { crew, model, rest, type } = await interrupted(t, [{ tool: "write", args: { path: "late.txt", content: "x" } }, DONE, { text: "Hello." }]);
+  type("continue");
+  const notes = await rest(2);
+  assert.deepEqual(notes.at(-1), { kind: "rest", why: "report" });
+  assert.deepEqual(notes.findLast((note) => note.kind === "after")!.files, ["late.txt"]);
+  assert.match(model.requests[1]!, /has no report yet/);
+  const [news, ...others] = crew.news(30);
+  assert.deepEqual([news!.agent.state, news!.outcome, news!.undecided?.files, others.length], ["report", "done", ["late.txt"], 0]);
+
+  // With the report handed in, what the user asks is theirs alone again.
+  type("Who are you?");
+  assert.deepEqual((await rest(3)).at(-1), { kind: "rest", why: "user" });
+  assert.deepEqual(crew.news(30), []);
+});
+
+test("goes on: without a report the commander still hears that the agent stopped again", async (t) => {
+  const { crew, model, rest, type } = await interrupted(t, [{ text: "All finished." }, { status: 500 }]);
+  type("continue");
+  assert.deepEqual((await rest(2)).at(-1), { kind: "rest", why: "unreported" });
+  assert.deepEqual(crew.news(30).map((each) => [each.agent.state, each.outcome, each.undecided]), [["unreported", undefined, undefined]]);
+  // The user is there, so the agent is not reminded.
+  assert.equal(model.requests.length, 2);
+  type("continue");
+  assert.equal(((await rest(3)).at(-1) as { why: string }).why, "error");
+  assert.deepEqual(crew.news(30).map((each) => each.agent.state), ["error"]);
+});
+
 test("trees: what a debugger changed is noted around its run", async (t) => {
   const write: Answer = { tool: "write", args: { path: "check.test.txt", content: "a check" } };
   const { folder, work, rest } = await agent(t, [write, DONE], undefined, "debugger");

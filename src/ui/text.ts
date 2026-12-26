@@ -28,6 +28,7 @@ export const STATES: Record<string, Hue> = {
   working: "blue",
   asks: "yellow",
   silent: "yellow",
+  unreported: "yellow",
   report: "green",
   error: "red",
   gone: "red",
