@@ -4,7 +4,8 @@
 import { Input } from "@earendil-works/pi-tui";
 import { ANY, type Grant, shortFolder } from "../grants.ts";
 import type { Plugin } from "../plugins.ts";
-import { type Choice, LEVELS, type Limits, PLUGIN_USERS, SEATS, type Seat, type Settings, type Slot, type Template, debuggerIncomplete, labelOf } from "../roles.ts";
+import { type Choice, LEVELS, type Limits, PLUGIN_USERS, SEATS, type Seat, type Settings, type Slot, type Template, WAITING, type Waiting, debuggerIncomplete, labelOf } from "../roles.ts";
+import { duration } from "../unattended.ts";
 import { VERSION } from "../version.ts";
 import { SEAT_HUES, bold, ink } from "./colors.ts";
 import { type Button, type Row, Steps, grey, heading, yellow } from "./steps.ts";
@@ -88,6 +89,33 @@ const LIMIT_WIDTH = Math.max(...Object.values(LIMIT_TEXTS).map(({ name }) => nam
 /** What stands behind the name of a limit: the number, a gap and the three buttons. */
 const LIMIT_REST = 4 + 2 + 17;
 
+/** What the questions are called that can be answered without the user, and what the "?" beside each one shows. */
+const WAITING_TEXTS: Record<Waiting, { name: string; about: string }> = {
+  confirmations: {
+    name: "Confirmations: agree",
+    about:
+      'The answer is the one that lets the work go on: "Yes", but never "Always allow". It counts for every question of the program: a push, which ' +
+      "nobody can take back, a commit, a call of a plugin, going on with an agent after you typed into its pane, and going on after failed " +
+      "reports, so nothing keeps the agents from using up your models then. Changes that are not committed are left as they are. When you are asked which conversation may be read, it is the newest. " +
+      "What is refused without asking you stays refused, and what you begin yourself, such as /new, waits for you.",
+  },
+  form: {
+    name: "Questions in the form: take the advice",
+    about:
+      "The form is sent with what you filled in and, where you chose nothing, with what the commander recommends. Without a recommendation the " +
+      "commander decides, but may not take that for a permission. A form that you put aside waits for you.",
+  },
+};
+
+/** The room for the name of such a question: the longest one and a gap. */
+const WAITING_WIDTH = Math.max(...Object.values(WAITING_TEXTS).map(({ name }) => name.length)) + 2;
+
+/** What stands behind the name: the switch, the time and its buttons, with the gaps. */
+const WAITING_REST = 38;
+
+/** The times between which the buttons go, in seconds. The file can hold any other. */
+const TIMES = [10, 30, 60, 120, 180, 300, 600, 900, 1800, 3600];
+
 /** The room for what is allowed for good, when its button stands on the same line. */
 const ALLOWED_WIDTH = 34;
 
@@ -104,8 +132,8 @@ export class SettingsWindow extends Steps {
   readonly #actions: PageActions;
   /** The models pi offers; unknown until it answered. */
   #models?: string[];
-  /** The limit whose explanation is open. */
-  #explained?: keyof Limits;
+  /** The limit or the kind of question whose explanation is open. */
+  #explained?: keyof Limits | Waiting;
 
   /**
    * @param store - reads and writes the settings
@@ -132,7 +160,7 @@ export class SettingsWindow extends Steps {
       models: () => this.#overview(),
       limits: (width) => this.#limits(width),
       plugins: () => this.#plugins(),
-      allowed: () => this.#allowed(),
+      allowed: (width) => [...this.#unattended(width), "", ...this.#allowed()],
       about: () => this.#about(),
     };
     this.begin({
@@ -282,6 +310,35 @@ export class SettingsWindow extends Steps {
     const more = this.#antigravity(settings);
     if (!installed.length && !gone.length && !more.length) rows.push("", grey("  Nothing is installed. Install a plugin with pi, for example: pi install npm:pi-web-access"));
     return [...rows, ...more];
+  }
+
+  /** What is answered when the user does not do it, each with a switch and the time it waits before. It stands on top and keeps its height. */
+  // TEST:settings.test.ts[unattended]
+  #unattended(width: number): Row[] {
+    const { unattended } = this.#store.read();
+    const rows: Row[] = [
+      heading("When you do not answer"),
+      grey("Off: a question waits until you answer. On: it is answered without you after this time, for every commander on this computer."),
+    ];
+    const narrow = width < 2 + WAITING_WIDTH + WAITING_REST;
+    for (const kind of WAITING) {
+      const { on, seconds } = unattended[kind];
+      const { name, about } = WAITING_TEXTS[kind];
+      const write = (change: object) => void this.#write({ unattended: { [kind]: change } });
+      const less = TIMES.findLast((time) => time < seconds);
+      const more = TIMES.find((time) => time > seconds);
+      rows.push("", ...(narrow ? [`  ${name}`] : []), {
+        lead: `  ${narrow ? "" : name.padEnd(WAITING_WIDTH)}`,
+        buttons: [
+          { label: on ? `On, after ${duration(seconds)}` : "Off", hue: on ? "yellow" : undefined, press: () => write({ on: !on }) },
+          // Without the switch a time would mean nothing.
+          ...(on ? [{ label: "-", press: () => write({ seconds: less ?? seconds }) }, { label: "+", press: () => write({ seconds: more ?? seconds }) }] : []),
+          { label: "?", press: () => (this.#explained = this.#explained === kind ? undefined : kind) },
+        ],
+        below: this.#explained === kind ? `    ${grey(about)}` : undefined,
+      });
+    }
+    return rows;
   }
 
   /** What the user allowed for good, each with a button that takes it back. */

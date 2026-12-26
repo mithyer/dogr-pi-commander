@@ -25,6 +25,7 @@ test("read: what is missing is filled in, and a mistake is named", (t) => {
   assert.deepEqual(readSettings(file), {
     ...{ templates: [], slots: { commander: {}, planner: {}, coder: {}, debugger: {} }, roles: NONE, second: [] },
     limits: { agents: 3, rounds: 3, minutes: 30 },
+    unattended: { confirmations: { on: false, seconds: 60 }, form: { on: false, seconds: 300 } },
     antigravity: false,
     plugins: {}, allowed: { tools: {}, commands: [], folders: [] },
   });
@@ -48,6 +49,24 @@ test("read: what is missing is filled in, and a mistake is named", (t) => {
   for (const name of ["", "  ", "a\nb", "x".repeat(61), 3]) assert.throws(() => read({ templates: [{ id: "m1", model: "a/b", name }] }), /one line/, String(name));
   assert.throws(() => read({ limits: { agents: 0 } }), /whole number/);
   assert.throws(() => read({ limits: { money: 1 } }), /no limit "money"/);
+  assert.throws(() => read({ unattended: { push: {} } }), /has no "push"/);
+  assert.throws(() => read({ unattended: { form: true } }), /"form" in "unattended" has to be an object/);
+  assert.throws(() => read({ unattended: { form: { on: "yes" } } }), /true or false/);
+  for (const seconds of [0, 1.5, "60", 86_401]) assert.throws(() => read({ unattended: { form: { seconds } } }), /whole number from 1/, String(seconds));
+});
+
+test("unattended: each kind of question has its own switch and time, and the time stays while it is off", (t) => {
+  const file = place(t);
+  assert.deepEqual(writeSettings(file, { unattended: { form: { on: true } } }).unattended, {
+    confirmations: { on: false, seconds: 60 },
+    form: { on: true, seconds: 300 },
+  });
+  writeSettings(file, { unattended: { form: { seconds: 600 } } });
+  writeSettings(file, { unattended: { form: { on: false }, confirmations: { on: true } } });
+  assert.deepEqual(readSettings(file).unattended, { confirmations: { on: true, seconds: 60 }, form: { on: false, seconds: 600 } });
+  assert.throws(() => writeSettings(file, { unattended: { form: { seconds: 0 } } }), /whole number/);
+  assert.throws(() => writeSettings(file, { unattended: { form: 1 } }), /has to be an object/);
+  assert.equal(readSettings(file).unattended.form.seconds, 600);
 });
 
 test("read: content that is not an object is named, not spread into the file", (t) => {

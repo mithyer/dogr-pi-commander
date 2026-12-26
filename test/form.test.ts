@@ -148,3 +148,19 @@ test("labels: one that does not fit into the edge is read below it", () => {
   const text = form.render(44).map((line) => stripTerminalSequences(line).replace(/[│┃]/g, "").trim()).join(" ");
   assert.match(text.replace(/\s+/g, " "), new RegExp(label));
 });
+
+test("alone: what the user chose stays, the advice fills the rest, and what has none is left to the commander", () => {
+  const { form, sent, press, lines, click } = open([when, which]);
+  assert.equal(form.undecided, false);
+  form.sendAlone(60);
+  assert.match(sent[0]!, /within 1 min\.[^]*1\. When is it repaired\?\n {3}→ on its own\n2\. Which tests are added\?\n {3}→ \(no answer: .* no permission\)$/);
+  press("1");
+  form.sendAlone(60);
+  assert.match(sent[1]!, /repaired\?\n {3}→ at once\n2\./);
+  // The line with the time moves the buttons, and a click still finds them.
+  form.counts = "Without you in 0:09.";
+  assert.match(lines().join("\n"), /Without you in 0:09\.[^]*Next question/);
+  click("Next question");
+  assert.match(lines().join("\n"), /Several can be chosen/);
+  assert.equal(open([which]).form.undecided, true);
+});

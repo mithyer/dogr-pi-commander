@@ -1,6 +1,8 @@
 // Questions of the commander that the user answers in a form: what the model hands over, what is checked, and how the answers are written
 // for it. The commander does not stand still meanwhile: the form belongs to the window, and the answers come back as a message of the user.
 
+import { aloneText } from "./unattended.ts";
+
 /** The tool with which the commander asks. */
 export const ASK_USER = "ask_user";
 
@@ -109,14 +111,16 @@ const OPEN = "(no answer: decide yourself, but take this for no permission)";
  *
  * @param questions - the questions
  * @param answers - the answer to each, in the same order
+ * @param alone - how long the form waited in seconds, when the user did not send it
  * @returns the text, which the conversation shows as well
  */
 // TEST:questions.test.ts[answers]
-export function answersText(questions: Asked[], answers: Answer[]): string {
+export function answersText(questions: Asked[], answers: Answer[], alone?: number): string {
   const lines = questions.flatMap(({ question }, at) => {
     const { chosen = [], own } = answers[at] ?? {};
     const said = [...chosen, ...(own ? [own] : [])];
     return [`${questions.length > 1 ? `${at + 1}. ` : ""}${question}`, ...(said.length ? said : [OPEN]).map((each) => `   → ${each}`)];
   });
-  return [questions.length > 1 ? "My answers:" : "My answer:", ...lines].join("\n");
+  const head = questions.length > 1 ? "My answers:" : "My answer:";
+  return [alone === undefined ? head : aloneText(alone), ...lines].join("\n");
 }

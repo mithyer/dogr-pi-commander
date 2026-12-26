@@ -108,6 +108,27 @@ export class Form implements Component, Focusable {
     return true;
   }
 
+  /** What stands above the buttons while the form is about to be sent without the user. */
+  counts?: string;
+
+  /** Whether nothing is filled in and nothing recommended, so that the commander would have to decide everything. */
+  get undecided(): boolean {
+    return !this.#pages.some((page) => isAnswered(page) || page.asked.options.some(({ recommended }) => recommended));
+  }
+
+  /**
+   * Sends the form although the user did not: what is filled in, and what is recommended where nothing is.
+   *
+   * @param seconds - how long it waited for the user
+   */
+  // TEST:form.test.ts[alone]
+  sendAlone(seconds: number): void {
+    const answers = this.#pages.map((page) =>
+      isAnswered(page) ? answerOf(page) : { chosen: page.asked.options.filter(({ recommended }) => recommended).map(({ label }) => label) },
+    );
+    this.#actions.send(answersText(this.#pages.map(({ asked }) => asked), answers, seconds));
+  }
+
   /** Ignores keys and clicks for a moment, because the form comes up by itself. */
   arm(): void {
     this.#armedAt = this.#now() + ARM_AFTER;
@@ -128,16 +149,17 @@ export class Form implements Component, Focusable {
     this.#buttons.hues = [this.#pages.some(isAnswered) ? "green" : undefined];
     this.#buttons.chosen = !page || page.row > page.asked.options.length ? 0 : -1;
     const buttons = this.#buttons.render(inner);
+    const counts = this.counts === undefined ? [] : wrapTextWithAnsi(yellow(this.counts), inner);
     // All pages get the height of the longest, so that the window stands still. Besides the text there are the two edges and an empty line.
-    const room = Math.max(1, Math.min(Math.max(...bodies.map(({ lines }) => lines.length)), this.#height() - head.length - buttons.length - 3));
+    const room = Math.max(1, Math.min(Math.max(...bodies.map(({ lines }) => lines.length)), this.#height() - head.length - counts.length - buttons.length - 3));
     const scroll = page?.scroll ?? this.#end;
     scroll.lay(body.lines.length, room);
     if (this.#follow && page) show(scroll, body.zones[page.row], page.row === 0, room);
     const { top } = scroll;
-    this.#drawn = { first: 1 + head.length, below: head.length + room + 2, room, body };
+    this.#drawn = { first: 1 + head.length, below: head.length + room + 2 + counts.length, room, body };
     const text = body.lines.slice(top, top + room);
     const filled = [...text, ...Array.from({ length: room - text.length }, () => "")];
-    return frame("violet", [...head, ...filled, "", ...buttons], width, {
+    return frame("violet", [...head, ...filled, "", ...counts, ...buttons], width, {
       title: bold(ink("violet")("The commander asks")),
       end: CROSS,
       foot: grey(this.#keys()),

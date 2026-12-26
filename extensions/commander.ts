@@ -19,6 +19,7 @@ import { installedPlugins, judgePlugin, listCall, pluginOf } from "../src/plugin
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
 import { purpose, purposeIn } from "../src/purpose.ts";
 import { ASK_PARAMETERS, ASK_USER, checkQuestions } from "../src/questions.ts";
+import { LEAVE, NOT_READ, YES, isAlone } from "../src/unattended.ts";
 import { type Choice, ROLES, type Role, debuggerIncomplete, distinct, isModelName, orderFor, readSettings, settingsFile, settingsText, writeSettings } from "../src/roles.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
 import { differences, snapshot } from "../src/snapshot.ts";
@@ -430,7 +431,7 @@ export default function commander(pi: ExtensionAPI): void {
       if (!open) return undefined;
       const { files, inside } = open;
       const branch = (await scope.folderFacts(folder))?.branch;
-      const [commit, leave, stop] = [`Commit, then ${verb}`, `Leave them and ${verb}`, `Do not ${verb}`];
+      const [commit, leave, stop] = [`Commit, then ${verb}`, `${LEAVE}${verb}`, `Do not ${verb}`];
       // Without a branch a commit would soon be hard to find.
       const offers = files.length > 0 && branch !== undefined;
       const text = [
@@ -599,8 +600,10 @@ export default function commander(pi: ExtensionAPI): void {
   pi.on("input", async (event) => {
     if (event.source === "extension") return;
     halted = false;
-    userSpoke = Date.now();
     errands.push("other");
+    // Answers that the window sent without the user do not say that the user looked at anything.
+    if (isAlone(event.text)) return;
+    userSpoke = Date.now();
     hidden.clear();
   });
 
@@ -689,7 +692,7 @@ export default function commander(pi: ExtensionAPI): void {
       : `"${SESSION}" lets this commander do this until it restarts or another conversation is opened. Nobody looks at the code then, and code can change files.`;
     const covers = `${lasts}\n${list}${any}`;
     // The window shows the first line as the title. The harmless button is last, and the one beside it allows no more than this call.
-    const answer = await ctx.ui.select(`${title}\n${question}\n\n${covers}\n\n${listCall(input)}`, [button, "Yes", "No"]);
+    const answer = await ctx.ui.select(`${title}\n${question}\n\n${covers}\n\n${listCall(input)}`, [button, YES, "No"]);
     if (answer === SESSION && session) {
       for (const grant of session) {
         if ("program" in grant) passing.programs.push(grant.program);
@@ -705,7 +708,7 @@ export default function commander(pi: ExtensionAPI): void {
         ctx.ui.notify(`Could not be saved: ${(error as Error).message}`, "error");
       }
     }
-    return answer === button || answer === "Yes" ? undefined : no;
+    return answer === button || answer === YES ? undefined : no;
   });
 
   /**
@@ -1395,8 +1398,8 @@ export default function commander(pi: ExtensionAPI): void {
     }
     if (!choices.length) throw new Error(`No session of pi was found for ${pane.folder}. Ask the user for what you need.`);
     const options = choices.map(({ title, changed }, at) => `${at + 1}. ${title} (${new Date(changed).toLocaleString()})`);
-    // "Do not read" is last: the window of the commander has the last button chosen at the start and takes it on Escape.
-    const chosen = await ctx.ui.select(`Which conversation is in ${where}? The commander asks to read it. ${terms}`, [...options, "Do not read"]);
+    // The button that reads none is last: the window of the commander has the last button chosen at the start and takes it on Escape.
+    const chosen = await ctx.ui.select(`Which conversation is in ${where}? The commander asks to read it. ${terms}`, [...options, NOT_READ]);
     const path = chosen === undefined ? undefined : choices[options.indexOf(chosen)]?.path;
     return path && keep(path);
   };

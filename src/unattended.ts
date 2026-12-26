@@ -1,0 +1,117 @@
+// What happens to a question when the user is not there: which button lets the work go on, and how long the window waits before it takes it.
+// The user switches this on in the settings; without that every question waits for as long as it takes.
+
+/** The button that agrees to a question. */
+export const YES = "Yes";
+
+/** How the button begins that goes on beside changes which are not committed, and leaves them as they are. */
+export const LEAVE = "Leave them and ";
+
+/** The button that keeps every conversation of the user unread. The others of that question name one each, the newest first. */
+export const NOT_READ = "Do not read";
+
+/** How the message begins with which the window answers the form in place of the user. */
+const ALONE = "[note of dgrm, not a message of the user] The user did not answer this form";
+
+/** The most time between two looks that counts, in milliseconds. A computer that slept must not wake up to an answer. */
+const MOST_BETWEEN = 5_000;
+
+/** Whether a question is answered without the user, and after how long. */
+export interface Wait {
+  /** Whether it is answered at all. */
+  on: boolean;
+  /** How long it waits for the user before, in seconds. */
+  seconds: number;
+}
+
+/**
+ * Finds the button that agrees to a question and to nothing beyond it: never one that allows something for good or for the session.
+ *
+ * @param labels - what stands on the buttons
+ * @returns the number of the button, or undefined when none of them is known to agree, as in a question of a plugin
+ */
+// TEST:unattended.test.ts[agreesAt]
+export function agreesAt(labels: string[]): number | undefined {
+  const at = labels.findIndex((label) => label === YES || label.startsWith(LEAVE));
+  if (at >= 0) return at;
+  return labels.length > 1 && labels.at(-1) === NOT_READ ? 0 : undefined;
+}
+
+/**
+ * Writes a time for a sentence.
+ *
+ * @param seconds - the time
+ * @returns such as "30 s" or "5 min"
+ */
+// TEST:unattended.test.ts[times]
+export const duration = (seconds: number): string => (seconds % 60 ? `${seconds} s` : `${seconds / 60} min`);
+
+/**
+ * Writes the time that is left as a clock shows it.
+ *
+ * @param seconds - the time
+ * @returns such as "0:09"
+ */
+// TEST:unattended.test.ts[times]
+export const clock = (seconds: number): string => `${Math.floor(seconds / 60)}:${String(seconds % 60).padStart(2, "0")}`;
+
+/**
+ * Tells the commander why it gets answers that the user did not send.
+ *
+ * @param seconds - how long the form waited
+ * @returns the line above the answers
+ */
+export const aloneText = (seconds: number): string =>
+  `${ALONE} within ${duration(seconds)}. They set that dgrm then sends what is recommended, and that it counts as their answer.`;
+
+/**
+ * Tells whether a message came from {@link aloneText} and not from the user.
+ *
+ * @param text - the message
+ */
+// TEST:extension.test.ts[failures]
+export const isAlone = (text: unknown): boolean => typeof text === "string" && text.startsWith(ALONE);
+
+/** Counts down for one question at a time. */
+// TEST:unattended.test.ts[countdown]
+export class Countdown {
+  readonly #now: () => number;
+  /** What is counted for, and how long that was to wait. */
+  #about?: object;
+  #whole = 0;
+  /** What is left, and when that was looked at last, in milliseconds. */
+  #left = 0;
+  #looked = 0;
+
+  /** @param now - the clock; only tests give another */
+  constructor(now = Date.now) {
+    this.#now = now;
+  }
+
+  /**
+   * Tells how much time is left. The time starts anew for another question and when the user changed how long it is.
+   *
+   * @param about - the question that waits, if any
+   * @param wait - what the user set for questions of its kind
+   * @returns the seconds that are left, 0 when it is to be answered now; undefined when nothing is counted
+   */
+  look(about: object | undefined, { on, seconds }: Wait): number | undefined {
+    const now = this.#now();
+    const whole = seconds * 1000;
+    if (!about || !on) {
+      this.#about = undefined;
+      return undefined;
+    }
+    if (about !== this.#about || whole !== this.#whole) [this.#about, this.#whole, this.#left] = [about, whole, whole];
+    // A clock that was set back must not give more time than there was.
+    else this.#left -= Math.max(0, Math.min(now - this.#looked, MOST_BETWEEN));
+    this.#looked = now;
+    return Math.max(0, Math.ceil(this.#left / 1000));
+  }
+
+  /** Starts the time anew, because the user is there. */
+  restart(): void {
+    this.#left = this.#whole;
+    this.#looked = this.#now();
+  }
+}

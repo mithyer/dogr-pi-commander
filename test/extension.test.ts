@@ -10,6 +10,7 @@ import { nameSpace } from "../src/neighbors.ts";
 import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
+import { aloneText } from "../src/unattended.ts";
 import { readSettings, writeSettings } from "../src/roles.ts";
 import { repository, until } from "./fixture.ts";
 import { inSpace, load } from "./space.ts";
@@ -286,6 +287,9 @@ test("failures: after the limit the user is asked, whatever the model wants", as
   assert.deepEqual(asked, ["Several failures", "Several failures"]);
   // A message of the user is a new start; one of this program is not.
   await handlers.get("input")!({ source: "extension" });
+  assert.match(await start("debugger", "x"), /^Not started/);
+  // Nor is a form that the window sent because the user was not there.
+  await handlers.get("input")!({ source: "rpc", text: `${aloneText(300)}\nNow?\n   → yes` });
   assert.match(await start("debugger", "x"), /^Not started/);
   await handlers.get("input")!({ source: "interactive" });
   assert.match(await call("agent_send", { task: "c1", instruction: "again" }), /^Sent/);

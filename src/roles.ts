@@ -4,6 +4,7 @@ import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Env } from "./backend.ts";
+import type { Wait } from "./unattended.ts";
 import { type Allowed, isCommand, isFolder, isGrant, isToolName } from "./grants.ts";
 
 /** The roles, in the order of the work. */
@@ -67,6 +68,11 @@ export interface Limits {
   minutes: number;
 }
 
+/** The questions that the window can answer when the user does not: those of the program, and the form of the commander. */
+export const WAITING = ["confirmations", "form"] as const;
+/** One of {@link WAITING}. */
+export type Waiting = (typeof WAITING)[number];
+
 /** Who can have a plugin of the user's pi: the commander itself, or every agent it starts. */
 export const PLUGIN_USERS = ["commander", "agents"] as const;
 /** One of {@link PLUGIN_USERS}. */
@@ -87,6 +93,9 @@ export interface Settings {
   second: Choice[];
   /** The limits. */
   limits: Limits;
+  /** Which questions are answered when the user does not do it, and after how long. The file has it apart from the limits: an older version
+   * that runs beside this one refuses a limit it does not know. */
+  unattended: Record<Waiting, Wait>;
   /** Whether the user switched the models of Antigravity on, which a pi extension brings (see antigravity.ts). */
   antigravity: boolean;
   /** For whom the user switched which plugins on, by the name pi's settings have for them (see plugins.ts). What is missing is off. */
@@ -100,6 +109,12 @@ export interface Settings {
 
 /** What counts when the user set nothing. */
 const LIMITS: Limits = { agents: 3, rounds: 3, minutes: 30 };
+
+/** What counts when the user set nothing: every question waits. The times are where the settings begin once one is switched on. */
+const UNATTENDED: Settings["unattended"] = { confirmations: { on: false, seconds: 60 }, form: { on: false, seconds: 300 } };
+
+/** The longest time a question can wait before it is answered, in seconds: a day. */
+const LONGEST_WAIT = 24 * 60 * 60;
 
 /**
  * Tells whether a text can be the name of a model. It ends up as an argument of a program, so it must not look like an option.
@@ -153,7 +168,7 @@ const isRecord = (value: unknown): value is Record<string, unknown> => typeof va
 function checked(found: unknown, place: string): Settings {
   const slots: Settings["slots"] = { commander: {}, planner: {}, coder: {}, debugger: {} };
   const roles: Settings["roles"] = { commander: [], planner: [], coder: [], debugger: [] };
-  const settings: Settings = { templates: [], slots, roles, second: [], limits: { ...LIMITS }, antigravity: false, plugins: {}, allowed: { tools: {}, commands: [], folders: [] } };
+  const settings: Settings = { templates: [], slots, roles, second: [], limits: { ...LIMITS }, unattended: { ...UNATTENDED }, antigravity: false, plugins: {}, allowed: { tools: {}, commands: [], folders: [] } };
   const wrong = (what: string) => new Error(`${place}: ${what}`);
   // A text or a list would otherwise be spread key by key into the file.
   if (!isRecord(found)) throw wrong("the settings have to be an object.");
@@ -227,6 +242,18 @@ function checked(found: unknown, place: string): Settings {
     if (!Number.isInteger(value) || value < 1) throw wrong(`the limit "${name}" has to be a whole number from 1.`);
     settings.limits[name as keyof Limits] = value;
   }
+  const unattended = found.unattended ?? {};
+  if (!isRecord(unattended)) throw wrong('"unattended" has to be an object.');
+  for (const [name, value] of Object.entries(unattended)) {
+    if (!WAITING.includes(name as Waiting)) throw wrong(`"unattended" has no "${name}", only ${WAITING.join(", ")}.`);
+    if (!isRecord(value)) throw wrong(`"${name}" in "unattended" has to be an object.`);
+    const wait = { ...UNATTENDED[name as Waiting], ...value } as Wait;
+    if (typeof wait.on !== "boolean") throw wrong(`"on" of "${name}" in "unattended" has to be true or false.`);
+    if (!Number.isInteger(wait.seconds) || wait.seconds < 1 || wait.seconds > LONGEST_WAIT) {
+      throw wrong(`"seconds" of "${name}" in "unattended" has to be a whole number from 1 to ${LONGEST_WAIT}.`);
+    }
+    settings.unattended[name as Waiting] = { on: wait.on, seconds: wait.seconds };
+  }
   return settings;
 }
 
@@ -273,7 +300,7 @@ export function labelOf(template: Template, all: Template[]): string {
  * @param file - the path
  * @param change - any of: `template` (`{id?, model, thinking?, name?}`: without an id a new one, with an id that one is replaced),
  *   `removeTemplate` (an id), `roles` (per role the places to change; `null` empties a place), `limits` (the ones to change),
- *   `antigravity` (true or false), `plugins` (per plugin the switches to change) and `allow` (`{grants, on}`: whether the
+ *   `unattended` (per kind of question what to change of `{on, seconds}`), `antigravity` (true or false), `plugins` (per plugin the switches to change) and `allow` (`{grants, on}`: whether the
  *   commander may do these things without a question)
  * @returns the settings that count from now on
  * @throws Error when the change or the file has a mistake; nothing is written then
@@ -285,13 +312,14 @@ export function writeSettings(file: string, change: any): Settings {
   const wrong = (what: string) => new Error(`the change: ${what}`);
   if (!isRecord(change)) throw wrong("it has to be an object.");
   // A file may hold parts a newer version wrote; a change may not, a misspelled "role" would look saved and do nothing.
-  const parts = ["template", "removeTemplate", "roles", "limits", "antigravity", "plugins", "allow"];
+  const parts = ["template", "removeTemplate", "roles", "limits", "unattended", "antigravity", "plugins", "allow"];
   const unknown = Object.keys(change).find((key) => !parts.includes(key));
   if (unknown !== undefined) throw wrong(`there is no "${unknown}", only ${parts.join(", ")}.`);
-  const { template, removeTemplate, roles = {}, limits = {}, antigravity, plugins = {}, allow } = change as Record<string, any>;
+  const { template, removeTemplate, roles = {}, limits = {}, unattended = {}, antigravity, plugins = {}, allow } = change as Record<string, any>;
   if (!isRecord(roles)) throw wrong('"roles" has to be an object.');
   if (!isRecord(limits)) throw wrong('"limits" has to be an object.');
   if (!isRecord(plugins)) throw wrong('"plugins" has to be an object.');
+  if (!isRecord(unattended)) throw wrong('"unattended" has to be an object.');
 
   const found = contentOf(file);
   let templates: any[] = found.templates ?? [];
@@ -312,6 +340,10 @@ export function writeSettings(file: string, change: any): Settings {
   }
   const next = { ...found, templates, roles: seats, limits: { ...found.limits, ...limits } };
   if (antigravity !== undefined) next.antigravity = antigravity;
+  for (const [name, value] of Object.entries(unattended)) {
+    if (!isRecord(value)) throw wrong(`"${name}" in "unattended" has to be an object.`);
+    next.unattended = { ...next.unattended, [name]: { ...next.unattended?.[name], ...value } };
+  }
   for (const [id, use] of Object.entries(plugins)) {
     if (!isRecord(use)) throw wrong(`the switches of "${id}" have to be an object.`);
     // A plugin that is off everywhere leaves nothing behind, so the list does not keep what was removed from pi long ago.

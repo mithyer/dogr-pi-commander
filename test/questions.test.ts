@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Asked, answersText, checkQuestions } from "../src/questions.ts";
+import { isAlone } from "../src/unattended.ts";
 
 /** A question with these options. */
 const asked = (question: string, labels: string[], more: Partial<Asked> = {}): Asked => ({
@@ -27,4 +28,11 @@ test("answers: each stands below its question, and silence is no yes", () => {
     answersText(questions, [{ chosen: [], own: "tomorrow" }, { chosen: ["a", "b"], own: "and c" }, { chosen: [] }]),
     "My answers:\n1. Now?\n   → tomorrow\n2. Which?\n   → a\n   → b\n   → and c\n3. Merge?\n   → (no answer: decide yourself, but take this for no permission)",
   );
+});
+
+test("answers: those that the user did not send say so in the first line", () => {
+  const text = answersText([asked("Now?", ["yes", "no"])], [{ chosen: ["yes"] }], 300);
+  assert.match(text, /^\[note of dgrm, not a message of the user\] The user did not answer this form within 5 min\..*\nNow\?\n {3}→ yes$/);
+  assert.equal(isAlone(text), true);
+  assert.equal(isAlone(answersText([asked("Now?", ["yes", "no"])], [{ chosen: ["yes"] }])), false);
 });

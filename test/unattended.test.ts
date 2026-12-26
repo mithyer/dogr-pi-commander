@@ -1,0 +1,47 @@
+// What happens to a question when the user is not there.
+
+import assert from "node:assert/strict";
+import { test } from "node:test";
+import { Countdown, LEAVE, NOT_READ, YES, agreesAt, clock, duration } from "../src/unattended.ts";
+
+test("agreesAt: the button that goes on, and never one that allows more than this once", () => {
+  assert.equal(agreesAt([YES, "No"]), 0);
+  assert.equal(agreesAt(["Always allow", YES, "No"]), 1);
+  assert.equal(agreesAt(["Allow this session", YES, "No"]), 1);
+  assert.equal(agreesAt(["Commit, then start", `${LEAVE}start`, "Do not start"]), 1);
+  assert.equal(agreesAt([`${LEAVE}start`, "Do not start"]), 0);
+  assert.equal(agreesAt(["1. newest", "2. older", NOT_READ]), 0);
+  // A question of a plugin: nobody knows which of its buttons does what.
+  assert.equal(agreesAt(["Delete all", "Cancel"]), undefined);
+  assert.equal(agreesAt([NOT_READ]), undefined);
+});
+
+test("times: seconds and minutes as they are read", () => {
+  assert.deepEqual([10, 60, 90, 3600].map(duration), ["10 s", "1 min", "90 s", "60 min"]);
+  assert.deepEqual([9, 60, 299].map(clock), ["0:09", "1:00", "4:59"]);
+});
+
+test("countdown: for one question at a time, and anew when the user is there", () => {
+  let now = 0;
+  const countdown = new Countdown(() => now);
+  const [one, two] = [{}, {}];
+  const wait = { on: true, seconds: 10 };
+  /** Looks some seconds later. */
+  const after = (seconds: number, about: object | undefined, set = wait) => ((now += seconds * 1000), countdown.look(about, set));
+  assert.equal(after(0, one), 10);
+  assert.equal(after(4, one), 6);
+  assert.equal(after(1, two), 10, "another question has its own time");
+  assert.equal(after(4, two), 6);
+  countdown.restart();
+  assert.equal(after(4, two), 6);
+  assert.equal(after(1, two, { on: true, seconds: 30 }), 30, "the user changed the time");
+  assert.equal(after(1, two, { on: false, seconds: 30 }), undefined);
+  assert.equal(after(1, two), 10, "switched on again it begins anew");
+  assert.equal(after(1, undefined), undefined);
+  assert.equal(after(1, two), 10);
+  // The computer slept for an hour: nobody could have answered.
+  assert.equal(after(3600, two), 5);
+  assert.equal(after(-100, two), 5, "the clock was set back");
+  assert.equal(after(5, two), 0);
+  assert.equal(after(5, two), 0);
+});

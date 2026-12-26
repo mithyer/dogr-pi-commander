@@ -214,6 +214,22 @@ it is off at first; each plugin has one switch for the commander and one for its
 
 In the settings file it is `"plugins": {"npm:pi-web-access": {"commander": true, "agents": true}}`.
 
+### When you do not answer
+
+Every question waits until you answer it. If you want the work to go on while you are away, type `/setting` and go to the page
+**Permissions**. It has two switches, both off at first, each with a time of its own:
+
+| Switch | What happens after the time |
+|---|---|
+| Confirmations | The answer is the one that lets the work go on: "Yes", but never "Always allow". This covers **every** question of the program, also a push, a commit and going on after failed reports. Changes that are not committed are left as they are |
+| Questions in the form | The form is sent with what you filled in and otherwise with what the commander recommends. Where it recommends nothing, it decides itself, but may not take that for a permission |
+
+The time that is left stands above the buttons, and any key or the mouse starts it anew. The conversation shows what was answered without
+you. What is refused without asking you stays refused. Questions about what you begin yourself, such as `/new`, and a form that you put
+aside wait for you. Think of the cost: with the first switch on, nothing stops agents that fail again and again.
+
+In the settings file it is `"unattended": {"confirmations": {"on": true, "seconds": 60}, "form": {"on": true, "seconds": 300}}`.
+
 ### Models of Antigravity
 
 When your pi has the extension [pi-antigravity-bridge](https://www.npmjs.com/package/@estebanforge/pi-antigravity-bridge), the page

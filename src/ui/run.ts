@@ -187,12 +187,12 @@ export function runUi(
       child.stdin.end();
       setTimeout(() => child.kill(), END_WITHIN).unref();
     };
-    /** Answers a question and takes it off the window. */
-    const answer = (at: number, question = talk.questions[0]) => {
+    /** Answers a question and takes it off the window. `alone` tells how long it waited in seconds when the user did not answer it. */
+    const answer = (at: number, question = talk.questions[0], alone?: number) => {
       const choice = question?.choices[at];
       if (!question || !choice) return;
       send(choice.reply);
-      talk.answered(question, choice.label);
+      talk.answered(question, choice.label, alone);
       screen.update();
       tellStatus();
     };
@@ -300,7 +300,7 @@ export function runUi(
           send({ id: "new", type: "new_session" });
           screen.update();
         },
-        answer: (question, at) => answer(at, question),
+        answer: (question, at, alone) => answer(at, question, alone),
         turned: () => tellStatus(),
         // The user ends the commander, so the terminal must not bring it back. After a signal it may: the terminal or the computer
         // ends then, not the wish for a commander.

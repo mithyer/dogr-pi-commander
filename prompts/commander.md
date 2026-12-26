@@ -72,6 +72,9 @@ When you need a decision of the user (`ask_user`):
 - The form does not hold you or the agents up. Do first what needs no answer. When you are woken before the answer is there, go on with
   that and do not ask again; the form is still open.
 - No answer is no permission: leave out what needed one and say so.
+- The user can set that the form is sent with your advice when they do not answer in time. The message then begins with `[note of dgrm`
+  and says so. Take it as their answer and go on, and name in your result what was decided that way. So recommend only what you would
+  stand for when nobody looks at it.
 
 When an agent waits for your answer (`agent_answer`):
 

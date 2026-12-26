@@ -2,6 +2,7 @@
 
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { ASK_USER, type Asked } from "../questions.ts";
+import { YES, duration } from "../unattended.ts";
 
 /** How urgent a line is. */
 export type Tone = "info" | "warning" | "error";
@@ -215,10 +216,14 @@ export class Talk {
    *
    * @param question - the question
    * @param label - the chosen button
+   * @param alone - how long the question waited in seconds, when the user did not press it
    */
-  answered(question: Question, label: string): void {
+  // TEST:ui.test.ts[unattended]
+  answered(question: Question, label: string, alone?: number): void {
     this.questions = this.questions.filter((each) => each !== question);
-    this.#notice(`${question.title}: ${label}`, "info");
+    // The user has to find what was decided without them.
+    if (alone !== undefined) this.#notice(`${question.title}: ${label} (without you, after ${duration(alone)})`, "warning");
+    else this.#notice(`${question.title}: ${label}`, "info");
   }
 
   /** Forgets the conversation, for a new one. */
@@ -288,7 +293,7 @@ export class Talk {
       const choices =
         method === "confirm"
           ? [
-              { label: "Yes", reply: answer({ confirmed: true }) },
+              { label: YES, reply: answer({ confirmed: true }) },
               { label: "No", reply: answer({ confirmed: false }) },
             ]
           : (record.options as string[]).map((value) => ({ label: clean(value), reply: answer({ value }) }));

@@ -217,6 +217,37 @@ test("permissions: what is allowed for good is listed, and one click takes it ba
   assert.deepEqual([more.saved().allowedCommands, more.saved().allowedFolders], [["otool -L <any>"], [deep]]);
 });
 
+test("unattended: both switches are off at first, and the time is set beside the one that is on", (t) => {
+  const { page, lines, text, click, press, saved } = open(t);
+  page.open("allowed");
+  const [first, second] = ["Confirmations: agree", "Questions in the form: take the advice"];
+  const row = (name: string) => lines().find((line) => line.includes(name))!;
+  assert.match(row(first), /\[ Off \] \[ \? \]/);
+  assert.match(row(second), /\[ Off \] \[ \? \]/);
+  click("Off", second);
+  assert.deepEqual(saved().unattended, { form: { on: true } });
+  assert.match(row(second), /\[ On, after 5 min \] \[ - \] \[ \+ \] \[ \? \]/);
+  assert.match(row(first), /Off/);
+  click("+", second);
+  assert.equal(saved().unattended.form.seconds, 600);
+  for (let i = 0; i < 12; i++) click("-", second);
+  assert.equal(saved().unattended.form.seconds, 10);
+  assert.match(row(second), /after 10 s/);
+  click("?", first);
+  assert.match(text(), /a push, which nobody can take back/);
+  // The keys are on the question mark still; the switch is the first button of the row.
+  press("\x1b[D", ENTER);
+  assert.equal(saved().unattended.confirmations.on, true);
+  click("On, after 10 s", second);
+  assert.deepEqual(saved().unattended.form, { on: false, seconds: 10 });
+  for (const width of [34, 54, 74, 80, 81]) {
+    const drawn = page.render(width).map(stripTerminalSequences);
+    for (const line of drawn) assert.ok(visibleWidth(line) <= width, `${width}: ${line}`);
+    // The narrowest one has them in two lines.
+    assert.match(drawn.join("\n"), /On, after 1 min \] \[ - \][ │\n]+\[ \+ \] \[ \? \]/, String(width));
+  }
+});
+
 test("antigravity: the switch is there for who has the extension, and says what it takes", (t) => {
   const { page, text, click, saved, state } = open(t);
   page.open("plugins");

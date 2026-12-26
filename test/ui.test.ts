@@ -207,6 +207,60 @@ test("window: the terminal is told what the commander does", async (t) => {
 /** What is reported while the question of the stand-in is open in the form. */
 const ASKED: ProgramStatus = { app: "dgrm", state: "blocked", kind: "question", message: "When is it done?" };
 
+/** Changes which questions of a window are answered without the user, as another window would do it. */
+const attend = (settings: string, unattended: object) =>
+  writeFileSync(settings, JSON.stringify({ ...JSON.parse(readFileSync(settings, "utf8")), unattended }));
+
+test("unattended: a question of the program gets its yes once the user switched that on and does nothing", async (t) => {
+  const { terminal, told, write, settings } = open(t);
+  const answers = () => ofType(told, "extension_ui_response");
+  await until(() => told().length > 1, "pi listens");
+  write("ask");
+  await until(() => terminal.text.includes("Switch anyway?"), "the question is drawn");
+  await sleep(1_500);
+  assert.ok(!terminal.text.includes("Without you"), "it is off at first");
+  attend(settings, { confirmations: { on: true, seconds: 2 }, form: { on: true, seconds: 1 } });
+  await until(() => terminal.text.includes('Without you: "Yes" in 0:02.'), "the time is shown");
+  // Whoever presses keys is there.
+  for (let i = 0; i < 8; i++) {
+    terminal.press("\x1b[C");
+    await sleep(400);
+  }
+  assert.deepEqual(answers(), []);
+  await until(() => answers().length > 0, "it is answered");
+  assert.deepEqual(answers(), [{ type: "extension_ui_response", id: "q1", confirmed: true }]);
+  await until(() => terminal.text.includes("New branch: Yes (without you, after 2 s)"), "the conversation says so");
+});
+
+test("unattended: the form is sent with the advice, but not while the user has put it aside", async (t) => {
+  const { terminal, told, write, settings } = open(t);
+  attend(settings, { form: { on: true, seconds: 1 } });
+  await until(() => told().length > 1, "pi listens");
+  write("ask me");
+  await until(() => terminal.text.includes("the recommended answers are sent in 0:01."), "the time is shown");
+  terminal.press("\x07");
+  await until(() => terminal.text.includes("Answer the question (Ctrl+G)"), "it is aside");
+  await sleep(2_500);
+  assert.equal(ofType(told, "prompt").length, 1);
+  terminal.press("\x07");
+  await until(() => ofType(told, "prompt").length > 1, "it is sent");
+  assert.match(ofType(told, "prompt")[1].message, /^\[note of dgrm, not a message of the user\][^]*When is it done\?\n {3}→ tomorrow$/);
+  await until(() => terminal.statuses.at(-1)?.state !== "blocked", "nobody is waited for any more");
+});
+
+test("unattended: what the user begins in the window waits for the user", async (t) => {
+  const { terminal, told, write, settings } = open(t);
+  attend(settings, { confirmations: { on: true, seconds: 1 } });
+  await until(() => told().length > 1, "pi listens");
+  write("work");
+  await until(() => terminal.text.includes("Stop (Esc)"), "it works");
+  write("/new");
+  await until(() => terminal.text.includes("Start a new conversation?"), "the window asks");
+  await sleep(2_500);
+  assert.equal(ofType(told, "new_session").length, 0);
+  terminal.press("\x1b");
+});
+
 test("form: put aside while everything rests it no longer blocks, and brought back it does", async (t) => {
   const { terminal, told, write } = open(t);
   const last = () => terminal.statuses.at(-1);

@@ -28,7 +28,8 @@ import {
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { Conversation } from "../conversation.ts";
-import type { Choice } from "../roles.ts";
+import type { Choice, Settings } from "../roles.ts";
+import { Countdown, agreesAt, clock } from "../unattended.ts";
 import { AgentCards, AgentWindow } from "./agents.ts";
 import { TICK, spinner } from "./beat.ts";
 import {
@@ -67,6 +68,9 @@ const COLORS_WITHIN = 1000;
 
 /** The least time between two questions for the colors of the terminal, in milliseconds. */
 const COLORS_AGAIN = 2000;
+
+/** How often the time is looked at that a question has left, in milliseconds. */
+const COUNT_EVERY = 1000;
 
 /** The least width of a window that shows the conversation and the agents beside each other. */
 const SPLIT_FROM = 100;
@@ -117,8 +121,8 @@ export interface ScreenActions {
   shorten(): void;
   /** Starts the commander again with the plugins the user wants now, as soon as it is done. */
   reload(): void;
-  /** Answers a question with one of its buttons. */
-  answer(question: Question, choice: number): void;
+  /** Answers a question with one of its buttons. `alone` tells how long it waited in seconds when the user did not press it. */
+  answer(question: Question, choice: number, alone?: number): void;
   /** The user put the form aside or brought it back, or a question of the window itself came or went: {@link Screen.waitsFor} may be another. */
   turned(): void;
   /** Ends the program. */
@@ -195,6 +199,8 @@ const HINT = "Click, or ←→ and Enter · Esc takes the last";
 // TEST:ui.test.ts[card]
 export class Card implements Component {
   readonly question: Question;
+  /** What stands above the buttons while the question is about to be answered without the user. */
+  counts?: string;
   readonly #buttons: Buttons;
   /** Before this time nothing is taken. */
   readonly #armedAt: number;
@@ -231,7 +237,7 @@ export class Card implements Component {
   width(most: number): number {
     const { title, message, choices } = this.question;
     const buttons = choices.reduce((sum, { label }) => sum + visibleWidth(label) + 5, 0);
-    const texts = [title, HINT, ...message.split("\n")].map((line) => visibleWidth(line));
+    const texts = [title, HINT, this.counts ?? "", ...message.split("\n")].map((line) => visibleWidth(line));
     // The edge takes some columns more than the sides.
     return Math.max(1, Math.min(most, Math.max(buttons, ...texts) + FRAME + 2));
   }
@@ -245,12 +251,13 @@ export class Card implements Component {
       return marked(indent.slice(0, inner - 1), line.slice(indent.length), inner);
     });
     const buttons = this.#buttons.render(inner);
+    const counts = this.counts === undefined ? [] : wrapTextWithAnsi(ink("yellow")(this.counts), inner);
     // Besides the message there are the two edges and the empty line above the buttons.
-    const room = Math.max(1, Math.min(lines.length, this.#height() - head.length - buttons.length - 3));
+    const room = Math.max(1, Math.min(lines.length, this.#height() - head.length - counts.length - buttons.length - 3));
     const top = this.#scroll.lay(lines.length, room);
     this.#message = 1 + head.length;
-    this.#below = this.#message + room + 1;
-    return frame("yellow", [...head, ...lines.slice(top, top + room), "", ...buttons], width, {
+    this.#below = this.#message + room + 1 + counts.length;
+    return frame("yellow", [...head, ...lines.slice(top, top + room), "", ...counts, ...buttons], width, {
       foot: grey(this.#scroll.long ? `↑↓ scroll · ${HINT}` : HINT),
       footEnd: this.#scroll.long ? ink("yellow")(`${top + 1}-${top + room} of ${lines.length}`) : undefined,
       thumb: (line) => line >= head.length && line < head.length + room && this.#scroll.thumb(line - head.length),
@@ -494,8 +501,11 @@ class Box implements Component {
 class Desk extends TuiAltScreen {
   /** Called for the mouse outside of everything that floats. What it takes does not reach the window below. */
   outside: (event: TuiMouseEvent) => boolean = () => false;
+  /** Called whenever the user moves the mouse or presses something with it. */
+  touched: () => void = () => {};
 
   protected override dispatchMouseToOverlay(event: TuiMouseEvent): ReturnType<TuiAltScreen["dispatchMouseToOverlay"]> {
+    this.touched();
     const found = super.dispatchMouseToOverlay(event);
     return !found.hit && this.outside(event) ? { hit: true } : found;
   }
@@ -593,6 +603,12 @@ export class Screen {
   /** Whether the user put the form aside, and whether it was shown when the window was brought up to date last. */
   #formAside = false;
   #formWasShown = false;
+  /** Counts down to the answer that a question gets without the user, if the user set that. */
+  readonly #countdown = new Countdown();
+  /** Reads what the user set for that. */
+  readonly #unattended: () => Settings["unattended"] | undefined;
+  /** Looks at the time that is left, as long as a question waits. */
+  #counter?: NodeJS.Timeout;
   /** Tells whether the agents stand beside the conversation, in a window of this width or as it is now. */
   readonly #split: (width?: number) => boolean;
   /** Moves the line between the sides by some columns. */
@@ -613,7 +629,16 @@ export class Screen {
     this.#talk = talk;
     this.#actions = actions;
     this.#share = shares?.read();
+    this.#unattended = () => {
+      try {
+        return store.read().unattended;
+      } catch {
+        // With a mistake in the settings every question waits; the extension shows the mistake.
+        return undefined;
+      }
+    };
     this.#tui = new Desk(terminal, false);
+    this.#tui.touched = () => this.#countdown.restart();
     this.#tui.outside = (event) => {
       // The wheel still scrolls the conversation behind a question. A click there is no answer, and nothing below may take it.
       if (this.#card) return event.type !== "wheel";
@@ -724,6 +749,7 @@ export class Screen {
     const left = new VStack([{ component: conversation, grow: 1, basis: 0 }, this.#bottom]);
     this.#main = new Sides(left, divider, this.#agents, split, () => this.#share);
     this.#tui.addInputListener((data) => {
+      this.#countdown.restart();
       // Not every terminal tells when its theme changes, and a dark block under the text of a light theme cannot be read.
       if (this.#asked !== undefined && Date.now() - this.#asked >= COLORS_AGAIN) this.#askColors();
       return this.#key(data);
@@ -757,7 +783,8 @@ export class Screen {
 
   stop(): void {
     clearInterval(this.#ticker);
-    this.#ticker = undefined;
+    clearInterval(this.#counter);
+    this.#ticker = this.#counter = undefined;
     this.#tui.stop();
   }
 
@@ -791,6 +818,7 @@ export class Screen {
       this.#cardFloat = this.#card && this.#showFloat(this.#card, (most) => this.#card?.width(most) ?? most);
     }
     this.#updateForm();
+    this.#count();
     const { renewal } = this;
     const open = this.#form && !this.#formShown ? this.#talk.asked.length : 0;
     const split = (this.#wasSplit = this.#split());
@@ -835,6 +863,43 @@ export class Screen {
     this.#tui.setLayoutRoot(keys && !split ? this.#agents : this.#main);
     this.#tui.setFocus(this.#card ?? steps ?? form ?? (floats ? this.#whole! : keys ? this.#cards : this.#editor));
     this.#tui.requestRender();
+  }
+
+  /**
+   * Shows how long the question on top still waits for the user, and tells how long that is. Only what is on top counts: below it nobody
+   * could read what is about to happen. A question of the window itself does not, because the user has just begun something there, nor does
+   * a form that the user put aside.
+   *
+   * @returns the seconds that are left, how long it was to wait, and how it is answered then; undefined when it waits for good
+   */
+  // TEST:ui.test.ts[unattended]
+  #count(): { left: number; whole: number; go: () => void } | undefined {
+    const card = this.#card?.question === this.#talk.questions[0] ? this.#card : undefined;
+    const form = this.#formShown ? this.#form : undefined;
+    // It is looked at also while nothing is counted: the user may switch it on in another window.
+    if (card || form) this.#counter ??= setInterval(() => this.#countOn(), COUNT_EVERY).unref();
+    else {
+      clearInterval(this.#counter);
+      this.#counter = undefined;
+    }
+    const wait = (card || form) && this.#unattended()?.[card ? "confirmations" : "form"];
+    const at = card && agreesAt(card.question.choices.map(({ label }) => label));
+    const about = card ? (at === undefined ? undefined : card.question) : form && this.#talk.asked;
+    const left = this.#countdown.look(about, wait || { on: false, seconds: 0 });
+    const anew = "A key or the mouse starts the time anew.";
+    const text = (what: string) => (left === undefined ? undefined : `${what} in ${clock(left)}. ${anew}`);
+    if (card) card.counts = text(`Without you: "${card.question.choices[at ?? 0]!.label}"`);
+    if (form) form.counts = text(form.undecided ? "Without you the commander decides" : "Without you the recommended answers are sent");
+    if (left === undefined || !wait) return undefined;
+    const whole = wait.seconds;
+    return { left, whole, go: () => (card ? this.#actions.answer(card.question, at!, whole) : form!.sendAlone(whole)) };
+  }
+
+  /** Looks at the time that is left and answers when there is none. */
+  #countOn(): void {
+    const count = this.#count();
+    if (count?.left === 0) count.go();
+    else if (count) this.#tui.requestRender();
   }
 
   /** Whether the form is to be seen. The questions of the program and the settings cover it until they are gone. */
