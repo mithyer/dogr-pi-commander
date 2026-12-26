@@ -108,9 +108,10 @@ export function buttonText(label: string, hue: Hue = "grey", chosen = false): st
  *
  * @param hue - its color
  * @param word - the word
+ * @param write - makes the function that colors the word
  * @returns the text; without blocks only the color is left
  */
-export const pill = (hue: Hue, word: string) => (hasBlocks() ? onBlock(hue, ` ${ink(hue)(word)} `) : ink(hue)(word));
+export const pill = (hue: Hue, word: string, write = ink) => (hasBlocks() ? onBlock(hue, ` ${write(hue)(word)} `) : write(hue)(word));
 
 /** Below this width every column is needed for the text. */
 const NARROW = 20;

@@ -144,7 +144,7 @@ test("window: the cross closes it, and the arrows lead to the other agents", () 
   assert.deepEqual(asked, ["close", 1, -1]);
 });
 
-test("blink: the state of an agent at work swaps its colors every half second, no other one does", (t) => {
+test("blink: the state of an agent at work is pale every other second, no other one does", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
   const asks = { id: 1, tool: "bash", what: "x", reason: "made-up" };
   const cards = new AgentCards(() => {}, () => 20);
@@ -152,17 +152,17 @@ test("blink: the state of an agent at work swaps its colors every half second, n
   const look = () => {
     t.mock.timers.setTime(0);
     const first = drawn();
-    t.mock.timers.setTime(500);
+    t.mock.timers.setTime(1000);
     return [first, drawn()] as const;
   };
   cards.exchanges = [exchange("c1", "working")];
   const [on, off] = look();
-  assert.ok(on.includes("\x1b[7m") && !off.includes("\x1b[7m"));
+  assert.ok(!on.includes("\x1b[2m") && off.includes("\x1b[2m"));
   assert.equal(stripTerminalSequences(on), stripTerminalSequences(off));
   for (const still of [exchange("c1", "report", [REPORT]), exchange("c1", "working", [], { asks })]) {
     cards.exchanges = [still];
     const [one, other] = look();
     assert.equal(one, other);
-    assert.ok(!one.includes("\x1b[7m"));
+    assert.ok(!one.includes("\x1b[2m"));
   }
 });

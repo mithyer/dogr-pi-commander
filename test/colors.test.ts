@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type RgbColor, type TerminalColors, rgbColor, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
-import { block, contrast, onBlock, setTerminalColors, shades } from "../src/ui/colors.ts";
+import { block, contrast, ink, onBlock, pale, setTerminalColors, shades } from "../src/ui/colors.ts";
 
 /** Reads a color such as "#0a141e". */
 const hex = (text: string): RgbColor => {
@@ -49,4 +49,14 @@ test("block: a terminal that does not tell its background shows only the bar", (
   const begin = onBlock("red", "").replace("\x1b[49m", "");
   assert.ok(begin.length > 0);
   assert.equal(onBlock("red", `a${onBlock("blue", "b")}c\x1b[0md`).split(begin).length - 1, 3);
+});
+
+test("pale: the same word in a weaker color, or dim where the background is not known", (t) => {
+  t.after(() => setTerminalColors({}));
+  setTerminalColors({});
+  assert.equal(pale("blue")("x"), `\x1b[2m${ink("blue")("x")}\x1b[22m`);
+  setTerminalColors(theme("#262427", "#fcfcfa"));
+  assert.notEqual(pale("blue")("x"), ink("blue")("x"));
+  assert.ok(!pale("blue")("x").includes("\x1b[2m"));
+  assert.equal(stripTerminalSequences(pale("blue")("x")), "x");
 });

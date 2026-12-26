@@ -4,7 +4,7 @@
 export const TICK = 125;
 
 /** How many pictures of the spinner a word that blinks stays bright, and then pale. */
-const BLINK = 4;
+const BLINK = 8;
 
 /** The pictures of the spinner, the same as those of pi. */
 const FRAMES = ["⠋", "⠙", "⠹", "⠸", "⠼", "⠴", "⠦", "⠧", "⠇", "⠏"];
@@ -22,7 +22,7 @@ export const spinner = (now = Date.now()): string => FRAMES[Math.floor(now / TIC
  * Tells whether a word that blinks is bright at a moment.
  *
  * @param now - the time in milliseconds
- * @returns whether it is bright; otherwise it is drawn as usual
+ * @returns whether it is drawn as usual; otherwise it is pale
  */
 // TEST:beat.test.ts
 export const bright = (now = Date.now()): boolean => Math.floor(now / (TICK * BLINK)) % 2 === 0;

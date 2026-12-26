@@ -47,8 +47,11 @@ const KEPT = 0.9;
 /** The contrast that colored text has at least, as the guidelines for the web count it. */
 const LEAST_CONTRAST = 4.5;
 
-/** What begins each color: as text and as the background of a block. A terminal that does not tell its background gets no blocks. */
-let codes: Record<Hue, { ink: string; block?: string }> = make({});
+/** How much of the background shows through the text that is pale for a moment. */
+const PALE = 0.4;
+
+/** What begins each color: as text, as pale text, and as the background of a block. A terminal that does not tell its background gets no blocks. */
+let codes: Record<Hue, { ink: string; pale?: string; block?: string }> = make({});
 
 /** How bright a color is, from 0 to 1. */
 function brightness(color: Color): number {
@@ -120,7 +123,8 @@ export function shades({ background, foreground, palette }: TerminalColors): Rec
 function make(terminal: TerminalColors): typeof codes {
   const mode = getCapabilities().trueColor ? "truecolor" : "256color";
   const found = Object.entries(shades(terminal)).map(([hue, { ink, block }]) => {
-    return [hue, { ink: foregroundAnsi(ink, mode), block: block && backgroundAnsi(block, mode) }];
+    const pale = block && foregroundAnsi(mixColors(ink, block, PALE, "srgb"), mode);
+    return [hue, { ink: foregroundAnsi(ink, mode), pale, block: block && backgroundAnsi(block, mode) }];
   });
   return Object.fromEntries(found);
 }
@@ -156,6 +160,18 @@ export const strikethrough = style(9, 29);
  * @returns the function
  */
 export const ink = (hue: Hue) => (text: string) => `${codes[hue].ink}${text}\x1b[39m`;
+
+/**
+ * Makes a function that writes in a color as if it were a little transparent, for a text on the block of the same color.
+ *
+ * @param hue - the color
+ * @returns the function; when the terminal did not tell its background, it leaves the paling to the terminal
+ */
+// TEST:colors.test.ts[pale]
+export const pale = (hue: Hue) => (text: string) => {
+  const begin = codes[hue].pale;
+  return begin ? `${begin}${text}\x1b[39m` : dim(ink(hue)(text));
+};
 export const red = ink("red");
 export const green = ink("green");
 export const yellow = ink("yellow");

@@ -12,6 +12,6 @@ test("spinner: another picture with every tick, each one column wide, and round 
   assert.equal(spinner(10 * TICK), pictures[0]);
 });
 
-test("blink: half a second bright, half a second not", () => {
-  assert.deepEqual([0, 499, 500, 999, 1000].map(bright), [true, true, false, false, true]);
+test("blink: a second bright, a second not", () => {
+  assert.deepEqual([0, 999, 1000, 1999, 2000].map(bright), [true, true, false, false, true]);
 });

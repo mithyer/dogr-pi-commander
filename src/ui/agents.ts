@@ -15,7 +15,7 @@ import {
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { bright } from "./beat.ts";
-import { BAR, type Hue, SEAT_HUES, bold, ink, inverse } from "./colors.ts";
+import { BAR, type Hue, SEAT_HUES, bold, ink, inverse, pale } from "./colors.ts";
 import { type Exchange, type Turn, latest } from "./exchange.ts";
 import { CROSS, FRAME, frame, onCross, pill, thumbStyle } from "./frame.ts";
 import { Scroll } from "./scroll.ts";
@@ -68,12 +68,11 @@ export function stateOf({ agent, turns }: Exchange): { word: string; hue: Hue } 
 /** Tells whether an agent is at work now. One that waits for an answer is not. */
 const works = ({ agent }: Exchange): boolean => agent.state === "working" && !agent.asks;
 
-/** Writes the state of an agent on a small block. That of an agent at work blinks: every other half second its colors are swapped. */
+/** Writes the state of an agent on a small block. That of an agent at work blinks slowly: every other second its word is a little pale. */
 // TEST:agents.test.ts[blink]
 function badge(exchange: Exchange): string {
   const { word, hue } = stateOf(exchange);
-  const text = pill(hue, word);
-  return works(exchange) && bright() ? inverse(text) : text;
+  return pill(hue, word, works(exchange) && !bright() ? pale : ink);
 }
 
 /**
