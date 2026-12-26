@@ -7,7 +7,10 @@ import { isAbsolute } from "node:path";
 /** One thing that is allowed for good. */
 export type Grant = { plugin: string; tool: string } | { command: string } | { folder: string };
 
-/** Everything that is allowed for good. */
+/** One thing that is allowed until the commander restarts: also a program, whatever code it is given. */
+export type Passing = Grant | { program: string };
+
+/** Everything that is allowed. */
 export interface Allowed {
   /** Tools by the plugin they belong to, whatever they are called with. */
   tools: Record<string, string[]>;
@@ -15,28 +18,41 @@ export interface Allowed {
   commands: string[];
   /** Folders that may be read with everything in them. */
   folders: string[];
+  /** Programs that may run any code, as {@link codeProgram} names them. A running commander remembers them; they are never saved. */
+  programs?: string[];
 }
 
 /** What stands in a command for a path, a number or a variable. */
 export const ANY = "<any>";
 
 /**
- * Programs that run what they are given or what a file of the project tells them. Allowing one of them for good would allow everything.
- * The list cannot be complete; the user reads the command before allowing it.
+ * Languages, package managers, builders and test runners. They run what they are given or what a file of the project tells them, so
+ * allowing one of them for good would allow everything. The user can allow it until the commander restarts.
  */
-const RUNS_CODE = new Set([
-  ...["node", "deno", "bun", "tsx", "ts-node", "osascript", "swift", "java", "go", "Rscript"],
+const CODE = new Set([
+  ...["node", "deno", "bun", "tsx", "ts-node", "swift", "java", "go", "Rscript"],
   ...["npm", "pnpm", "yarn", "cargo", "npx", "uvx", "uv", "pipx", "poetry", "bundle", "rake", "mix", "gem"],
   ...["make", "gmake", "cmake", "ninja", "just", "gradle", "mvn", "bazel", "xcodebuild", "fastlane", "pod"],
   ...["pytest", "jest", "vitest", "mocha", "playwright"],
-  ...["docker", "podman", "kubectl", "lldb", "gdb", "expect", "tmux", "screen", "open", "sqlite3", "psql", "mysql"],
+  ...["sh", "bash", "zsh", "dash", "fish", "ksh"],
+]);
+
+/**
+ * Programs that run code or other programs as well, and reach further than the project: other apps, containers, data bases, terminals.
+ * They are looked at every time. The list cannot be complete; the user reads the command before allowing it.
+ */
+const REACHES_FURTHER = new Set([
+  ...["osascript", "docker", "podman", "kubectl", "lldb", "gdb", "expect", "tmux", "screen", "open", "sqlite3", "psql", "mysql"],
   ...["vi", "vim", "nvim", "ed", "ex", "emacs"],
-  ...["sh", "bash", "zsh", "dash", "fish", "ksh", "source", ".", "eval", "exec", "trap", "alias", "builtin"],
+  ...["source", ".", "eval", "exec", "trap", "alias", "builtin"],
   ...["arch", "script", "sandbox-exec", "taskpolicy", "unbuffer", "flock", "watch", "parallel", "entr", "caffeinate", "stdbuf", "setsid", "chronic"],
 ]);
 
 /** Languages whose programs often carry a version, such as `python3.12`. */
 const VERSIONED = /^(python|pypy|ruby|perl|php|lua|tclsh|pip)[\d.]*$/;
+
+/** What runs the code of a language, where the language has another name than its program. */
+const LANGUAGES = new Map([["javascript", "node"], ["typescript", "node"], ["r", "Rscript"]]);
 
 /** Words that say that a program changes something. The list cannot be complete either. */
 const CHANGES = new Set([
@@ -93,6 +109,19 @@ export function isGrant(grant: unknown): grant is Grant {
 }
 
 /**
+ * Names a program that runs any code, the way the user can allow it until the commander restarts.
+ *
+ * @param name - the program as the command names it, or a language
+ * @returns the name without a version, or undefined when it is no such program. One with a path in front can be any file.
+ */
+// TEST:grants.test.ts[codeProgram]
+export function codeProgram(name: string): string | undefined {
+  const versioned = VERSIONED.exec(name)?.[1];
+  const program = versioned ?? LANGUAGES.get(name) ?? name;
+  return versioned !== undefined || CODE.has(program) ? program : undefined;
+}
+
+/**
  * Writes a command the way it is allowed for good: every word as it is, and {@link ANY} for each path, number and variable.
  *
  * @param words - the program and its words
@@ -102,7 +131,7 @@ export function isGrant(grant: unknown): grant is Grant {
 // TEST:grants.test.ts[command]
 export function commandGrant(words: string[], exists: (word: string) => boolean): string | undefined {
   const [program = "", ...rest] = words;
-  if (RUNS_CODE.has(program) || VERSIONED.test(program)) return undefined;
+  if (codeProgram(program) !== undefined || REACHES_FURTHER.has(program)) return undefined;
   // Such a word could be the one that says what the program does.
   if (rest[0]?.includes("$")) return undefined;
   const parts = [program];
@@ -126,7 +155,8 @@ export function commandGrant(words: string[], exists: (word: string) => boolean)
  * @param grant - what is allowed
  * @returns a few words that go on after "it may"
  */
-export function grantText(grant: Grant): string {
+export function grantText(grant: Passing): string {
+  if ("program" in grant) return `run ${grant.program} with any code`;
   if ("tool" in grant) return `call ${grant.tool}, whatever it is called with`;
   return "command" in grant ? `run ${grant.command}` : `read everything in ${shortFolder(grant.folder)}`;
 }

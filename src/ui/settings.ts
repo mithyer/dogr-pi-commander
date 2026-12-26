@@ -291,6 +291,7 @@ export class SettingsWindow extends Steps {
     const rows: Row[] = [
       heading("Always allowed"),
       grey("What every commander on this computer does without asking you. Your agents are not affected: the commander decides for them."),
+      grey("What you allowed for one session is not listed. It ends when that commander restarts or opens another conversation."),
     ];
     /** Lists some of it in a fixed order: what is allowed next must not move the others. */
     const list = (title: string, grants: Grant[], text: (grant: Grant) => string) => {
@@ -321,7 +322,7 @@ export class SettingsWindow extends Steps {
       folders.map((folder) => ({ folder })),
       (grant) => ("folder" in grant ? shortFolder(grant.folder) : ""),
     );
-    if (rows.length === 2) rows.push("", grey('  Nothing yet. When the commander asks you about a call, the button "Always allow" puts it here.'));
+    if (rows.length === 3) rows.push("", grey('  Nothing yet. When the commander asks you about a call, the button "Always allow" puts it here.'));
     return rows;
   }
 

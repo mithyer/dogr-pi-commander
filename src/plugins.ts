@@ -5,7 +5,7 @@ import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
 import type { Env } from "./backend.ts";
-import { isToolName } from "./grants.ts";
+import { codeProgram, isToolName } from "./grants.ts";
 import { type Ask, type Verdict, type Work, judge, judgeRead, judgeShell, refusedCommand, together, within } from "./guard.ts";
 import { type PluginUser, readSettings, settingsFile } from "./roles.ts";
 
@@ -71,12 +71,17 @@ const unclear = (ask: string, { role }: Work): Ask => ({ ask, ...(role === "plan
 const execute: Check = ({ language, code, file, background }, work) => {
   const start = top(work.folder);
   const text = String(code ?? "");
-  if (!SHELLS.has(String(language))) {
+  /** Judges code in another language: only the user can allow it, call by call or until the commander restarts. */
+  const foreign = (): Verdict | undefined => {
     const refuse = refusedCommand(text, work);
-    return refuse ? { refuse } : unclear(`Nobody can tell what this code in ${String(language).slice(0, 20)} does.`, work);
-  }
+    if (refuse) return { refuse };
+    const program = work.allowed && codeProgram(String(language));
+    if (program !== undefined && work.allowed?.programs?.includes(program)) return undefined;
+    const ask = unclear(`Nobody can tell what this code in ${String(language).slice(0, 20)} does.`, work);
+    return program === undefined ? ask : { ...ask, session: [{ program }] };
+  };
   return together([
-    judgeShell(text, work, start),
+    SHELLS.has(String(language)) ? judgeShell(text, work, start) : foreign(),
     file === undefined ? undefined : judgeRead(resolve(start, String(file)), work),
     background ? { ask: "It would go on running after the call." } : undefined,
   ]);

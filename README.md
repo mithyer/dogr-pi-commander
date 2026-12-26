@@ -182,19 +182,22 @@ it is off at first; each plugin has one switch for the commander and one for its
 | A change counts | For those that start from then on | After a restart, which a button on the page does once nothing is under way |
 | A call that is asked about | The commander allows or refuses it | You do, with a button |
 | "Always allow" | Not there: the commander decides about every call | Allows the tool, or the commands and folders of the call, from then on. The page **Permissions** lists them and takes them back |
+| "Allow this session" | Not there | Allows a program that runs any code, such as `python3` or `npm`, until the commander restarts or another conversation is opened |
 
 - These tools were tried with the rules of `dgrm` and run without a question: searching the web and reading pages (`pi-web-access`), and
   finding files and text in the project (`@ff-labs/pi-fff`). A page behind your login, a file of this computer that would be handed to a
   service, or a search outside the project is asked about.
 - A shell command that goes through `context-mode` follows the same rules as one in the agent's own shell. For the commander itself that
-  means it may read, and you are asked about the rest. Code in another language is always asked about.
+  means it may read, and you are asked about the rest. Code in another language is asked about.
 - Every call of any other tool is asked about first, however harmless it is. What nobody may allow, such as `git push`, is also refused
   in the text of a command that such a tool would run.
 - "Always allow" covers one tool with whatever it is called, for every commander on this computer. Behind `pi-mcp-adapter` it covers one MCP
   tool, never all of them.
 - For a shell command through `context-mode` it covers exactly the commands and folders that the question lists. `<any>` in a command is any
-  path, number or variable; every other word has to be the same. Folders are only read. What runs code, such as `python3` or `npm`, and what
-  is known to change something has no such button and is asked about every time; the question says so.
+  path, number or variable; every other word has to be the same. Folders are only read. What runs code, such as `python3` or `npm`, can
+  only be allowed for the session. What reaches further, such as `docker` or `curl`, is asked about every time; the question says so.
+- "Allow this session" means that nobody looks at the code of that program any more, and code can change files. The commander is told to
+  only read with it. What nobody may allow, such as `git push`, stays refused where it stands in the call itself.
 - The rules look at what a tool is called with, not at what the plugin does. A plugin is a program with your rights: switch on only what
   you trust. This is no sandbox.
 - When a broken plugin keeps pi from starting, the commander starts without plugins and says why.

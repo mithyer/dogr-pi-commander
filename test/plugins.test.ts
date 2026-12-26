@@ -124,6 +124,17 @@ test("context-mode: a shell command counts like one of the agent's own shell, al
   // Another language is no shell: `a > b` writes nothing there, but nobody can tell what the code does.
   assert.equal(run("print(a > b)", { language: "python" }, planner), "ask");
   assert.equal(run("git push", { language: "fish" }), "refuse");
+  // The user can allow a language until the commander restarts, and it is the same as its program in a shell.
+  const allowed = { tools: {}, commands: [], folders: [], programs: [] as string[] };
+  const own: Work = { ...planner, allowed };
+  const verdict = judgePlugin(plugin, "ctx_execute", { language: "python", code: "print(1)" }, own);
+  assert.deepEqual(verdict && "ask" in verdict && verdict.session, [{ program: "python" }]);
+  allowed.programs.push("python");
+  assert.deepEqual([run("print(1)", { language: "python" }, own), run("python3 -c 1", {}, own), run("1", { language: "javascript" }, own)], ["run", "run", "ask"]);
+  // The other parts of the call count all the same.
+  assert.equal(run("git push", { language: "python" }, own), "refuse");
+  assert.equal(run("print(1)", { language: "python", background: true }, own), "ask");
+  assert.equal(run("print(1)", { language: "python", file: join(homedir(), ".ssh/id_made_up") }, own), "refuse");
   const batch = (...commands: string[]) => outcome(plugin, "ctx_batch", { commands, queries: ["a"] });
   assert.equal(batch("ls", "git log"), "run");
   assert.equal(batch("ls", "curl example.com"), "ask");

@@ -110,9 +110,26 @@ test("plugins: the user allows what a plugin of the commander does, and nobody a
   assert.equal(asked.length, questions);
   assert.match((await code("simctl erase all")).reason, /user did not allow/);
   assert.match((await code("simctl list; xcrun git push")).reason, /^Refused/);
-  // Code that can do anything gets no such button, and the window says why.
-  assert.match((await code("simctl list; python3 -c 1")).reason, /user did not allow/);
-  assert.match(asked.at(-1)!, /\nThere is no "Always allow" here: [^]*\n\nlanguage: shell\ncode: simctl list; python3 -c 1$/);
+  // What reaches further gets no such button, and the window says why.
+  assert.match((await code("simctl list; docker ps")).reason, /user did not allow/);
+  assert.match(asked.at(-1)!, /\nThere is no "Always allow" here: [^]*\n\nlanguage: shell\ncode: simctl list; docker ps$/);
+
+  // A program that runs any code is allowed for this session only: it is not in the settings and ends with the conversation.
+  const saved = readFileSync(settings, "utf8");
+  pressed = "Allow this session";
+  assert.equal(await code("python3 -c 1; sips -g a"), undefined);
+  assert.match(asked.at(-1)!, /"Allow this session" lets this commander do this until it restarts[^]*code can change files\.\n- run python with any code\n- run sips -g a\n\n[^]*\[Allow this session\|Yes\|No\]$/);
+  pressed = "No";
+  const shown = asked.length;
+  assert.equal(await code("python3 a.py; sips -g a"), undefined);
+  assert.equal(await call("ctx_execute", { language: "python", code: "print(1)" }), undefined);
+  assert.equal(asked.length, shown);
+  assert.match((await code("python3 a.py; git push")).reason, /^Refused/);
+  assert.equal(readFileSync(settings, "utf8"), saved);
+  await handlers.get("session_start")!({ reason: "new" }, { ...ctx, ui: { ...ui, setStatus: () => {} }, sessionManager: { getBranch: () => [] } });
+  await handlers.get("session_shutdown")!({}, ctx);
+  told.length = 0;
+  assert.match((await code("python3 a.py")).reason, /user did not allow/, "another conversation begins without it");
 
   // What cannot be saved counts for this call only, and the user hears of it.
   writeFileSync(settings, "{");

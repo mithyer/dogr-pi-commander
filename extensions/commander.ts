@@ -95,6 +95,9 @@ const LONGEST_CALL = 4_000;
 /** The button that allows a tool of a plugin for good. */
 const ALWAYS = "Always allow";
 
+/** The button that allows a program that runs any code, until the commander restarts or opens another conversation. */
+const SESSION = "Allow this session";
+
 /** How often the logs of the agents are looked at, in milliseconds. This reads small local files and calls no model. */
 const LOOK_EVERY = 1_000;
 
@@ -502,6 +505,7 @@ export default function commander(pi: ExtensionAPI): void {
 
   pi.on("session_start", async (event, ctx) => {
     clearInterval(timer);
+    passing = { commands: [], folders: [], programs: [] };
     /** The name of the space, once it was looked at for the first time. */
     let name: string | undefined;
     /** Whether a look is under way; opening a space can take longer than the time between two looks. */
@@ -617,14 +621,18 @@ export default function commander(pi: ExtensionAPI): void {
   // plugins that the user switched on for the commander. Of these the user allows every call that was not tried with our rules.
   // TEST:extension.test.ts[plugins]
   const plugins = installedPlugins(process.env);
-  /** What the user allowed for good. The settings are read every time, so that taking it back counts at once. */
-  const allowedForGood = (): Allowed => {
+  /** What the user allowed for this session only. It is kept nowhere else, so it ends with this pi. */
+  let passing: { commands: string[]; folders: string[]; programs: string[] } = { commands: [], folders: [], programs: [] };
+  /** What the user allowed, for good and for now. The settings are read every time, so that taking it back counts at once. */
+  const allowedNow = (): Allowed => {
+    let lasting: Allowed = { tools: {}, commands: [], folders: [] };
     try {
-      return readSettings(file).allowed;
+      lasting = readSettings(file).allowed;
     } catch {
       // With a mistake in the settings the user is asked; `look` shows the mistake.
-      return { tools: {}, commands: [], folders: [] };
     }
+    const { commands, folders, programs } = passing;
+    return { tools: lasting.tools, commands: [...lasting.commands, ...commands], folders: [...lasting.folders, ...folders], programs };
   };
   pi.on("tool_call", async (event, ctx) => {
     const { toolName: name } = event;
@@ -634,11 +642,12 @@ export default function commander(pi: ExtensionAPI): void {
     const input = event.input as Record<string, unknown>;
     // The commander has no files of its own to write, like a planner without a plan.
     const state = dirname(tasksPlace(process.env, "any"));
-    const work = { role: "planner", folder: ctx.cwd, state, pi: process.env.PI_CODING_AGENT_DIR, allowed: allowedForGood() } as const;
+    const work = { role: "planner", folder: ctx.cwd, state, pi: process.env.PI_CODING_AGENT_DIR, allowed: allowedNow() } as const;
     const verdict = judgePlugin(plugin, name, input, work);
     if (!verdict) return undefined;
     if ("refuse" in verdict) return block(`Refused: ${verdict.refuse} Do not work around this.`);
-    const { always } = verdict;
+    const { always, session } = verdict;
+    const grants = always ?? session;
     if (JSON.stringify(input).length > LONGEST_CALL) return block("Refused: the call is too long to be judged by the user. Make it shorter.");
     const title = `${plugin.name}: ${name}`;
     const all = [verdict.ask, ...(verdict.also ?? [])];
@@ -649,13 +658,24 @@ export default function commander(pi: ExtensionAPI): void {
     const no = block("The user did not allow this call. Do not try it another way.");
     // Without this line the user would look for the button that other questions have.
     const each = `There is no "${ALWAYS}" here: a call like this can do something else the next time.`;
-    if (!always) return (await ctx.ui.confirm(title, `${question}\n${each}\n\n${listCall(input)}`)) ? undefined : no;
-    const list = always.map((grant) => `- ${grantText(grant)}`).join("\n");
+    if (!grants) return (await ctx.ui.confirm(title, `${question}\n${each}\n\n${listCall(input)}`)) ? undefined : no;
+    const list = grants.map((grant) => `- ${grantText(grant)}`).join("\n");
     const any = list.includes(ANY) ? `\n${ANY} is any path, number or variable. Every other word has to be the same.` : "";
-    const covers = `"${ALWAYS}" lets every commander on this computer do this from now on. /setting takes it back.\n${list}${any}`;
+    const button = always ? ALWAYS : SESSION;
+    const lasts = always
+      ? `"${ALWAYS}" lets every commander on this computer do this from now on. /setting takes it back.`
+      : `"${SESSION}" lets this commander do this until it restarts or another conversation is opened. Nobody looks at the code then, and code can change files.`;
+    const covers = `${lasts}\n${list}${any}`;
     // The window shows the first line as the title. The harmless button is last, and the one beside it allows no more than this call.
-    const answer = await ctx.ui.select(`${title}\n${question}\n\n${covers}\n\n${listCall(input)}`, [ALWAYS, "Yes", "No"]);
-    if (answer === ALWAYS) {
+    const answer = await ctx.ui.select(`${title}\n${question}\n\n${covers}\n\n${listCall(input)}`, [button, "Yes", "No"]);
+    if (answer === SESSION && session) {
+      for (const grant of session) {
+        if ("program" in grant) passing.programs.push(grant.program);
+        else if ("command" in grant) passing.commands.push(grant.command);
+        else if ("folder" in grant) passing.folders.push(grant.folder);
+      }
+    }
+    if (answer === ALWAYS && always) {
       try {
         writeSettings(file, { allow: { grants: always, on: true } });
       } catch (error) {
@@ -663,7 +683,7 @@ export default function commander(pi: ExtensionAPI): void {
         ctx.ui.notify(`Could not be saved: ${(error as Error).message}`, "error");
       }
     }
-    return answer === ALWAYS || answer === "Yes" ? undefined : no;
+    return answer === button || answer === "Yes" ? undefined : no;
   });
 
   /**

@@ -556,6 +556,59 @@ test("variable: a program behind one is judged by its value, when that is certai
   assert.deepEqual(verdict && "ask" in verdict && verdict.always, [{ command: "made-up-program list --all" }]);
 });
 
+test("here-document: text for its program, and commands when a shell may get it", () => {
+  const commander: Work = { role: "planner", folder: WORK, allowed: { tools: {}, commands: [], folders: [] } };
+  const look = (command: string, by = commander) => judge("bash", { command }, by);
+  // One reason, and not one for each line; `a > 1` writes no file there.
+  const python = look("python3 - a.txt <<'E'\nimport re\nif a > 1: print(re.escape(a))\nE");
+  assert.deepEqual(python, { ask: "python3 is not among the programs that only read.", writes: true, session: [{ program: "python" }] });
+  for (const command of ["cat <<E\nit's $HOME\nE\ngit status", "cat <<-'E' | wc -l\n\ttouch a\n\tE\nls", "cat <<A <<\"B\"\nx y\nA\nz w\nB", "echo $((1 << 2))\nls"]) {
+    assert.equal(look(command), undefined, command);
+  }
+  for (const command of [
+    // What follows the document, what the shell fills in, and what a shell gets.
+    ...["cat <<E\nx\nE\ntouch a", "cat <<E\n$(touch a)\nE", "bash <<'E'\ntouch a\nE", "cat <<'E' | bash\ntouch a\nE"],
+    // Without an end there is no document.
+    ...["cat <<E\ntouch a", "cat <<E > a.txt\nx\nE", "cat <<<x\ntouch a"],
+    // Nobody can allow this, wherever it stands.
+    "python3 - <<'E'\ngit push\nE",
+  ]) {
+    const verdict = look(command);
+    assert.ok(verdict && "refuse" in verdict, command);
+  }
+  const quoted = look("cat <<'E'\n$(touch a)\nE");
+  assert.ok(!quoted || "ask" in quoted, "in quotes the shell fills in nothing");
+  // For an agent, too.
+  assert.equal(outcome("bash", { command: "bash <<'E'\ngit rebase main\nE" }), "ask");
+  assert.equal(outcome("bash", { command: "cat <<'E'\ngit rebase main\nE" }), "run");
+});
+
+test("this session: a program that runs any code can be allowed for now, but not what is refused", () => {
+  const allowed = { tools: {}, commands: [] as string[], folders: [] as string[], programs: [] as string[] };
+  const task: Work = { role: "planner", folder: WORK, allowed };
+  const session = (command: string) => {
+    const verdict = judge("bash", { command }, task);
+    if (!verdict) return "run";
+    if ("refuse" in verdict) return "refuse";
+    assert.equal(verdict.always && verdict.session, undefined, "one button is enough");
+    return verdict.session;
+  };
+  assert.deepEqual(session("python3 -c 1; python3.12 a.py; npm test"), [{ program: "python" }, { program: "npm" }]);
+  // What else the call needs goes along.
+  assert.deepEqual(session("simctl list; node a.js"), [{ command: "simctl list" }, { program: "node" }]);
+  assert.equal(session("simctl list"), undefined);
+  for (const command of ["python3 a.py; curl https://example.com", "docker ps", "eval $X", "./a.sh", "X=1 python3 a.py", "simctl erase all; npm test"]) {
+    assert.equal(session(command), undefined, command);
+  }
+  allowed.programs.push("python", "npm");
+  for (const command of ["python3 -c 1 | head", "npm test", "ls | xargs python3", "python3 - <<'E'\nx = 1\nE"]) assert.equal(session(command), "run", command);
+  assert.deepEqual(session("node a.js"), [{ program: "node" }]);
+  for (const command of ["npm install", "npm publish", "python3 a.py; git push", "python3 a.py > b.txt", "python3 ~/.ssh/a.py"]) assert.equal(session(command), "refuse", command);
+  // An agent asks the commander, call by call.
+  const agent = judge("bash", { command: "python3 a.py" }, { role: "planner", folder: WORK, plan: "/made-up/plan.md" });
+  assert.ok(agent && "ask" in agent && agent.session === undefined);
+});
+
 test("for good: a call names everything that would have to be allowed, or nothing", (t) => {
   const dir = realpathSync(mkdtempSync(join(homedir(), ".dgrm-made-up-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

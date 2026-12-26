@@ -5,7 +5,7 @@ import { existsSync, lstatSync, readlinkSync, realpathSync, statSync } from "nod
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
-import { type Allowed, type Grant, commandGrant, isFolder } from "./grants.ts";
+import { type Allowed, type Grant, type Passing, codeProgram, commandGrant, isFolder } from "./grants.ts";
 import type { Role } from "./roles.ts";
 import type { Task } from "./tasks.ts";
 
@@ -46,6 +46,12 @@ const RTK_SHELLS = new Set(["err", "test", "summary"]);
 
 /** Shells whose `-c` text is checked like a command of its own. */
 const SHELLS = new Set(["sh", "bash", "zsh", "dash"]);
+
+/** Programs that may run the text of a here-document as commands, also when it reaches them through a pipe. */
+const RUNS_TEXT = new Set([...SHELLS, "fish", "ksh", "eval", "source", ".", "xargs", "ssh"]);
+
+/** The beginning of a here-document: whether tabs before its lines are dropped, and the word that ends it, with or without quotes. */
+const HERE = /<<(-?)[ \t]*(?:'([^'\n]+)'|"([^"\n]+)"|(\\?)([\w.+-]+))(?=[\s;|&<>()]|$)/y;
 
 /** Package managers, and the words with which they change what is public. */
 const MANAGERS = new Set(["npm", "pnpm", "yarn", "bun", "cargo"]);
@@ -168,6 +174,8 @@ export interface Ask {
   writes?: true;
   /** What the user can allow the commander for good, so that such a call runs by itself. Without it every call has to be looked at. */
   always?: Grant[];
+  /** What the user can allow until the commander restarts, when a part of the call runs any code and nothing can be allowed for good. */
+  session?: Passing[];
   /** Further reasons, when more than one thing has to be allowed. */
   also?: string[];
 }
@@ -191,6 +199,8 @@ interface Command {
   targets: { word: string; writes: boolean }[];
   /** The name of the function that begins here. The commands of its body follow. */
   defines?: string;
+  /** What stands in its here-documents. */
+  texts?: string[];
 }
 
 /** Git commands that only read, so they may look into another repository. */
@@ -368,6 +378,25 @@ function writtenOut(word: string): string[] {
 }
 
 /**
+ * Finds the text of a here-document.
+ *
+ * @param text - the whole text
+ * @param from - the position where the first line of the document begins
+ * @param end - the word that ends it, alone on its line
+ * @param tabs - whether tabs may stand before that word
+ * @returns the document and the position behind the line that ends it, or undefined when nothing does
+ */
+function hereDocument(text: string, from: number, end: string, tabs: boolean): { body: string; next: number } | undefined {
+  for (let at = from; ; ) {
+    const stop = text.indexOf("\n", at);
+    const line = text.slice(at, stop < 0 ? text.length : stop);
+    if ((tabs ? line.replace(/^\t+/, "") : line) === end) return { body: text.slice(from, at), next: stop < 0 ? text.length : stop };
+    if (stop < 0) return undefined;
+    at = stop + 1;
+  }
+}
+
+/**
  * Splits a shell text into its commands. Quotes and backslashes are understood; brackets and pipes end a command, so that the one
  * inside is seen as well.
  *
@@ -380,6 +409,8 @@ function splitShell(text: string): Command[] {
   let word: string | undefined;
   /** Set when the next word is the target of a redirection: whether it is written. */
   let target: boolean | undefined;
+  /** The here-documents that begin behind this line. */
+  const awaited: { end: string; tabs: boolean; quoted: boolean; command: Command }[] = [];
   const endWord = () => {
     if (word === undefined) return;
     for (const each of writtenOut(word)) {
@@ -388,6 +419,13 @@ function splitShell(text: string): Command[] {
     }
     target = undefined;
     word = undefined;
+  };
+  /** Reads the mark of a here-document. One that nothing ends is none, so that what follows is not taken for harmless text. */
+  const here = (at: number): RegExpExecArray | undefined => {
+    HERE.lastIndex = at;
+    const found = HERE.exec(text);
+    const line = text.indexOf("\n", at);
+    return found && line >= 0 && hereDocument(text, line + 1, (found[2] ?? found[3] ?? found[5])!, found[1] === "-") ? found : undefined;
   };
   for (let i = 0; i < text.length; i++) {
     const char = text[i]!;
@@ -417,6 +455,12 @@ function splitShell(text: string): Command[] {
       word += quoted;
     } else if (char === "#" && word === undefined) {
       while (i + 1 < text.length && text[i + 1] !== "\n") i++;
+    } else if (char === "<" && here(i)) {
+      const [mark, dash, single, double, slash, bare] = here(i)!;
+      if (/^\d+$/.test(word ?? "")) word = undefined;
+      endWord();
+      awaited.push({ end: (single ?? double ?? bare)!, tabs: dash === "-", quoted: !bare || slash !== "", command: commands.at(-1)! });
+      i += mark.length - 1;
     } else if (char === "<" || char === ">") {
       // A number right before it names the stream and is no word of the command.
       if (/^\d+$/.test(word ?? "")) word = undefined;
@@ -454,6 +498,16 @@ function splitShell(text: string): Command[] {
       endWord();
       target = undefined;
       commands.push(next());
+      if (char !== "\n") continue;
+      for (const { end, tabs, quoted, command } of awaited.splice(0)) {
+        const found = hereDocument(text, i + 1, end, tabs);
+        // Then it is read as commands, which asks more and not less.
+        if (!found) break;
+        (command.texts ??= []).push(found.body);
+        // Without quotes around the word the shell fills in the document, and runs what stands in `$(...)`.
+        if (!quoted) commands.splice(commands.length - 1, 0, ...substitutions(found.body));
+        i = found.next;
+      }
     } else if (/\s/.test(char)) {
       endWord();
     } else {
@@ -644,13 +698,16 @@ function gitLook(name: string, rest: string[]): Look | undefined {
  * @param work - the work
  * @param asks - takes what somebody has to allow first
  * @param command - the command as the user can allow it for good, if that is possible
+ * @param code - the program that the user can allow until the commander restarts, if it runs any code
  * @returns why it is refused, or undefined
  */
-function takeLook(look: Look | undefined, work: Work, asks: Ask[], command?: string): string | undefined {
+function takeLook(look: Look | undefined, work: Work, asks: Ask[], command?: string, code?: string): string | undefined {
   if (!look) return undefined;
   if (look.changes && !work.plan) return `${look.reason} The commander changes nothing itself.`;
   if (command !== undefined && work.allowed?.commands.includes(command)) return undefined;
-  asks.push({ ask: look.reason, writes: true, ...(command === undefined ? {} : { always: [{ command }] }) });
+  if (code !== undefined && work.allowed?.programs?.includes(code)) return undefined;
+  const always = command === undefined ? {} : { always: [{ command }] };
+  asks.push({ ask: look.reason, writes: true, ...always, ...(code === undefined ? {} : { session: [{ program: code }] }) });
   return undefined;
 }
 
@@ -1138,14 +1195,18 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
   /** The folders that `pushd` remembered. */
   const stack: (string | undefined)[] = [];
   const commands = spelledOut(splitShell(text));
+  // A here-document is text for its program. Only when a shell may get it, it is made of commands.
+  const toShell = commands.some(({ words }) => words.some((word, i) => RUNS_TEXT.has(basename(word)) && (word !== "." || i === 0)));
   const defined = new Set(commands.flatMap(({ defines, words }) => defines ?? (words[0] === "function" && words[1] ? words[1] : [])));
-  for (const { words, targets } of commands) {
+  for (const { words, targets, texts = [] } of commands) {
     const { from, piped, inner } = program(words);
     const name = basename(words[from] ?? "");
     const rest = words.slice(from + 1);
     /** The folder before this command, which its own words start from. */
     const here = at;
     let reason: string | undefined;
+    for (const each of texts) reason ??= toShell ? refuseShell(each, work, asks, here) : refusedCommand(each, work);
+    if (reason) return reason;
     if (inner !== undefined) {
       reason = refuseShell(inner, work, asks, at);
     } else if (name === "cd" || name === "pushd") {
@@ -1204,8 +1265,10 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
       // What `xargs` adds is not seen here, so the command could be another one the next time.
       const exists = (word: string) => here !== undefined && existsSync(absolute(word, here));
       const command = work.allowed && look?.unknown && !piped ? commandGrant(look.unknown, exists) : undefined;
+      // Allowed with any code, so it does not matter what `xargs` adds.
+      const code = work.allowed && look?.unknown ? codeProgram(look.unknown[0]!) : undefined;
       const refuse =
-        takeLook(file ? { reason: "This writes a file.", changes: true } : undefined, work, asks) ?? takeLook(look, work, asks, command);
+        takeLook(file ? { reason: "This writes a file.", changes: true } : undefined, work, asks) ?? takeLook(look, work, asks, command, code);
       if (refuse) return refuse;
     }
     const needs = askProgram(name, rest);
@@ -1241,7 +1304,8 @@ export function refusedCommand(text: string, work: Work): string | undefined {
  * Puts the verdicts about the parts of one call together.
  *
  * @param verdicts - the verdicts; nothing for a part that may run
- * @returns a refusal, else one question with every reason. The user can allow it for good only when that is possible for each part.
+ * @returns a refusal, else one question with every reason. The user can allow it for good only when that is possible for each part, and
+ *   until the commander restarts when each part can be allowed in one of the two ways.
  */
 // TEST:guard.test.ts[for good]
 export function together(verdicts: (Verdict | undefined)[]): Verdict | undefined {
@@ -1252,12 +1316,15 @@ export function together(verdicts: (Verdict | undefined)[]): Verdict | undefined
   const first = asks.find(({ writes }) => writes) ?? asks[0];
   if (!first) return undefined;
   const also = [...new Set(asks.flatMap(({ ask, also = [] }) => [ask, ...also]))].filter((reason) => reason !== first.ask);
-  const always = asks.every((each) => each.always) ? asks.flatMap((each) => each.always!) : [];
-  const names = always.map((grant) => JSON.stringify(grant));
+  /** Leaves out what is named twice. */
+  const once = <T>(grants: T[]): T[] => [...new Map(grants.map((grant) => [JSON.stringify(grant), grant])).values()];
+  const always = asks.every((each) => each.always) ? once(asks.flatMap((each) => each.always!)) : [];
+  const passing = !always.length && asks.every((each) => each.always || each.session);
   return {
     ask: first.ask,
     ...(first.writes ? { writes: true } : {}),
-    ...(always.length ? { always: always.filter((_grant, i) => names.indexOf(names[i]!) === i) } : {}),
+    ...(always.length ? { always } : {}),
+    ...(passing ? { session: once(asks.flatMap((each): Passing[] => each.always ?? each.session!)) } : {}),
     ...(also.length ? { also } : {}),
   };
 }
