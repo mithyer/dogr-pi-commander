@@ -110,9 +110,9 @@ test("plugins: the user allows what a plugin of the commander does, and nobody a
   assert.equal(asked.length, questions);
   assert.match((await code("simctl erase all")).reason, /user did not allow/);
   assert.match((await code("simctl list; xcrun git push")).reason, /^Refused/);
-  // Code that can do anything gets no such button.
+  // Code that can do anything gets no such button, and the window says why.
   assert.match((await code("simctl list; python3 -c 1")).reason, /user did not allow/);
-  assert.doesNotMatch(asked.at(-1)!, /Always allow/);
+  assert.match(asked.at(-1)!, /\nThere is no "Always allow" here: [^]*\n\nlanguage: shell\ncode: simctl list; python3 -c 1$/);
 
   // What cannot be saved counts for this call only, and the user hears of it.
   writeFileSync(settings, "{");

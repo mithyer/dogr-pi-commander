@@ -117,6 +117,12 @@ const PLAIN_VARIABLES = /^((LC_\w+|LANG|LANGUAGE|TZ|COLUMNS|IFS|NO_COLOR|CLICOLO
 const PLAIN_SETTINGS =
   /^((color|log)\.[\w.]+|core\.(quotepath|abbrev)|diff\.(renames|renamelimit|algorithm|context))=|^core\.pager=(cat)?$/i;
 
+/** A word that sets a variable: its name, whether the value is added to the old one, and the value. */
+const SETS = /^(\w+)(\+?)=([^]*)$/;
+
+/** A value that is nothing but words, without anything that means something to a shell. */
+const PLAIN_VALUE = /^[\w.,:=@%+\/-]+( +[\w.,:=@%+\/-]+)*$/;
+
 /** Every program that is looked at, so that it is also found behind a wrapper. */
 const CHECKED = new Set([
   ...[...STEERING, ...SHELLS, ...MANAGERS, ...NETWORK],
@@ -459,6 +465,49 @@ function splitShell(text: string): Command[] {
 }
 
 /**
+ * Puts the value in the place of a variable that stands where a program is named, as in `G="git --no-pager"; $G log`, so that the
+ * command is judged by what it runs. Only a value that is certain counts: the text sets it before, on its own, and nowhere to anything
+ * else. Variables among the parameters stay as they are. Whether the line that sets it is reached is not looked at.
+ *
+ * @param commands - the commands of one text
+ * @returns the same commands with those programs written out
+ */
+// TEST:guard.test.ts[variable]
+function spelledOut(commands: Command[]): Command[] {
+  const values = new Map<string, string | undefined>();
+  for (const { words } of commands) {
+    const alone = words.every((word) => SETS.test(word));
+    for (const word of words) {
+      const [, name, more, value = ""] = SETS.exec(word) ?? [];
+      // `for G in`, `read G` and `unset G` change it as well, and there its name is a word of its own.
+      if (name === undefined) values.set(word, undefined);
+      else {
+        const certain = alone && !more && PLAIN_VALUE.test(value) && (!values.has(name) || values.get(name) === value);
+        values.set(name, certain ? value : undefined);
+      }
+    }
+  }
+  /** The variables that are set by now. */
+  const ready = new Set<string>();
+  return commands.map((command) => {
+    const { words } = command;
+    const at = words.findIndex((word) => !SETS.test(word) && !KEYWORDS.has(word));
+    if (at < 0) {
+      for (const word of words) ready.add(SETS.exec(word)?.[1] ?? "");
+      return command;
+    }
+    // Behind a program that starts another one, any word can be that other one.
+    const starts = WRAPPERS.has(basename(words[at]!)) || basename(words[at]!) === "rtk";
+    const written = words.flatMap((word, i) => {
+      const [, plain, braced] = (i === at || (starts && i > at) ? /^\$(?:(\w+)|\{(\w+)\})$/.exec(word) : null) ?? [];
+      const name = plain ?? braced;
+      return (name !== undefined && ready.has(name) && values.get(name)?.split(/ +/)) || [word];
+    });
+    return { ...command, words: written };
+  });
+}
+
+/**
  * Splits a shell text into its commands and their words. Redirections and their targets are left out.
  *
  * @param text - the text
@@ -684,6 +733,12 @@ function refuseGit(words: string[], work: Work, at: string | undefined, asks: As
   if (name === "branch" && has("--force", /^-[a-zA-Z]*[DfMC]/)) return "Forced changes of a branch are not part of a task.";
   if (name === "worktree" && sub !== "list") return "Only the commander makes and removes worktrees.";
   if (name === "stash" && ["drop", "clear", "pop"].includes(sub)) return "A stash may hold work of the user. Use git stash apply.";
+  if (name === "submodule" && sub === "foreach") {
+    // What stands behind it runs in a shell in each submodule, all of which lie below the folder.
+    const text = rest.slice(rest.indexOf(sub) + 1);
+    while (/^--(quiet|recursive)$/.test(text[0] ?? "")) text.shift();
+    return refuseShell(text.join(" "), work, asks, place);
+  }
   if (REMOTE.has(name) || (name === "remote" && ["prune", "show", "update"].includes(sub))) asks.push({ ask: `git ${name} goes over the network.` });
   // In a repository of its own below the folder for temporary files an agent may do what is not refused above.
   const scratch = (value: string) => !value.includes("$") && inScratch(absolute(value, at ?? folder), folder);
@@ -835,6 +890,22 @@ function sedReads(script: string): boolean {
 }
 
 /**
+ * Writes a number in the place of each line number that the shell puts into a script of `sed`, as in `"$((n-5)),$((n+9))p"` and
+ * `"$n,${m}p"`. What is calculated is always a number. A variable counts as one only beside the comma between two lines; `$w` and `$e`
+ * do not, because in single quotes they are the last line and a command that writes or runs something.
+ *
+ * @param script - the script as written
+ * @returns the script with numbers
+ */
+// TEST:guard.test.ts[planner's shell]
+function numbered(script: string): string {
+  return script
+    .replace(/\$\(\([\w\s$+*\/%-]+\)\)/g, "1")
+    .replace(/\$(?:(?![we],)[a-zA-Z_]\w*|\{\w+\})(?=,)/g, "1")
+    .replace(/(?<=\d,)\$\{\w+\}/g, "1");
+}
+
+/**
  * Tells whether a program for `awk` may write a file or run a command. It can do so with `print >`, `print |`, `getline` and `system`.
  *
  * @param text - the program
@@ -929,7 +1000,7 @@ function judgeLook(words: string[], defined: Set<string>): Look | undefined {
     // Without `-e` the first word is the script.
     const named = rest.filter((_word, i) => /^-[a-zE]*e$/.test(rest[i - 1] ?? ""));
     const scripts = named.length ? named : plain.slice(0, 1);
-    return known && scripts.every(sedReads) ? undefined : { reason: "This form of sed can write a file or run a command." };
+    return known && scripts.every((script) => sedReads(script) || sedReads(numbered(script))) ? undefined : { reason: "This form of sed can write a file or run a command." };
   }
   if (/^[gmn]?awk$/.test(name)) {
     const known = rest.every((word) => !word.startsWith("-") || /^(-[Fv].*|--)$/s.test(word));
@@ -1066,7 +1137,7 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
   let at: string | undefined = start;
   /** The folders that `pushd` remembered. */
   const stack: (string | undefined)[] = [];
-  const commands = splitShell(text);
+  const commands = spelledOut(splitShell(text));
   const defined = new Set(commands.flatMap(({ defines, words }) => defines ?? (words[0] === "function" && words[1] ? words[1] : [])));
   for (const { words, targets } of commands) {
     const { from, piped, inner } = program(words);

@@ -647,7 +647,9 @@ export default function commander(pi: ExtensionAPI): void {
     const about = purposeIn(ctx.sessionManager?.getBranch() ?? [], "the commander");
     const question = `${about && `${about}\n\n`}${reasons.join("\n")}${reasons.length > 1 ? "\n" : " "}May the commander call it with this?`;
     const no = block("The user did not allow this call. Do not try it another way.");
-    if (!always) return (await ctx.ui.confirm(title, `${question}\n\n${listCall(input)}`)) ? undefined : no;
+    // Without this line the user would look for the button that other questions have.
+    const each = `There is no "${ALWAYS}" here: a call like this can do something else the next time.`;
+    if (!always) return (await ctx.ui.confirm(title, `${question}\n${each}\n\n${listCall(input)}`)) ? undefined : no;
     const list = always.map((grant) => `- ${grantText(grant)}`).join("\n");
     const any = list.includes(ANY) ? `\n${ANY} is any path, number or variable. Every other word has to be the same.` : "";
     const covers = `"${ALWAYS}" lets every commander on this computer do this from now on. /setting takes it back.\n${list}${any}`;

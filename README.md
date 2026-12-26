@@ -194,7 +194,7 @@ it is off at first; each plugin has one switch for the commander and one for its
   tool, never all of them.
 - For a shell command through `context-mode` it covers exactly the commands and folders that the question lists. `<any>` in a command is any
   path, number or variable; every other word has to be the same. Folders are only read. What runs code, such as `python3` or `npm`, and what
-  is known to change something has no such button and is asked about every time.
+  is known to change something has no such button and is asked about every time; the question says so.
 - The rules look at what a tool is called with, not at what the plugin does. A plugin is a program with your rights: switch on only what
   you trust. This is no sandbox.
 - When a broken plugin keeps pi from starting, the commander starts without plugins and says why.

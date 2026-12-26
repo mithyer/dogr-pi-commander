@@ -252,7 +252,9 @@ test("git: history, branches and whatever is not usual are allowed first", () =>
     "git remote add made-up https://example.com/x.git",
     "git remote show origin",
     "git gc",
-    "git submodule foreach 'echo x'",
+    // The command in each submodule is judged like one of its own.
+    "git submodule foreach 'git rebase main'",
+    "git submodule update",
     // A name that nobody thought of, for example an alias of the user.
     "git co main",
     "cd /tmp/made-up-scratch && git --git-dir=/made-up/app/.git rebase main",
@@ -332,6 +334,8 @@ const LOOKS: Record<"run" | "ask" | "change" | "refuse", string[]> = {
     "git log --format='%h|%s' | while IFS='|' read -r h s; do echo ${h%%|*} $s; done",
     ...["ls -la src; cat a.txt 2>/dev/null", "grep -rn x src 2>&1 | head", "wc -l < a.txt", "echo $((1 + 2))", "[ -f a.txt ] && cat a.txt"],
     ...["sed -n '1,20p' src/a.ts", "sed -E 's/(a|w)+/e/g; /^$/d' a.txt", "sed -n -e '/from/,/to/p' a.txt"],
+    // Line numbers that the shell puts in.
+    ...['sed -n "$((n-5)),$((n + 9))p" a.txt', 'sed -n "$n,${m}p" a.txt', 'sed -n "${n},+9p" a.txt', "sed -n '$p' a.txt"],
     ...["awk -F: '$2 > 3 {print $1}' a.txt", `awk '{print $1 " -> " $2}' a.txt`, "sort -u a.txt | uniq -c | sort -rn"],
     ...["find . -name '*.ts' | xargs grep -l x", "find . -name x -exec grep -l y {} +", "xargs -n 1 git show < list", "timeout 5 git log"],
     ...["wc -l src/{a,b}.ts", "git show other:src/{SendCmd,ReceiveCmd}.java", "for i in {1..3}; do echo $i; done", "echo '{a,b}'"],
@@ -353,6 +357,7 @@ const LOOKS: Record<"run" | "ask" | "change" | "refuse", string[]> = {
     ...[`awk '{print > "b"}' a.txt`, `awk '{print | "sh"}' a.txt`, `awk 'BEGIN{system("touch b")}'`, "awk -f a.awk b"],
     `awk '/"/{print > "b"}' a.txt`,
     ...["sed -n 'w b' a.txt", "sed 's/a/b/w c' a.txt", "sed 's/a/touch b/e' a.txt", "sed -f a.sed b"],
+    ...['sed -n "$((n))w b" a.txt', "sed '$w,b' a.txt", "sed '$e,b' a.txt", 'sed "$s" a.txt', 'sed "1,${m}w b" a.txt'],
     ...["sort -o a.txt a.txt", "rg --pre ./a.sh x", "uniq a.txt b.txt", "find . -exec ./a.sh {} ';'", "xargs ./a.sh"],
     ...["git -c core.fsmonitor=./a.sh status", "GIT_EXTERNAL_DIFF=./a.sh git diff", "PATH=.:$PATH ls", "export PATH=."],
     ...["git grep -O./a.sh x", "git fetch", "git gc", "curl https://example.com"],
@@ -518,6 +523,37 @@ test("starters: a program that starts another one does not hide it from anybody"
     }
   }
   assert.equal(outcome("bash", { command: "xcrun xcodebuild test && xcrun simctl list" }, { role: "coder", folder: WORK }), "run");
+});
+
+test("variable: a program behind one is judged by its value, when that is certain", () => {
+  const commander: Work = { role: "planner", folder: WORK, allowed: { tools: {}, commands: [], folders: [] } };
+  const look = (command: string) => judge("bash", { command }, commander);
+  for (const command of [
+    'G="git --no-optional-locks"; for c in a b; do $G -C sub show -s --format=%B $c | tail -2; done; $G diff $($G rev-parse a:sub) HEAD',
+    "G=git\n! ${G} status && timeout 5 $G log -1",
+    "A=1 G=git; G=git; echo \"$($G log -1)\"",
+    "git submodule foreach --quiet 'echo \"$name $(git status --porcelain | wc -l)\"'",
+    "git submodule foreach git log -1",
+  ]) {
+    assert.equal(look(command), undefined, command);
+  }
+  for (const command of ["G=git; $G push", 'G="git push"; $G', "G=git; rtk $G push", "R=rm; $R a.txt", "git submodule foreach 'touch a'", "git submodule foreach --recursive git push"]) {
+    assert.ok(look(command) && "refuse" in look(command)!, command);
+  }
+  // An agent could do this unnoticed before.
+  assert.ok(refuse("bash", { command: "G=git; $G push" }, { role: "coder", folder: WORK }));
+  // Nobody can tell the value here.
+  for (const command of [
+    ...["$G log", "$G log; G=git", "G=git; G=rm; $G a", "G=git; G+=x; $G a", "G=$(cat a); $G log", "G='a;b'; $G log", "G=git ls; $G log"],
+    ...["G=git; read G; $G log", "for G in git rm; do $G a; done", "G=git; unset G; $G log", "if true; then G=git; fi; $G log", "G=git; \"$G-x\" log"],
+  ]) {
+    const verdict = look(command);
+    assert.ok(verdict && "ask" in verdict && !verdict.always, command);
+    assert.match([verdict.ask, ...(verdict.also ?? [])].join("\n"), /It is not clear what/, command);
+  }
+  // What the user allows for good is the program and not the name of the variable.
+  const verdict = look('P="made-up-program list"; $P --all');
+  assert.deepEqual(verdict && "ask" in verdict && verdict.always, [{ command: "made-up-program list --all" }]);
 });
 
 test("for good: a call names everything that would have to be allowed, or nothing", (t) => {
