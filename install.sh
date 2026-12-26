@@ -3,7 +3,8 @@
 #
 #   curl -fsSL https://raw.githubusercontent.com/mithyer/dogr-pi-commander/main/install.sh | sh
 #
-# It takes the newest version tag. Another tag, a commit or a branch can be named after `sh -s --`; Dogr Desktop names a commit. Every version gets a folder of its own, the link
+# It takes the newest version tag. Another tag, a commit or a branch can be named after `sh -s --`; Dogr Desktop names the tag it
+# found, and versions before 2026-12-26 a commit. Every version gets a folder of its own, the link
 # `current` beside them names the newest, and `dgrm` leads through it. So an update does not touch the files of a commander that runs;
 # `dgrm` removes older versions once nobody uses them. Nothing else changes: no shell profile is edited, and a `dgrm` that somebody
 # else put there is left alone.
