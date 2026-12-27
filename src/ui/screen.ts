@@ -61,6 +61,9 @@ import type { ShareStore } from "./view.ts";
 /** How long a new question ignores keys and clicks, in milliseconds: somebody who was typing must not answer it by accident. */
 const ARM_AFTER = 500;
 
+/** After how long without a key or the mouse the user counts as coming back, in milliseconds. */
+const BREAK = 5000;
+
 /** How long the second press of the key counts that closes the commander, in milliseconds. */
 const PRESS_AGAIN = 2000;
 
@@ -106,6 +109,8 @@ const SENSES: Record<Sense, Hue> = { good: "green", bad: "red", attention: "yell
 export interface ScreenActions {
   /** Changes to the newer version, or gives that up while it waits. */
   renew(): void;
+  /** The user uses this window again after a break, or for the first time. */
+  returned(): void;
   /** The user sent a text. */
   say(text: string): void;
   /** Stops the run of the commander. */
@@ -585,7 +590,9 @@ export class Screen {
   /** Why the last command did nothing. It stands in the place of the buttons until the text in the box changes. */
   #hint?: string;
   readonly #status: Component;
-  /** Set while a newer version is installed than the one that runs. */
+  /** When the user last pressed a key here or used the mouse. */
+  #usedAt = Date.now();
+  /** Set while there is a newer version than the one that runs. */
   renewal?: Renewal;
   /** Says so above the buttons. */
   readonly #outdated: Component;
@@ -645,7 +652,7 @@ export class Screen {
       }
     };
     this.#tui = new Desk(terminal, false);
-    this.#tui.touched = () => this.#countdown.restart();
+    this.#tui.touched = () => this.#used();
     this.#tui.outside = (event) => {
       // The wheel still scrolls the conversation behind a question. A click there is no answer, and nothing below may take it.
       if (this.#card) return event.type !== "wheel";
@@ -756,7 +763,7 @@ export class Screen {
     const left = new VStack([{ component: conversation, grow: 1, basis: 0 }, this.#bottom]);
     this.#main = new Sides(left, divider, this.#agents, split, () => this.#share);
     this.#tui.addInputListener((data) => {
-      this.#countdown.restart();
+      this.#used();
       // Not every terminal tells when its theme changes, and a dark block under the text of a light theme cannot be read.
       if (this.#asked !== undefined && Date.now() - this.#asked >= COLORS_AGAIN) this.#askColors();
       return this.#key(data);
@@ -981,6 +988,16 @@ export class Screen {
   // TEST:ui.test.ts[reply]
   restKeys(): void {
     if (this.#card || this.#formShown) this.#deafUntil = performance.now() + ARM_AFTER;
+  }
+
+  /** Notes that the user is at this window, by a key or the mouse. */
+  // TEST:ui.test.ts[unattended, looked for]
+  #used(): void {
+    this.#countdown.restart();
+    const now = Date.now();
+    const back = Math.abs(now - this.#usedAt) >= BREAK;
+    this.#usedAt = now;
+    if (back) this.#actions.returned();
   }
 
   /** Starts the time of what is on top anew, because the user is at the phone. */

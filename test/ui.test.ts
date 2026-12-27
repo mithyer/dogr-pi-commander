@@ -65,8 +65,11 @@ class Memory implements Terminal {
   }
 }
 
-/** What the start command gives the window when no newer version is installed. */
-const ALONE: Resume = { argv: ["/opt/dgrm.js"], remember: () => {}, conversations: "/made-up/none", newer: () => undefined, tryNewer: async () => undefined, renew: () => {} };
+/** What the start command gives the window when there is no newer version. */
+const ALONE: Resume = {
+  ...{ argv: ["/opt/dgrm.js"], remember: () => {}, conversations: "/made-up/none", renew: () => {} },
+  ...{ newer: () => undefined, published: async () => undefined, install: async () => undefined, tryNewer: async () => undefined },
+};
 
 /** Waits until something is true. */
 async function until(true_: () => boolean, what: string): Promise<void> {
@@ -1087,9 +1090,63 @@ test("window: a newer version takes over when the work is done, unless the user 
   assert.equal(told().at(-1).type, "end");
 });
 
+test("window: a newer version is looked for at the start and when the user comes back, and installed only with the button", async (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
+  const count = { newer: 0, published: 0, install: 0 };
+  let installed: string | undefined;
+  let out: string | undefined;
+  const drafts: string[] = [];
+  const { terminal, ended } = open(t, {
+    ...ALONE,
+    newer: () => (count.newer++, installed),
+    published: async () => (count.published++, out),
+    install: async () => {
+      if (!count.install++) return "No made-up network.";
+      installed = out;
+      return undefined;
+    },
+    renew: (draft) => drafts.push(draft),
+  });
+  /** Presses a harmless key after some time and waits until the window would have looked. */
+  const pressAfter = async (time: number) => {
+    t.mock.timers.tick(time);
+    terminal.press("\x1b[C");
+    await sleep(800);
+  };
+  await sleep(800);
+  assert.equal(count.published, 1);
+  let looks = count.newer;
+  assert.ok(looks > 0);
+  await pressAfter(4_000);
+  assert.equal(count.newer, looks, "the user was not away");
+  await pressAfter(5_000);
+  assert.ok(count.newer > looks, "this computer is looked at each time");
+  assert.equal(count.published, 1, "the network is not asked again so soon");
+  looks = count.newer;
+  t.mock.timers.tick(600_000);
+  await sleep(800);
+  assert.deepEqual([count.newer, count.published], [looks, 1], "nothing happens while nobody is there");
+
+  out = "99.0.0";
+  await pressAfter(0);
+  assert.equal(count.published, 2);
+  assert.ok(terminal.text.includes("Update dgrm 99.0.0 is out."));
+  assert.ok(terminal.text.includes("[ Update and restart (Ctrl+R) ]"));
+  assert.equal(count.install, 0);
+  terminal.press("\x12");
+  await until(() => terminal.text.includes("dgrm 99.0.0 was not installed, so"), "a failure is told");
+  assert.match(terminal.text, /No made-up network\./);
+  assert.deepEqual(drafts, []);
+  terminal.press("\x12");
+  assert.equal(await ended, 0);
+  assert.deepEqual([count.install, drafts], [2, [""]]);
+});
+
 test("window: the commander starts again for its plugins, once its work is done", async (t) => {
   const drafts: string[] = [];
-  const { terminal, ended, write, told, settings } = open(t, { ...ALONE, renew: (draft) => drafts.push(draft) }, undefined, ["npm:made-up"]);
+  // A published version is not installed by the way: the button of the plugins does not say so.
+  const more = { published: async () => "99.0.0", install: () => assert.fail("nobody asked for it") };
+  const { terminal, ended, write, told, settings } = open(t, { ...ALONE, ...more, renew: (draft) => drafts.push(draft) }, undefined, ["npm:made-up"]);
   await until(() => told().length > 1, "pi listens");
   write("work");
   await until(() => terminal.text.includes("Stop (Esc)"), "the commander works");
@@ -1103,7 +1160,7 @@ test("window: the commander starts again for its plugins, once its work is done"
   for (const key of ["\x1b[A", "\r"]) terminal.press(key);
   await until(() => terminal.text.includes("The commander starts again to change its plugins."), "it waits for the work");
   assert.deepEqual(drafts, []);
-  // Taken back, there is nothing to offer: no newer version is installed.
+  // Taken back, no installed version is offered: there is none.
   terminal.written = "";
   for (const key of ["\x12", "\x0f", "\t", "\t"]) terminal.press(key);
   await until(() => terminal.text.includes("[ Restart the commander to apply this ]"), "it is offered on the page again");
@@ -1403,6 +1460,11 @@ test("update line: the button stands behind the text, and a click finds it at ev
     line.handleMouse({ type: "click", button: "left", x: x - 6, y } as any);
     assert.equal(pressed, before + 1, "beside it nothing happens");
   }
+  // One that is only published says so, and the button says that it installs something.
+  line.renewal = { version: "99.0.0", step: "offered", away: true };
+  assert.match(line.render(100).map(stripTerminalSequences).join("\n"), /dgrm 99\.0\.0 is out\. This window still runs .*Update and restart \(Ctrl\+R\)/);
+  line.renewal = { version: "99.0.0", step: "installing", away: true };
+  assert.match(line.render(100).map(stripTerminalSequences).join("\n"), /Installing dgrm 99\.0\.0\.\.\./);
   // The same version starts again only for its plugins, and that is no update.
   line.renewal = { version: VERSION, step: "waiting" };
   assert.match(line.render(130).map(stripTerminalSequences).join("\n"), /Plugins The commander starts again to change its plugins\. .*Restarting when done/);

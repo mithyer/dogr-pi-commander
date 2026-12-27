@@ -12,19 +12,23 @@ import { type Button, type Row, Steps, grey, heading, yellow } from "./steps.ts"
 
 /** A version that is to take over, and how far the change to it is. */
 export interface Renewal {
-  /** A newer one that is installed, or the one that runs when it only starts again for its plugins. */
+  /** A newer one, or the one that runs when it only starts again for its plugins. */
   version: string;
-  /** Offered to the user, tried out, or waiting for the commander to finish what it is doing. */
-  step: "offered" | "trying" | "waiting";
+  /** Offered to the user, being installed, tried out, or waiting for the commander to finish what it is doing. */
+  step: "offered" | "installing" | "trying" | "waiting";
+  /** Set while it is published but not installed on this computer. */
+  away?: true;
 }
 
 /** What stands on the button that changes to another version. */
-export const renewLabel = ({ version, step }: Renewal): string =>
-  ({ offered: "Restart dgrm (Ctrl+R)", trying: `Trying dgrm ${version}...`, waiting: "Restarting when done (Ctrl+R to cancel)" })[step];
+export const renewLabel = ({ version, step, away }: Renewal): string =>
+  ({ offered: `${away ? "Update and restart" : "Restart dgrm"} (Ctrl+R)`, installing: `Installing dgrm ${version}...`, trying: `Trying dgrm ${version}...`, waiting: "Restarting when done (Ctrl+R to cancel)" })[step];
 
 /** Says why there is such a button. */
-export const renewText = ({ version }: Renewal): string =>
-  version === VERSION ? "The commander starts again to change its plugins." : `dgrm ${version} is installed. This window still runs ${VERSION}.`;
+export const renewText = ({ version, away }: Renewal): string =>
+  version === VERSION
+    ? "The commander starts again to change its plugins."
+    : `dgrm ${version} is ${away ? "out" : "installed"}. This window still runs ${VERSION}.`;
 
 /** How the page reads and changes the settings. */
 export interface Store {
@@ -410,7 +414,7 @@ export class SettingsWindow extends Steps {
         lead: `  dgrm ${VERSION}  `,
         buttons: renewal ? [{ label: renewLabel(renewal), hue: "red", press: () => this.#actions.renew() }] : [],
       },
-      grey(`  ${renewal ? renewText(renewal) : "No newer version is installed on this computer."}`),
+      grey(`  ${renewal ? renewText(renewal) : "No newer version is known. This is looked up at the start and when you come back to this window."}`),
       "",
       heading("Where things are kept"),
       "",

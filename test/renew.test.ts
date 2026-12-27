@@ -1,7 +1,7 @@
 // Runs the real start command in a real terminal and changes it to a newer version that was installed beside it.
 
 import assert from "node:assert/strict";
-import { spawn } from "node:child_process";
+import { spawn, spawnSync } from "node:child_process";
 import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
@@ -78,9 +78,13 @@ function start(t: TestContext, home: string, options: string[], prepare: (dir: s
   const fake = fileURLToPath(new URL("fake-rpc-pi.mjs", import.meta.url));
   writeFileSync(pi, `#!/bin/sh\n[ "$1" = --version ] && echo 1.11.0 && exit\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o755 });
   writeFileSync(join(r.dir, "session-1.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "made-up", cwd: r.dir })}\n`);
+  // GitHub is never asked by a test. `prepare` can put another stand-in for curl there.
+  const tools = join(r.dir, "tools");
+  mkdirSync(tools);
+  writeFileSync(join(tools, "curl"), "#!/bin/sh\nexit 6\n", { mode: 0o755 });
   // Never the settings and the plugins of the person who runs the test.
   const own = { DOGR_COMMANDER_CONFIG: join(r.dir, "settings.json"), PI_CODING_AGENT_DIR: join(r.dir, "agent") };
-  const env = { ...r.env, DOGR_PI: pi, ...own, XDG_STATE_HOME: join(r.dir, "state"), TERM: "xterm-256color", ...prepare(r.dir) };
+  const env = { ...r.env, PATH: `${tools}:${r.env.PATH}`, DOGR_PI: pi, ...own, XDG_STATE_HOME: join(r.dir, "state"), TERM: "xterm-256color", ...prepare(r.dir) };
   const child = spawn("python3", ["-c", TERMINAL, process.execPath, join(home, "current/bin/dgrm.js"), ...options], { env: env as NodeJS.ProcessEnv });
   t.after(() => child.kill());
   let written = "";
@@ -91,6 +95,11 @@ function start(t: TestContext, home: string, options: string[], prepare: (dir: s
     ...{ r, child, ended },
     text: () => stripTerminalSequences(written),
     clear: () => void (written = ""),
+    /** Comes back to the window after a break, with a key that changes nothing. */
+    back: async () => {
+      await sleep(5_200);
+      child.stdin.write("\x1b[C");
+    },
     holder: () => JSON.parse(readFileSync(join(r.dir, "doc-dogr-pi-commander.json"), "utf8")).value.spaces["sp-home"],
     /** How pi was started each time. */
     starts: (): any[] =>
@@ -102,7 +111,7 @@ test("renew: the newer version goes on in the same terminal, with the conversati
   const { home, use } = install(t, ["0.2.0", "0.2.1", "0.3.0"]);
   // It cannot start, as after a damaged download.
   writeFileSync(join(home, "0.2.1", "src", "ui", "run.ts"), 'throw new Error("made-up damage");\n');
-  const { r, child, ended, text, clear, holder, starts } = start(t, home, ["--thinking", "low"]);
+  const { r, child, ended, text, clear, back, holder, starts } = start(t, home, ["--thinking", "low"]);
 
   await until(() => text().includes("dgrm 0.2.0 · first"), "the older version runs", text);
   const { pid, folder, token } = holder();
@@ -116,6 +125,7 @@ test("renew: the newer version goes on in the same terminal, with the conversati
   child.stdin.write("half a text");
 
   use("0.2.1");
+  await back();
   await until(() => text().includes("dgrm 0.2.1 is installed. This window still runs 0.2.0."), "the update is seen", text);
   child.stdin.write("\x12");
   await until(() => text().includes("dgrm 0.2.1 does not start, so 0.2.0 goes on here."), "a version that cannot start is not taken", text);
@@ -123,6 +133,7 @@ test("renew: the newer version goes on in the same terminal, with the conversati
   assert.equal(starts().length, 1);
 
   use("0.3.0");
+  await back();
   await until(() => text().includes("dgrm 0.3.0 is installed. This window still runs 0.2.0."), "the next update is seen", text);
   clear();
   child.stdin.write("\x12");
@@ -144,6 +155,35 @@ test("renew: the newer version goes on in the same terminal, with the conversati
   assert.equal(holder() ?? null, null);
   assert.equal(existsSync(join(folder, "ask.json")), false);
   assert.deepEqual(readdirSync(join(home, "0.3.0", "users")), []);
+});
+
+test("published: the button installs the newest version and goes on with it in the same terminal", async (t) => {
+  const { home } = install(t, ["0.2.0"]);
+  const { r, child, ended, text, holder } = start(t, home, [], (dir) => {
+    const files = join(dir, "files/dogr-pi-commander-made-up");
+    for (const name of ["bin", "src", "extensions", "prompts", "package-lock.json"]) cpSync(join(ROOT, name), join(files, name), { recursive: true });
+    writeFileSync(join(files, "package.json"), JSON.stringify({ ...JSON.parse(readFileSync(join(ROOT, "package.json"), "utf8")), version: "0.3.0" }));
+    const archive = join(dir, "download.tar.gz");
+    assert.equal(spawnSync("tar", ["-czf", archive, "-C", join(dir, "files"), "dogr-pi-commander-made-up"]).status, 0);
+    const answers = `*info/refs*) echo "0 refs/tags/v0.3.0" ;;\n*/v0.3.0/install.sh) cat "${ROOT}/install.sh" ;;\n*) exec /usr/bin/curl "$@" ;;`;
+    writeFileSync(join(dir, "tools/curl"), `#!/bin/sh\ncase "$*" in\n${answers}\nesac\n`, { mode: 0o755 });
+    // The packages are those of this folder.
+    writeFileSync(join(dir, "tools/npm"), `#!/bin/sh\nln -s "${join(ROOT, "node_modules")}" node_modules\n`, { mode: 0o755 });
+    return { DGRM_ARCHIVE: `file://${archive}`, DGRM_BIN: join(dir, "own-bin") };
+  });
+  await until(() => text().includes("dgrm 0.3.0 is out. This window still runs 0.2.0."), "it is found at the start", text);
+  const { pid } = holder();
+  child.stdin.write("half a text");
+  assert.deepEqual(readdirSync(home).sort(), ["0.2.0", "current"], "nothing comes by itself");
+  child.stdin.write("\x12");
+  await until(() => text().includes("Installing dgrm 0.3.0..."), "it is installed", text);
+  await until(() => text().includes("dgrm 0.3.0 · first"), "the newer version runs", text);
+  assert.equal(holder().pid, pid, "it is the same process");
+  assert.deepEqual(readdirSync(home).sort(), ["0.3.0", "current"]);
+  assert.deepEqual(readdirSync(join(r.dir, "own-bin")), ["dgrm"]);
+  // The text that was not sent came along, so the first key only empties the box.
+  child.stdin.write("\x03\x04");
+  assert.equal(await ended, 0, text());
 });
 
 test("plugins: a broken one does not keep the commander from starting, and the window says so", async (t) => {

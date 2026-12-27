@@ -1,6 +1,8 @@
-// `dgrm update`: looks for the newest version tag and lets the install.sh of that tag put it beside the present one.
+// `dgrm update`: looks for the newest version tag and lets the install.sh of that tag put it beside the present one. The window of a
+// commander looks for that tag, too, and runs the same command when the user wants it.
 
-import { spawnSync } from "node:child_process";
+import { execFile, spawnSync } from "node:child_process";
+import type { Socket } from "node:net";
 import { existsSync, lstatSync, readlinkSync } from "node:fs";
 import { basename, dirname, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -12,6 +14,18 @@ const REFS = "https://github.com/mithyer/dogr-pi-commander/info/refs?service=git
 /** Where the files of a tag are. */
 const FILES = "https://raw.githubusercontent.com/mithyer/dogr-pi-commander";
 
+/** The folder of the running version. */
+const ROOT = fileURLToPath(new URL("..", import.meta.url));
+
+/** The arguments of curl for a download. */
+const CURL = ["-fsSL", "--max-time", "30"];
+
+/** How long an installation that the window began may take, in milliseconds. It downloads the packages, too. */
+const INSTALL_WITHIN = 10 * 60_000;
+
+/** How many of the last lines of a failed installation are told. */
+const TOLD_LINES = 3;
+
 /**
  * Downloads a text. curl does it, as for install.sh, so that both follow the same proxy settings.
  *
@@ -21,7 +35,7 @@ const FILES = "https://raw.githubusercontent.com/mithyer/dogr-pi-commander";
  * @throws Error when it cannot be had
  */
 function download(url: string, env: NodeJS.ProcessEnv): string {
-  const got = spawnSync("curl", ["-fsSL", "--max-time", "30", url], { encoding: "utf8", env });
+  const got = spawnSync("curl", [...CURL, url], { encoding: "utf8", env });
   if (got.error) throw new Error(`curl cannot be started: ${got.error.message}`);
   if (got.status !== 0) throw new Error(`The download of ${url} failed: ${got.stderr.trim() || `curl ended with ${got.status}`}`);
   return got.stdout;
@@ -49,7 +63,7 @@ export function newestTag(refs: string): string | undefined {
  * @throws Error when install.sh did not make this copy, or when a download fails
  */
 // TEST:install.test.ts[update]
-export function update(env: NodeJS.ProcessEnv, started = process.argv[1] ?? "", root = fileURLToPath(new URL("..", import.meta.url))): number {
+export function update(env: NodeJS.ProcessEnv, started = process.argv[1] ?? "", root = ROOT): number {
   // install.sh compares the link with the path it wrote, so the folder is named as there and not with its links resolved.
   const program = lstatSync(started, { throwIfNoEntry: false })?.isSymbolicLink() ? resolve(dirname(started), readlinkSync(started)) : started;
   const home = program.endsWith("/current/bin/dgrm.js") ? resolve(program, "../../..") : dirname(root);
@@ -72,4 +86,56 @@ export function update(env: NodeJS.ProcessEnv, started = process.argv[1] ?? "", 
   if (done.error) throw done.error;
   if (done.status === 0) process.stdout.write('A commander that runs goes on with it after "Restart dgrm" (Ctrl+R) in its window.\n');
   return done.status ?? 1;
+}
+
+/**
+ * Runs a program beside the window. This process does not wait for it when the window closes.
+ * TEST:install.test.ts[beside the window]
+ *
+ * @param program - the program
+ * @param args - its arguments
+ * @param env - its environment
+ * @param within - how long it may take, in milliseconds; without a limit when left out
+ * @returns what it printed, and what went wrong when it failed
+ */
+function beside(program: string, args: string[], env: NodeJS.ProcessEnv, within = 0): Promise<{ printed: string; problem?: string }> {
+  return new Promise((resolve) => {
+    const child = execFile(program, args, { env, maxBuffer: 16 * 1024 * 1024 }, (error, printed, said) => {
+      clearTimeout(limit);
+      resolve({ printed, ...(error ? { problem: said.trim().split("\n").slice(-TOLD_LINES).join("\n") || error.message } : {}) });
+    });
+    // Not the time limit of `execFile`: its timer would hold this process open until the program ends.
+    const limit = within ? setTimeout(() => child.kill(), within).unref() : undefined;
+    child.unref();
+    // The pipes would hold the process open as well.
+    for (const pipe of [child.stdin, child.stdout, child.stderr]) (pipe as Socket | null)?.unref();
+  });
+}
+
+/**
+ * Asks GitHub whether a newer version than the running and the installed one is tagged. It is not asked for a copy that install.sh did
+ * not make, because that one is not updated from here, nor when the user keeps pi from looking for versions.
+ *
+ * @param env - the environment
+ * @param root - the folder of the running version
+ * @returns the version; undefined when there is none, and when it cannot be found out, for example without a network
+ */
+// TEST:install.test.ts[newer published]
+export async function newerPublished(env: NodeJS.ProcessEnv, root = ROOT): Promise<string | undefined> {
+  const [installed, own] = [versionOf(join(dirname(root), "current")), versionOf(root)];
+  if (!installed || !own || env.PI_OFFLINE || env.PI_SKIP_VERSION_CHECK) return undefined;
+  const version = newestTag((await beside("curl", [...CURL, REFS], env)).printed);
+  return version && isNewer(version, installed) && isNewer(version, own) ? version : undefined;
+}
+
+/**
+ * Installs the newest version as `dgrm update` does, without holding the window up.
+ *
+ * @param env - the environment
+ * @param started - the path this program was started as, so that the same places are used
+ * @returns what went wrong, or undefined when it is installed; after a failure the present version is still there
+ */
+// TEST:renew.test.ts[published]
+export async function installNewest(env: NodeJS.ProcessEnv, started = process.argv[1] ?? ""): Promise<string | undefined> {
+  return (await beside(process.execPath, [started, "update"], env, INSTALL_WITHIN)).problem;
 }

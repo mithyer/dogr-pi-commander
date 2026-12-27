@@ -27,7 +27,7 @@ import { pluginsFor } from "../src/plugins.ts";
 import { openScope } from "../src/scope.ts";
 import { tasksPlace } from "../src/tasks.ts";
 import type { Resume, runUi } from "../src/ui/run.ts";
-import { update } from "../src/update.ts";
+import { installNewest, newerPublished, update } from "../src/update.ts";
 import { newerInstalled, removeUnused, startProgram, useVersion } from "../src/version.ts";
 
 /** Holds what pi said when it did not start with the extensions of the user, for the start without them. */
@@ -46,8 +46,8 @@ space; --new begins another one. Without a model, --session or --continue among 
 the commander.
 
 In a terminal it shows a window of its own: the conversation, buttons and a box for plain text. There are no commands in it. The
-models and the limits are set behind its "Models" button, and which plugins of your pi come along behind "Plugins". After an update a red
-button there goes on with the new version.
+models and the limits are set behind its "Models" button, and which plugins of your pi come along behind "Plugins". When a
+newer version is out or installed, a red button there goes on with it.
 
 update installs the newest version when there is one. A commander that runs is not touched and offers the restart itself.
 --version prints the version. --check says whether everything is there to start, and starts nothing.
@@ -198,6 +198,8 @@ async function main(extra: string[]): Promise<number> {
       conversations: sessions,
       draft: left?.draft,
       newer: newerInstalled,
+      published: () => newerPublished(process.env),
+      install: () => installNewest(process.env),
       tryNewer: tryInstalled,
       renew: (draft) => {
         leaveHandover(handover, draft);

@@ -6,7 +6,7 @@ import { tmpdir } from "node:os";
 import { delimiter, dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
-import { newestTag } from "../src/update.ts";
+import { newerPublished, newestTag } from "../src/update.ts";
 import { VERSION } from "../src/version.ts";
 
 /** The folder of the program. */
@@ -170,6 +170,51 @@ test("newest tag: by number, and only of whole versions", () => {
   const refs = ["0 refs/heads/v9.9.9", "0 refs/tags/v0.9.9", "0 refs/tags/v0.10.0", "0 refs/tags/v0.10.0^{}", "0 refs/tags/v1.0.0-trial", "0 refs/tags/2.0.0"];
   assert.equal(newestTag(refs.join("\n")), "0.10.0");
   assert.equal(newestTag("0 refs/heads/main"), undefined);
+});
+
+test("newer published: only a version above the running and the installed one, and no question where it is not wanted", async (t) => {
+  const r = rig(t);
+  assert.equal(r.install().status, 0);
+  const root = join(r.home, VERSION);
+  const env = { PATH: [join(r.dir, "tools"), "/usr/bin", "/bin"].join(delimiter) };
+  const asked = join(r.dir, "asked");
+  /** Has GitHub answer with this version, or not at all. */
+  const tagged = (version?: string) =>
+    writeFileSync(join(r.dir, "tools/curl"), `#!/bin/sh\necho "$*" >> "${asked}"\n${version ? `echo "0 refs/tags/v${version}"` : "exit 6"}\n`, { mode: 0o755 });
+  tagged("99.0.0");
+  assert.equal(await newerPublished(env, root), "99.0.0");
+  assert.match(readFileSync(asked, "utf8"), /^-fsSL --max-time 30 https:\/\/github\.com\/mithyer\/dogr-pi-commander\/info\/refs\?service=git-upload-pack\n$/);
+  tagged(VERSION);
+  assert.equal(await newerPublished(env, root), undefined);
+  tagged();
+  assert.equal(await newerPublished(env, root), undefined, "without a network");
+  // Another commander installed it meanwhile.
+  tagged("99.0.0");
+  mkdirSync(join(r.home, "99.0.0"));
+  writeFileSync(join(r.home, "99.0.0/package.json"), JSON.stringify({ version: "99.0.0" }));
+  rmSync(join(r.home, "current"));
+  symlinkSync("99.0.0", join(r.home, "current"));
+  assert.equal(await newerPublished(env, root), undefined);
+
+  tagged("99.0.1");
+  assert.equal(await newerPublished(env, root), "99.0.1");
+  rmSync(asked);
+  for (const name of ["PI_OFFLINE", "PI_SKIP_VERSION_CHECK"]) assert.equal(await newerPublished({ ...env, [name]: "1" }, root), undefined);
+  assert.equal(await newerPublished(env, ROOT), undefined, "a clone");
+  assert.ok(!existsSync(asked), "nobody was asked");
+});
+
+test("beside the window: neither a question nor an installation under way holds the program open", (t) => {
+  const r = rig(t);
+  assert.equal(r.install().status, 0);
+  writeFileSync(join(r.dir, "tools/curl"), "#!/bin/sh\nexec sleep 20\n", { mode: 0o755 });
+  writeFileSync(join(r.dir, "slow.mjs"), "setTimeout(() => {}, 20_000);\n");
+  const script = `import { installNewest, newerPublished } from ${JSON.stringify(join(ROOT, "src/update.ts"))};
+    void newerPublished(process.env, ${JSON.stringify(join(r.home, VERSION))});
+    void installNewest(process.env, ${JSON.stringify(join(r.dir, "slow.mjs"))});`;
+  const env = { PATH: [join(r.dir, "tools"), "/usr/bin", "/bin"].join(delimiter) };
+  const done = spawnSync(process.execPath, ["--input-type=module", "-e", script], { encoding: "utf8", env, timeout: 10_000 });
+  assert.deepEqual([done.status, done.stderr], [0, ""]);
 });
 
 test("install: without a name it takes the newest tag", (t) => {

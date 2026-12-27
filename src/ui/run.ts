@@ -11,7 +11,7 @@ import { AskFile, type Move } from "../phone.ts";
 import { installedPlugins, pluginsFor } from "../plugins.ts";
 import { answersText } from "../questions.ts";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
-import { VERSION } from "../version.ts";
+import { VERSION, isNewer } from "../version.ts";
 import { ExchangeReader } from "./exchange.ts";
 import { Screen } from "./screen.ts";
 import type { Renewal } from "./settings.ts";
@@ -25,8 +25,14 @@ const END_WITHIN = 5000;
 /** How much of what pi writes beside its records is kept, to say why it ended. */
 const KEPT = 2000;
 
-/** The time between two looks for a newer version, in milliseconds. */
-const LOOK_EVERY = 5000;
+/** The least time between two questions on the network for a newer version, in milliseconds (asked, 2026-12-27). */
+const ASK_AFTER = 10 * 60_000;
+
+/** How long a look for a newer version waits after the user came back, in milliseconds, so that nothing moves below that very click. */
+const LOOK_DELAY = 500;
+
+/** The time between two looks after what the phone left behind, in milliseconds. */
+const TIDY_EVERY = 5000;
 
 /** The time between two looks at what the commander and its agents said to each other, in milliseconds. */
 const READ_EVERY = 1000;
@@ -46,6 +52,10 @@ export interface Resume {
   draft?: string;
   /** Names the installed version when it is newer than this one. */
   newer(): string | undefined;
+  /** Asks on the network for a version that is newer than this one and the installed one. */
+  published(): Promise<string | undefined>;
+  /** Installs the newest published version; gives what went wrong. */
+  install(): Promise<string | undefined>;
   /** Finds out whether that version would start; gives what stands against it. */
   tryNewer(): Promise<string | undefined>;
   /** Has the installed version take over once this window is closed. It gets what the user typed and did not send. */
@@ -159,11 +169,14 @@ export function runUi(
     /** The last words of pi outside its records. */
     let said = "";
     let ending = false;
+    /** Whether the window is gone, also because pi ended by itself. */
+    let closed = false;
     /** Whether pi answered anything. One that did not has not even loaded its extensions. */
     let heard = false;
 
     /** Gives the terminal back. It may be gone already; the claim of the space has to be given back all the same. */
     const close = () => {
+      closed = true;
       try {
         screen.stop();
       } catch {
@@ -234,11 +247,28 @@ export function runUi(
       screen.renewal = next;
       screen.update();
     };
-    /** Looks whether a newer version was installed. While the user waits for one, that one stays named. */
+    /** The newest version that is known to be published. */
+    let published: string | undefined;
+    /** When it was asked for last. */
+    let askedAt: number | undefined;
+    /** Looks whether a newer version was installed or is published. While the user waits for one, that one stays named. */
     const look = () => {
-      if (renewal && renewal.step !== "offered") return;
-      const version = resume?.newer();
-      if (version !== renewal?.version) showRenewal(version ? { version, step: "offered" } : undefined);
+      if (closed || (renewal && renewal.step !== "offered")) return;
+      const installed = resume?.newer();
+      const away = published !== undefined && isNewer(published, installed ?? VERSION);
+      const version = away ? published : installed;
+      if (version === renewal?.version && away === (renewal?.away === true)) return;
+      showRenewal(version ? { version, step: "offered", ...(away ? { away } : {}) } : undefined);
+    };
+    /** Looks for a newer version on this computer, and on the network when that was not done lately. There is no timer for either. */
+    // TEST:ui.test.ts[looked for]
+    const lookEverywhere = async () => {
+      look();
+      if (!resume || closed || (askedAt !== undefined && Math.abs(Date.now() - askedAt) < ASK_AFTER)) return;
+      askedAt = Date.now();
+      // Without a network the version that was found before still counts.
+      published = (await resume.published()) ?? published;
+      look();
     };
     /** Gives the place to the newer version as soon as nothing is under way. */
     const renewWhenIdle = () => {
@@ -254,16 +284,28 @@ export function runUi(
     };
     /** Changes to the version that is offered, or takes that back while it waits. */
     const renew = async () => {
-      if (!renewal || renewal.step === "trying") return;
-      const { version } = renewal;
+      if (!renewal || renewal.step === "trying" || renewal.step === "installing") return;
+      let { version } = renewal;
       if (renewal.step === "waiting") {
         // The own version is never offered: it was only to start again.
         showRenewal(version === VERSION ? undefined : { version, step: "offered" });
         return look();
       }
+      if (renewal.away) {
+        showRenewal({ version, step: "installing", away: true });
+        const failure = await resume!.install();
+        if (ending || closed) return;
+        // An even newer one can have come out since it was offered.
+        const installed = resume!.newer();
+        if (failure || !installed) {
+          talk.note(`dgrm ${version} was not installed, so ${VERSION} goes on here. ${clean(failure ?? "")}`.trim(), "error");
+          return showRenewal({ version, step: "offered", away: true });
+        }
+        version = installed;
+      }
       showRenewal({ version, step: "trying" });
       const problem = await resume!.tryNewer();
-      if (ending) return;
+      if (ending || closed) return;
       if (problem) talk.note(`dgrm ${version} does not start, so ${VERSION} goes on here. ${clean(problem)}`, "error");
       showRenewal({ version, step: problem ? "offered" : "waiting" });
       renewWhenIdle();
@@ -315,12 +357,15 @@ export function runUi(
       talk,
       {
         renew,
+        returned: () => void setTimeout(lookEverywhere, LOOK_DELAY).unref(),
         // TEST:ui.test.ts[plugins]
         reload: () => {
-          look();
-          // Whatever is installed is what starts next, so a newer version is tried out first here, too.
-          if (renewal) return void (renewal.step === "offered" && renew());
-          showRenewal({ version: VERSION, step: "waiting" });
+          if (renewal && renewal.step !== "offered") return;
+          // Whatever is installed is what starts next, so a newer version is tried out first here, too. One that is only published was
+          // not asked for with this button.
+          const installed = resume?.newer();
+          showRenewal(installed ? { version: installed, step: "offered" } : { version: VERSION, step: "waiting" });
+          if (installed) return void renew();
           renewWhenIdle();
         },
         say: (text) => say(text),
@@ -488,9 +533,8 @@ export function runUi(
       writeAsks();
     };
     const timers = [
-      setInterval(look, LOOK_EVERY),
       setInterval(readAgents, READ_EVERY),
-      setInterval(lookAfterPhone, LOOK_EVERY),
+      setInterval(lookAfterPhone, TIDY_EVERY),
       setInterval(() => void (askFile?.awaits && takeReplies()), REPLY_EVERY),
     ];
     child.on("error", (error) => {
@@ -519,7 +563,7 @@ export function runUi(
     }
     if (resume?.draft) screen.draft = resume.draft;
     screen.start();
-    look();
+    void lookEverywhere();
     readAgents();
     tellStatus();
     // What an earlier conversation held, when pi goes on with one.

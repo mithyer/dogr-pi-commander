@@ -311,11 +311,15 @@ test("tabs: Tab and the arrows go around, a click opens one, and the window keep
 test("about: it names the version, the places, and a newer version with the way to it", (t) => {
   const { page, text, click, state } = open(t);
   page.open("about");
-  assert.match(text(), /dgrm \d+\.\d+\.\d+[^]*No newer version is installed[^]*\/made-up\/settings\.json/);
+  assert.match(text(), /dgrm \d+\.\d+\.\d+[^]*No newer version is known[^]*\/made-up\/settings\.json/);
   state.renewal = { version: "99.0.0", step: "offered" };
   assert.match(text(), /dgrm 99\.0\.0 is installed/);
   click("Restart dgrm");
   assert.equal(state.renewed, 1);
+  state.renewal = { version: "99.0.0", step: "offered", away: true };
+  assert.match(text(), /dgrm 99\.0\.0 is out/);
+  click("Update and restart");
+  assert.equal(state.renewed, 2);
 });
 
 test("cross: it closes the window from every step", (t) => {
