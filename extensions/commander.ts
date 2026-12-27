@@ -689,8 +689,9 @@ export default function commander(pi: ExtensionAPI): void {
     // Without this line the user would look for the button that other questions have.
     const each = `There is no "${ALWAYS}" here: a call like this can do something else the next time.`;
     if (!grants) {
+      const onceText = `${question}\n${each}\n\n${listCall(input)}`;
       weAsk(ctx);
-      return (await ctx.ui.confirm(title, `${question}\n${each}\n\n${listCall(input)}`)) ? undefined : no;
+      return (await ctx.ui.confirm(title, onceText)) ? undefined : no;
     }
     const list = grants.map((grant) => `- ${grantText(grant)}`).join("\n");
     const any = list.includes(ANY) ? `\n${ANY} is any path, number or variable. Every other word has to be the same.` : "";
@@ -700,8 +701,9 @@ export default function commander(pi: ExtensionAPI): void {
       : `"${SESSION}" lets this commander do this until it restarts or another conversation is opened. Nobody looks at the code then, and code can change files.`;
     const covers = `${lasts}\n${list}${any}`;
     // The window shows the first line as the title. The harmless button is last, and the one beside it allows no more than this call.
+    const text = `${title}\n${question}\n\n${covers}\n\n${listCall(input)}`;
     weAsk(ctx);
-    const answer = await ctx.ui.select(`${title}\n${question}\n\n${covers}\n\n${listCall(input)}`, [button, YES, NO]);
+    const answer = await ctx.ui.select(text, [button, YES, NO]);
     if (answer === SESSION && session) {
       for (const grant of session) {
         if ("program" in grant) passing.programs.push(grant.program);

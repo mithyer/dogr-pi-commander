@@ -93,6 +93,10 @@ test("requests: a question of a plugin is told from one of ours by where it come
   talk.apply(ask);
   assert.equal(ours(), undefined);
   talk.apply(status(OURS));
+  talk.apply({ type: "response", command: "get_state", success: true, data: {} });
+  talk.apply(ask);
+  assert.equal(ours(), undefined);
+  talk.apply(status(OURS));
   talk.apply({ ...ask, method: "select", options: ["Yes", "No"] });
   assert.equal(ours(), true);
   assert.equal(talk.status, "", "the footer stays as it is");
@@ -118,6 +122,16 @@ test("requests: the harmless button is last, and no dialog asks for text", () =>
   talk.apply({ type: "extension_ui_request", method: "notify", message: "No check of c1: small" });
   assert.equal(talk.status, "commander of app · c1 working");
   assert.deepEqual(talk.entries.at(-1), { kind: "line", text: "No check of c1: small", tone: "info", notice: true });
+});
+
+test("asked: a background or an advice of nothing but spaces is left out", () => {
+  const talk = new Talk();
+  const options = [{ label: "yes", what: "It happens.", pros: [], cons: [], recommended: " \n" }, { label: "no", what: "Nothing.", pros: [], cons: [], recommended: "\x1b[2J" }];
+  const details = { questions: [{ topic: "time", question: "Now?", background: "  ", options }] };
+  talk.apply({ type: "tool_execution_end", toolName: "ask_user", isError: false, result: { content: [], details } });
+  const [asked] = talk.asked;
+  assert.equal("background" in asked!, false);
+  assert.deepEqual(asked!.options.map((option) => "recommended" in option), [false, false]);
 });
 
 test("asked: questions of the commander stay open until they are answered, also after a restart", () => {

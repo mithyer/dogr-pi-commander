@@ -64,19 +64,19 @@ export const oneLine = (text: unknown): string => clean(text).replace(/\s+/g, " 
 /** The steps that show in the block of the agent. */
 const BESIDE = new Set(["agent_start", "agent_send", "agent_reopen", "agent_answer", "agent_stop"]);
 
-/** Makes a question of the commander safe to draw. */
+/** Makes a question of the commander safe to draw. What is empty then is left out where it need not be there. */
 function cleanAsked({ topic, question, background, several, options }: Asked): Asked {
   return {
     topic: oneLine(topic),
     question: oneLine(question),
-    ...(background ? { background: oneLine(background) } : {}),
+    ...(oneLine(background) ? { background: oneLine(background) } : {}),
     ...(several ? { several } : {}),
     options: options.map(({ label, what, pros, cons, recommended }) => ({
       label: oneLine(label),
       what: oneLine(what),
       pros: pros.map(oneLine),
       cons: cons.map(oneLine),
-      ...(recommended ? { recommended: oneLine(recommended) } : {}),
+      ...(oneLine(recommended) ? { recommended: oneLine(recommended) } : {}),
     })),
   };
 }
@@ -142,14 +142,14 @@ export class Talk {
   #growing?: Extract<Entry, { kind: "commander" }>;
 
   /**
-   * Takes in one record of pi.
+   * Takes in one record of pi. It has to get every one, also those it does nothing with: what our own extension says before a question of its
+   * own holds for the very next record alone.
    *
-   * @param record - an event or a request of an extension
+   * @param record - an event, a request of an extension or a response
    * @returns the record to answer pi with at once, for a request that this program cannot show
    */
   // TEST:talk.test.ts[plugin]
   apply(record: PiRecord): PiRecord | undefined {
-    // It holds for the very next record alone.
     const ours = this.#oursNext;
     this.#oursNext = record.type === "extension_ui_request" && record.method === "setStatus" && record.statusKey === OURS;
     switch (record.type) {

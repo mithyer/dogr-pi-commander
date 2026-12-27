@@ -436,6 +436,8 @@ export function runUi(
       "data",
       records((record) => {
         if (record.type === "agent_start" || (record.command === "prompt" && !record.success)) asked = false;
+        // First of all and with every record, see there.
+        const reply = talk.apply(record);
         if (record.type === "response") {
           heard = true;
           if (forSettings(record) || forCommands(record)) {
@@ -449,7 +451,6 @@ export function runUi(
         } else {
           // The commander may have gone on with another of its models, and pi does not tell.
           if (record.type === "agent_settled") askState();
-          const reply = talk.apply(record);
           if (reply) send(reply);
         }
         status.take(record);

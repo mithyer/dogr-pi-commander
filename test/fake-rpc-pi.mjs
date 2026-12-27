@@ -73,6 +73,11 @@ process.stdin.on("data", (piece) => {
       card();
     } else if (record.type === "prompt" && record.message === "ask as plugin") {
       card("New branch", true);
+    } else if (record.type === "prompt" && record.message === "ask as plugin after a mark") {
+      // The commander's own extension failed before it asked, and pi answered something else in between.
+      ours();
+      send({ type: "response", command: "prompt", success: true });
+      card("New branch", true);
     } else if (record.type === "prompt" && record.message === "ask after failures") {
       card("Several failures");
     } else if (record.type === "prompt" && record.message.startsWith("choose ")) {
