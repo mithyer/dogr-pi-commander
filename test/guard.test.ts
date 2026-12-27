@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { type Work, agentTools, judge, splitCommands } from "../src/guard.ts";
+import { type Work, agentTools, judge, judgeRead, splitCommands } from "../src/guard.ts";
 
 /** A work folder that is not below the folder for temporary files, where removing is allowed. */
 const WORK = "/made-up/app";
@@ -539,6 +539,74 @@ test("links: what leads to the files of the commander or to keys is refused by w
       assert.equal(outcome("bash", { command }, task), "refuse", `${task.role} ${command}`);
     }
   }
+});
+
+test("links: one that `..` follows is refused when either way to read it leads to the files of the commander or to keys", (t) => {
+  const { dir, folder, roles } = linked(t);
+  mkdirSync(join(dir, "sibling/deep"), { recursive: true });
+  symlinkSync(join(dir, "sibling"), join(folder, "link-sibling"));
+  symlinkSync(join(homedir(), "made-up-folder"), join(folder, "link-home"));
+  const key = "0123456789abcdef";
+  for (const task of roles) {
+    for (const command of [
+      // A program follows the link first.
+      ...["cat link-replies/../ask.json", "cat ./link-replies/.././ask.json", `cat ${folder}/link-replies/../ask.json`, "cat < link-replies/../ask.json"],
+      ...[`cat link-sibling/../state/${key}/ask.json`, `cat link-sibling/deep/../../state/${key}/ask.json`, "echo '{}' > link-replies/../replies/x.json"],
+      ...["cat link-home/../.ssh/id_rsa", "cat link-r*/../ask.json", "cat link-replies/../ask.*", "ls link-replies/..", "cat --file=link-replies/../ask.json"],
+      ...[`cd link-sibling && cat ../state/${key}/ask.json`, `cd link-sibling/deep && cat ../../state/${key}/ask.json`],
+      // The shell itself goes by the text.
+      ...[`cd link-sibling/../src && cat link-deep/${key}/ask.json`, "cd link-sibling && cd .. && cat link-ask"],
+    ]) {
+      assert.equal(outcome("bash", { command }, task), "refuse", `${task.role} ${command}`);
+    }
+    // Nobody knows which of the two a plugin does.
+    const plugin = judgeRead("link-replies/../ask.json", task);
+    assert.ok(plugin && "refuse" in plugin, task.role);
+    // pi's own tools go by the text, so this is a file of the work folder, whatever the link leads to.
+    for (const tool of ["read", "grep", "find", "ls"]) assert.equal(outcome(tool, { path: "link-replies/../a.txt" }, task), "run", `${task.role} ${tool}`);
+    assert.equal(outcome("read", { path: "link-replies/../link-ask" }, task), "refuse", task.role);
+    for (const command of ["cat src/../a.txt", "cat node_modules/../a.txt", "cd src && cat ../a.txt", "cat link-sibling/../work/a.txt"]) {
+      assert.equal(outcome("bash", { command }, task), "run", `${task.role} ${command}`);
+    }
+  }
+});
+
+test("links: text with braces or quoted patterns is no list of files, also in the home folder with its keys", (t) => {
+  const { dir } = linked(t);
+  // A home folder of the test, so that it does not matter what lies in the real one.
+  const home = join(dir, "home");
+  for (const name of [".ssh", ".gnupg", "src"]) mkdirSync(join(home, name), { recursive: true });
+  for (const name of ["a.txt", "src/a.ts", ".ssh/id_made_up", ".netrc"]) writeFileSync(join(home, name), "");
+  const before = process.env.HOME;
+  process.env.HOME = home;
+  t.after(() => void (process.env.HOME = before));
+  assert.equal(homedir(), home);
+  const task = coder(home);
+  for (const command of [
+    ...[`echo '{"a":1}'`, `echo "{\\"a\\": [1, 2]}"`, "awk '{print $1}' a.txt", "awk -F: '/x/ {print $2}' a.txt", "jq '{name}' a.txt", "jq '.[] | {a, b}' a.txt"],
+    ...["jq '.[]' a.txt", "grep '.*' a.txt", "grep -E '^.?s*' a.txt", "echo {1..5}", "echo {1..20}", "echo {a..c}.txt", `curl -s -d '{"ok":true}' http://127.0.0.1:8080/`],
+    ...["find . -name '.*'", "echo .\\*", "git show 'HEAD@{1}'", "ls *", "cat *.txt", "xargs -I{} echo {}"],
+  ]) {
+    for (const each of [command, `cd ~ && ${command}`]) assert.equal(outcome("bash", { command: each }, task), "run", each);
+  }
+  // Without quotes the shell does write out these.
+  for (const command of ["cat .ss*/id_made_up", "cat .*", "cat {.netrc,a.txt}", "cat .net{r,x}c", "cat .net[r]c", "cat '.ss'*/id_made_up", "cat .net{q..s}c", "sh -c 'cat .net*'", "eval 'cat .net*'"]) {
+    assert.equal(outcome("bash", { command }, task), "refuse", command);
+  }
+});
+
+test("links: a pattern with many levels is looked at in a short time", (t) => {
+  const { dir, folder, roles } = linked(t);
+  for (let i = 0; i < 20; i++) for (let j = 0; j < 20; j++) {
+    mkdirSync(join(folder, `many/${i}/${j}`), { recursive: true });
+    for (let k = 0; k < 20; k++) writeFileSync(join(folder, `many/${i}/${j}/${k}`), "");
+  }
+  const began = performance.now();
+  assert.equal(outcome("bash", { command: "ls many/*/*/*; ls src/*/*/*" }, roles[0]!), "refuse", "the link in src leads on");
+  rmSync(join(folder, "src/link-deep"));
+  for (const name of ["plan.md", "link-ask", "link-replies", "link-keys", "link-twice", "link-login", "link-new"]) rmSync(join(folder, name));
+  assert.equal(outcome("bash", { command: "ls many/*/*/*; ls */*/*/*" }, roles[0]!), "run", dir);
+  assert.ok(performance.now() - began < 2_000);
 });
 
 test("links: the plan is still read through one, and written by its planner alone", (t) => {

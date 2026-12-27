@@ -82,7 +82,7 @@ const execute: Check = ({ language, code, file, background }, work) => {
   };
   return together([
     SHELLS.has(String(language)) ? judgeShell(text, work, start) : foreign(),
-    file === undefined ? undefined : judgeRead(resolve(start, String(file)), work),
+    file === undefined ? undefined : judgeRead(isAbsolute(String(file)) ? String(file) : `${start}/${file}`, work),
     background ? { ask: "It would go on running after the call." } : undefined,
   ]);
 };

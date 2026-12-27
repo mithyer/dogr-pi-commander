@@ -1,7 +1,7 @@
 // Decides which tool calls of an agent run, which are refused, and which somebody has to allow first. This catches mistakes. It is NOT a
 // sandbox: a shell command can hide what it does, and a script the agent wrote is not looked into.
 
-import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { type Dirent, existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -197,6 +197,8 @@ interface Look {
 interface Command {
   /** The program and its parameters, as written. */
   words: string[];
+  /** Those of its words and targets in which a `*`, `?` or `[` stands outside of quotes. In all others these are plain text. */
+  patterns: Set<string>;
   /** The targets of its redirections. */
   targets: { word: string; writes: boolean }[];
   /** The name of the function that begins here. The commands of its body follow. */
@@ -232,8 +234,8 @@ const BRANCH_LISTS = /^(-[alrv]+|--(list|all|remotes|verbose|show-current|contai
 /** Options with which `git tag` only lists or verifies. */
 const TAG_LISTS = /^(-[lv]|-n\d*|--(list|verify|contains|no-contains|merged|no-merged|points-at|format|sort)(=.*)?)$/;
 
-/** What a shell writes other names in the place of: `*`, `?`, `[...]` and `{...}`. */
-const WILD = /\*|\?|\[[^\]]*\]|\{[^}]*\}/;
+/** What a shell writes the names of files in the place of: `*`, `?` and `[...]`. Lists in braces are written out before, see `writtenOut`. */
+const WILD = /\*|\?|\[[^\]]*\]/;
 
 /** The most paths that a word with such a pattern is looked at for. */
 const MOST_MATCHES = 5_000;
@@ -311,10 +313,25 @@ function gitData(path: string, folder: string): boolean {
  * @returns the absolute path
  */
 function absolute(path: string, base: string): string {
-  if (path.startsWith("file://")) return fileURLToPath(path);
-  if (path === "~" || path.startsWith("~/")) return join(homedir(), path.slice(1));
-  return resolve(base, path);
+  return resolve(whole(path, base));
 }
+
+/** The same with every `..` left in, because what `link/..` means depends on who reads it, see {@link readings}. */
+function whole(path: string, base: string): string {
+  if (path.startsWith("file://")) return fileURLToPath(path);
+  if (path === "~" || path.startsWith("~/")) return `${homedir()}${path.slice(1)}`;
+  return isAbsolute(path) ? path : `${base}/${path}`;
+}
+
+/**
+ * Finds both ways to read a path. The shell itself and pi's own tools take the part before a `..` off the text (tried with pi 1.12.0 on
+ * 2026-12-27), while the system, and with it every program, follows a link there first.
+ *
+ * @param path - the path from {@link whole}
+ * @returns the path as text, and as the system reads it when that can be something else
+ */
+// TEST:guard.test.ts[links]
+const readings = (path: string): string[] => (/\/\.\.(\/|$)/.test(path) ? [resolve(path), path] : [path]);
 
 /**
  * Finds the bracket that closes a `$(`. Brackets inside of quotes do not count.
@@ -392,7 +409,7 @@ function substitutions(text: string): Command[] {
 }
 
 /**
- * Writes out a list in braces: `src/{a,b}.ts` stands for two words. A range such as `{1..9}` stays as it is.
+ * Writes out a list in braces: `src/{a,b}.ts` stands for two words, and `{a..c}` for three. A range of longer numbers stays as it is.
  *
  * @param word - the word; a zero character stands for each brace, which tells them from braces in quotes
  * @returns the words
@@ -400,7 +417,9 @@ function substitutions(text: string): Command[] {
 function writtenOut(word: string): string[] {
   const [before, list, ...after] = word.split("\0");
   if (list === undefined) return [word];
-  const each = list.includes(",") ? list.split(",") : [`{${list}}`];
+  const [from, to] = /^\w\.\.\w$/.test(list) ? [list.charCodeAt(0), list.charCodeAt(3)] : [];
+  const range = from !== undefined && to !== undefined && Array.from({ length: Math.abs(to - from) + 1 }, (_each, i) => String.fromCharCode(Math.min(from, to) + i));
+  const each = list.includes(",") ? list.split(",") : range || [`{${list}}`];
   return each.flatMap((part) => writtenOut(`${before}${part}${after.join("\0")}`));
 }
 
@@ -431,9 +450,11 @@ function hereDocument(text: string, from: number, end: string, tabs: boolean): {
  * @returns the commands; one that stands in `$(...)` comes before the command that holds it
  */
 function splitShell(text: string): Command[] {
-  const next = (): Command => ({ words: [], targets: [] });
+  const next = (): Command => ({ words: [], targets: [], patterns: new Set() });
   const commands: Command[] = [next()];
   let word: string | undefined;
+  /** Whether the word has a sign of a pattern outside of quotes. */
+  let wild = false;
   /** Set when the next word is the target of a redirection: whether it is written. */
   let target: boolean | undefined;
   /** The here-documents that begin behind this line. */
@@ -441,11 +462,13 @@ function splitShell(text: string): Command[] {
   const endWord = () => {
     if (word === undefined) return;
     for (const each of writtenOut(word)) {
+      if (wild) commands.at(-1)!.patterns.add(each);
       if (target === undefined) commands.at(-1)!.words.push(each);
       else commands.at(-1)!.targets.push({ word: each, writes: target });
     }
     target = undefined;
     word = undefined;
+    wild = false;
   };
   /** Reads the mark of a here-document. One that nothing ends is none, so that what follows is not taken for harmless text. */
   const here = (at: number): RegExpExecArray | undefined => {
@@ -515,6 +538,7 @@ function splitShell(text: string): Command[] {
     } else if (char === "{" && /^\{[^\s{}()`'"\\;|&<>]*(,|\.\.)[^\s{}()`'"\\;|&<>]*\}/.test(text.slice(i))) {
       const end = text.indexOf("}", i);
       word = `${word ?? ""}\0${text.slice(i + 1, end)}\0`;
+      wild ||= WILD.test(text.slice(i, end));
       i = end;
     } else if (char === "{" && text[i + 1] === "}") {
       // `find` puts a path in its place.
@@ -543,6 +567,7 @@ function splitShell(text: string): Command[] {
       endWord();
     } else {
       word = (word ?? "") + char;
+      wild ||= "*?[".includes(char);
     }
   }
   endWord();
@@ -1171,26 +1196,41 @@ function lastingFolder(path: string, work: Work): string | undefined {
 /** The logins in the folder of pi, when that is not the usual one. */
 const loginsOf = ({ pi }: Work): string[] => (pi ? ["auth.json", "models.json", "mcp.json"].map((name) => join(pi, name)) : []);
 
+/** A path, and whether it is known to be a real one, without a link in it. To ask the system for each of thousands takes long. */
+interface Place {
+  path: string;
+  known: boolean;
+}
+
+/** The real path of a place. */
+const realOf = ({ path, known }: Place): string => (known ? path : real(path));
+
 /**
- * Finds the paths that a word with a pattern stands for. It rather finds too many: each part of a pattern counts as any text.
+ * Finds the paths that a word stands for, as the system reads them: a `..` leads out of the folder that a link before it leads to. For a
+ * pattern it rather finds too many: each part of one counts as any text.
  *
- * @param path - an absolute path that may hold patterns
- * @returns the paths that are there; without a pattern the path itself
+ * @param path - an absolute path
+ * @param wild - whether the path can hold patterns; else their signs are plain text
+ * @returns the paths; for a pattern only those that are there
  */
 // TEST:guard.test.ts[links]
-function matches(path: string): string[] {
-  if (!WILD.test(path)) return [path];
-  let found = ["/"];
-  for (const part of path.split("/").filter(Boolean)) {
-    if (!WILD.test(part)) {
-      found = found.map((folder) => join(folder, part));
+function matches(path: string, wild: boolean): Place[] {
+  let found: Place[] = [{ path: "/", known: true }];
+  const parts = path.split("/").filter((part) => part && part !== ".");
+  for (const [i, part] of parts.entries()) {
+    if (part === "..") {
+      found = [...new Set(found.map((place) => dirname(realOf(place))))].map((up) => ({ path: up, known: true }));
+      continue;
+    }
+    if (!wild || !WILD.test(part)) {
+      found = found.map((folder) => ({ path: join(folder.path, part), known: false }));
       continue;
     }
     // No regular expression is made of it: one with many stars could take very long.
     const pieces = part.split(new RegExp(WILD, "g"));
     const fits = (name: string) => {
       // A shell leaves out hidden files unless the pattern names the dot.
-      if (name.startsWith(".") && !part.startsWith(".") && !part.startsWith("{")) return false;
+      if (name.startsWith(".") && !part.startsWith(".")) return false;
       const last = pieces.at(-1)!;
       if (!name.startsWith(pieces[0]!) || !name.endsWith(last)) return false;
       let at = pieces[0]!.length;
@@ -1201,17 +1241,53 @@ function matches(path: string): string[] {
       }
       return at <= name.length - last.length;
     };
-    found = found
-      .flatMap((folder) => {
-        try {
-          return readdirSync(folder).filter(fits).map((name) => join(folder, name));
-        } catch {
-          return [];
-        }
-      })
-      .slice(0, MOST_MATCHES);
+    const last = i === parts.length - 1;
+    const next: Place[] = [];
+    for (const place of found) {
+      if (next.length >= MOST_MATCHES) break;
+      const folder = realOf(place);
+      let entries: Dirent[] = [];
+      try {
+        entries = readdirSync(folder, { withFileTypes: true });
+      } catch {
+        // It is no folder, or nobody may look into it.
+      }
+      for (const entry of entries) {
+        const link = entry.isSymbolicLink();
+        // Nothing goes on behind a plain file.
+        if (!fits(entry.name) || (!last && !link && !entry.isDirectory())) continue;
+        next.push({ path: join(folder, entry.name), known: !link });
+        if (next.length >= MOST_MATCHES) break;
+      }
+    }
+    found = next;
   }
   return found;
+}
+
+/** The real paths of what no agent may touch: the files of the commander, passwords and keys. */
+const keptPaths = (work: Work): string[] =>
+  [...(work.state ? [work.state] : []), ...SECRETS.map((name) => join(homedir(), name)), ...loginsOf(work)].map((path) => real(path));
+
+/**
+ * Says why a path is refused because of where it leads, in one way to read it or the other.
+ *
+ * @param path - the path from {@link whole}
+ * @param wild - whether it can hold patterns
+ * @param kept - the paths from {@link keptPaths}
+ * @param work - the work
+ * @param writes - whether the call is known to change the file
+ * @returns the reason, or undefined
+ */
+// TEST:guard.test.ts[links]
+function refuseTarget(path: string, wild: boolean, kept: string[], work: Work, writes: boolean): string | undefined {
+  for (const place of readings(path).flatMap((each) => matches(each, wild))) {
+    const target = realOf(place);
+    if (!kept.some((each) => target === each || target.startsWith(`${each}/`))) continue;
+    const verdict = judgePath(place.path, work, writes);
+    if (verdict && "refuse" in verdict) return verdict.refuse;
+  }
+  return undefined;
 }
 
 /**
@@ -1220,30 +1296,28 @@ function matches(path: string): string[] {
  *
  * @param word - the word
  * @param base - the folder a relative path starts from
- * @param kept - the real paths of these places
+ * @param wild - whether it can hold patterns, see {@link Command}
+ * @param kept - the paths from {@link keptPaths}
  * @param work - the work
  * @param writes - whether the command is known to change the file
  * @returns the reason, or undefined
  */
 // TEST:guard.test.ts[links]
-function refuseKept(word: string, base: string, kept: string[], work: Work, writes: boolean): string | undefined {
+function refuseKept(word: string, base: string, wild: boolean, kept: string[], work: Work, writes: boolean): string | undefined {
   // A path can stand behind an option: `--file=a`, `-fa`, `-d@a`.
   const written = [word, ...(/^-\w./.test(word) ? [word.slice(2)] : [])].map((each) => bare(each).replace(/^\$(PWD\b|\{PWD\})/, "."));
   for (const each of new Set(written)) {
     // As in `pathIn`: a pattern such as `/api/*` is no path.
     if (!each || each.startsWith("-") || (each.startsWith("/") && pathIn(each) === undefined)) continue;
-    let paths: string[] = [];
+    let path: string;
     try {
-      paths = matches(absolute(each, base));
+      path = whole(each, base);
     } catch {
       // An address that is no path of this computer.
+      continue;
     }
-    for (const path of paths) {
-      const target = real(path);
-      if (!kept.some((place) => target === place || target.startsWith(`${place}/`))) continue;
-      const verdict = judgePath(path, work, writes);
-      if (verdict && "refuse" in verdict) return verdict.refuse;
-    }
+    const refuse = refuseTarget(path, wild, kept, work, writes);
+    if (refuse) return refuse;
   }
   return undefined;
 }
@@ -1359,10 +1433,9 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
   const commands = spelledOut(splitShell(text));
   // A here-document is text for its program. Only when a shell may get it, it is made of commands.
   const toShell = commands.some(({ words }) => words.some((word, i) => RUNS_TEXT.has(basename(word)) && (word !== "." || i === 0)));
-  /** The real paths of what no command may touch. */
-  const kept = [...(work.state ? [work.state] : []), ...SECRETS.map((name) => join(homedir(), name)), ...loginsOf(work)].map((path) => real(path));
+  const kept = keptPaths(work);
   const defined = new Set(commands.flatMap(({ defines, words }) => defines ?? (words[0] === "function" && words[1] ? words[1] : [])));
-  for (const { words, targets, texts = [] } of commands) {
+  for (const { words, targets, patterns, texts = [] } of commands) {
     const { from, piped, inner } = program(words);
     const name = basename(words[from] ?? "");
     const rest = words.slice(from + 1);
@@ -1442,7 +1515,7 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
     const own = words.map((word, i) => ({ word, writes: i > from && written(name, rest, i - from - 1) }));
     const named = [...own.filter((_each, i) => i !== from), ...targets];
     for (const { word, writes } of named) {
-      const refuse = refuseKept(word, here ?? folder, kept, work, writes);
+      const refuse = refuseKept(word, here ?? folder, patterns.has(word), kept, work, writes);
       if (refuse) return refuse;
       const path = pathIn(word) ?? (away && !word.startsWith("-") ? word : undefined);
       if (path === undefined) continue;
@@ -1510,14 +1583,15 @@ export function judgeShell(text: string, work: Work, start?: string): Verdict | 
 }
 
 /**
- * Judges reading a file or a folder.
+ * Judges reading a file or a folder with a tool of a plugin. Nobody knows how that reads a `..` behind a link, so both ways count.
  *
  * @param path - the path as written, from the work folder on
  * @param work - the work
  * @returns why it is refused or has to be allowed first, or undefined when it may be read
  */
 export function judgeRead(path: string, work: Work): Verdict | undefined {
-  return judgePath(absolute(path, work.folder), work, false);
+  const refuse = refuseTarget(whole(path, work.folder), false, keptPaths(work), work, false);
+  return refuse ? { refuse } : judgePath(absolute(path, work.folder), work, false);
 }
 
 /**
