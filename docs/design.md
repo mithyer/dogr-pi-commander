@@ -543,11 +543,24 @@ A debugger looks and reports. It may add a check that fails, and the coder fixes
 a coder gets the work back.
 
 ```text
-coder -> debugger A -> passed                          -> done
-                    -> failed, nothing changed         -> coder
-                    -> failed, a check added -> debugger B -> passed -> coder (fixes, commits code and check)
-                                                           -> failed -> debugger A, then B again
+coder -> debugger A -> done                              -> finished
+                    -> rejected, nothing changed         -> coder
+                    -> rejected, a check added -> debugger B -> done     -> coder (fixes, commits code and check)
+                                                             -> rejected -> debugger A, then B again
+                    -> failed: not checked               -> the commander removes what was in the way, or tells the user
 ```
+
+What a report says (`rejected` is an owner's decision of 2026-12-27; before, a debugger said `failed` for both):
+
+| Outcome | Who | Meaning | In the window |
+|---|---|---|---|
+| `done` | Everybody | The work is finished. For a debugger: the work it checked fits, or it found the cause it was asked for | green, `done` |
+| `rejected` | Debuggers only; pi refuses it from others | The check is finished, and the work does not fit | yellow, `found problems`: "rejected" beside a debugger would read as if its own work was |
+| `failed` | Everybody | The agent could not finish. Work that a debugger was to check is not checked then | red, `failed` |
+| `question` | Everybody | An answer is needed to go on | yellow, `question` |
+
+A debugger that was started by an earlier version still says `failed` for work that does not fit. So the count of failures, the cache and
+the choice of the agent that is closed take both words the same way (`isFailure`).
 
 | Point | Rule |
 |---|---|
@@ -557,7 +570,7 @@ coder -> debugger A -> passed                          -> done
 | The second debugger | Started with `checks` naming the first. It has no tool that edits files and gets the exact `git diff` commands. Its models are `B` first, then `A` (see "Model templates and places"), and the model of the first one and of the coder come last. |
 | The gate | No coder is started or sent on in a folder with an unchecked change. Plain code asks the user; a yes is kept for exactly that change. |
 | The coder's side | It is told which uncommitted files a debugger touched and keeps them. When it changes one anyway, the news and the report say so, and the commander has it confirmed. |
-| Failed rounds | A `done` of a reviewer is about the check, not the work, and clears no failure. Its `failed` counts. |
+| Failed rounds | A `done` of a reviewer is about the check, not the work, and clears no failure. Its `rejected` and `failed` count. |
 | No git | A debugger could not be held to anything, so it gets no tool that edits files. |
 
 What this does not catch: the trees do not hold uncommitted changes inside a submodule or files git ignores, so a debugger's change there
@@ -849,8 +862,10 @@ The limits were checked with stand-ins only, not with real models. How it works:
     there. The agents of other commanders are asked about, as for a coder.
   - The folder is compared before and after the call. The commander gets the files and lines and is told to pass them on to the user;
     `task_report` keeps them. Without git it only says that something may have changed.
-- **Rounds** are the reports that say `failed`, and the runs without a report, since the last message of the user. A passed check
-  clears those of its own folder. They are counted over the whole space: a count per task or per folder would start again with every
+- **Rounds** are the reports that say `failed` or `rejected`, and the runs without a report, since the last message of the user. A passed
+  check clears those of its own folder: the `done` of a debugger whose `checks` names work that was itself reported as `done`, and a
+  rejection only when that work was handed in again after it. Without this the `done` of a debugger that only found a cause would clear
+  them, and the commander could go from failure to cause and back without the user being asked. They are counted over the whole space: a count per task or per folder would start again with every
   new task or worktree, which the commander can make itself. The question comes from plain code before the next start or instruction.
 - **Time** counts from the moment an instruction was taken. The agent is not stopped; the commander hears of it once.
 - Files of agents that are gone are removed 30 days after the task began. Their conversations are kept (section 3).

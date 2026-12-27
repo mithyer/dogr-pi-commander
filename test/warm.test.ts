@@ -42,7 +42,7 @@ test("coder: its cache is kept while a debugger checks its work, and until what 
   assert.equal(neededSoon(coder.folder, NOW), false, "nobody checks it");
   const checker = add("debugger", "c1");
   assert.equal(neededSoon(coder.folder, LATER), true);
-  checker.report("failed");
+  checker.report("rejected");
   assert.equal(neededSoon(coder.folder, NOW), true);
   assert.equal(neededSoon(coder.folder, LATER), false, "nobody passed it on");
   checker.work();

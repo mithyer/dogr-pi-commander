@@ -32,7 +32,7 @@ setInterval(() => {
     const { plan } = folder.task();
     if (plan && order.text.startsWith("plan")) writeFileSync(plan, "a made-up plan");
     if (order.text.includes("report")) {
-      const outcome = order.text.includes("failed") ? "failed" : "done";
+      const outcome = ["failed", "rejected"].find((each) => order.text.includes(each)) ?? "done";
       folder.note({ kind: "report", report: { outcome, summary: order.text }, at: Date.now() });
       folder.note({ kind: "rest", why: "report", at: Date.now() });
     }

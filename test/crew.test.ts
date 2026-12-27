@@ -138,11 +138,42 @@ test("rounds: failed reports count until a check passes or the user speaks", asy
   const { crew } = await crewOf(r);
   await crew.start(wanted(r, "failed report"));
   await until(() => crew.failedRounds(0) === 1);
-  await crew.start(wanted(r, "failed report", "debugger"));
+  await crew.start({ ...wanted(r, "failed report", "debugger"), checks: "c1" });
   await until(() => crew.failedRounds(0) === 2);
   assert.equal(crew.failedRounds(Date.now()), 0);
+  await crew.send("c1", "report");
+  await until(() => crew.list().find((agent) => agent.task === "c1")?.state === "report");
   await crew.send("d1", "report");
   await until(() => crew.failedRounds(0) === 0);
+});
+
+test("rounds: a cause that was found clears nothing, and a rejection stays until the work was handed in again", async (t) => {
+  const r = crewRig(t);
+  const { scope, crew } = await crewOf(r);
+  const place = tasksPlace(r.env, scope.key);
+  const add = (role: Role, checks?: string) =>
+    TaskFolder.create(place, { role, title: "made-up", folder: r.dir, models: [{ model: "made-up/fake" }], since: 1, ...(checks ? { checks } : {}) });
+  let now = 0;
+  /** Has a task hand in a report, later than everything before it. */
+  const says = (folder: TaskFolder, outcome: "done" | "rejected" | "failed") => {
+    folder.note({ kind: "report", report: { outcome, summary: "made up" }, at: ++now });
+    return crew.failedRounds(0);
+  };
+  const coder = add("coder");
+  assert.equal(says(coder, "failed"), 1);
+  assert.equal(says(add("debugger"), "done"), 1, "it only looked for the cause");
+  const checker = add("debugger", "c1");
+  assert.equal(says(checker, "done"), 1, "work that failed cannot pass");
+  assert.equal(says(coder, "done"), 1);
+  assert.equal(says(checker, "rejected"), 2);
+  assert.equal(says(checker, "done"), 1, "the same work again, perhaps only with the cause");
+  assert.equal(says(checker, "failed"), 2);
+  assert.equal(says(coder, "done"), 2);
+  assert.equal(says(checker, "done"), 0);
+  // Work from before the user's last word can be checked after it.
+  assert.equal(says(checker, "failed"), 1);
+  assert.equal(says(checker, "done"), 0);
+  assert.equal(crew.failedRounds(now - 2), 0);
 });
 
 test("rounds: a check that passes clears the failures of its own folder only", async (t) => {
@@ -153,7 +184,9 @@ test("rounds: a check that passes clears the failures of its own folder only", a
   await crew.start(wanted(r, "failed report"));
   await crew.start({ ...wanted(r, "failed report"), folder: other });
   await until(() => crew.failedRounds(0) === 2);
-  await crew.start({ ...wanted(r, "report", "debugger"), folder: other });
+  await crew.send("c2", "report");
+  await until(() => crew.list().find((agent) => agent.task === "c2")?.state === "report");
+  await crew.start({ ...wanted(r, "report", "debugger"), folder: other, checks: "c2" });
   await until(() => crew.list().find((agent) => agent.task === "d1")?.state === "report");
   assert.equal(crew.failedRounds(0), 1, "the failure in the first folder is still open");
 });
@@ -347,7 +380,7 @@ test("review: a debugger's change waits for a second one, and a coder is told to
   const task = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
   const git = { changed: 0 };
   /** Does what the worker extension would note about one run that changed files. */
-  const ran = (id: string, change: () => void, outcome: "done" | "failed") => {
+  const ran = (id: string, change: () => void, outcome: "done" | "rejected") => {
     const before = snapshot(folder)!.tree!;
     task(id).note({ kind: "before", tree: before, at: Date.now() });
     change();
@@ -361,7 +394,7 @@ test("review: a debugger's change waits for a second one, and a coder is told to
 
   await crew.start({ ...wanted(r, "work", "debugger"), folder, git });
   await taken("d1");
-  const { before, after } = ran("d1", () => writeFileSync(join(folder, "a.test.txt"), "a check\n"), "failed");
+  const { before, after } = ran("d1", () => writeFileSync(join(folder, "a.test.txt"), "a check\n"), "rejected");
   assert.deepEqual(crew.unchecked(folder).map((change) => [change.task, change.files]), [["d1", ["a.test.txt"]]]);
   assert.equal((await next(crew)).unchecked, true);
   assert.deepEqual(crew.report("d1").unchecked?.map((change) => change.files), [["a.test.txt"]]);
@@ -391,7 +424,7 @@ test("review: a debugger's change waits for a second one, and a coder is told to
   // A reviewer that writes passes nothing, and its own change waits as well.
   await crew.send("d1", "work");
   await until(() => task("d1").notes().filter((note) => note.kind === "busy").length === 2);
-  ran("d1", () => writeFileSync(join(folder, "b.test.txt"), "another\n"), "failed");
+  ran("d1", () => writeFileSync(join(folder, "b.test.txt"), "another\n"), "rejected");
   await crew.send("d2", "work");
   await until(() => task("d2").notes().filter((note) => note.kind === "busy").length === 2);
   ran("d2", () => writeFileSync(join(folder, "a.txt"), "changed by the reviewer\n"), "done");

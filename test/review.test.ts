@@ -45,6 +45,7 @@ test("unchecked: until a reviewer that wrote nothing passes it", () => {
   assert.deepEqual(changes(author), ["t0-t1"]);
   assert.deepEqual(changes(author, reviewer("done", ["t1"])), []);
   assert.deepEqual(changes(author, reviewer("failed", ["t1"])), ["t0-t1"]);
+  assert.deepEqual(changes(author, reviewer("rejected", ["t1"])), ["t0-t1"]);
   // It changed a file itself, so it judged something else.
   assert.deepEqual(changes(author, reviewer("done", ["t1"], "t8")), ["t0-t1"]);
   assert.deepEqual(changes(work("d1", [run("t0", "t1")], { accepted: ["t1"] })), []);

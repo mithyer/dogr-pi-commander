@@ -322,10 +322,22 @@ function textOf(content: unknown): string {
   return content.flatMap((part) => (part?.type === "text" ? [part.text] : [])).join("\n\n");
 }
 
+/**
+ * Names the outcome of a report for the user. "rejected" beside a debugger would read as if its own work was.
+ *
+ * @param outcome - the outcome, as an agent wrote it
+ * @returns the word
+ */
+// TEST:talk.test.ts[news], exchange.test.ts[rejected]
+export function outcomeWord(outcome: unknown): string {
+  return outcome === "rejected" ? "found problems" : clean(outcome);
+}
+
 /** Says what a piece of news means for the user. */
 // TEST:talk.test.ts[news]
 function senseOf({ question, late, state, outcome }: PiRecord): Sense {
-  if (question || late || outcome === "question" || state === "silent" || state === "unreported") return "attention";
+  // A debugger that found something did its work well; what it found has to be mended.
+  if (question || late || outcome === "question" || outcome === "rejected" || state === "silent" || state === "unreported") return "attention";
   if (outcome === "failed" || state === "error" || state === "gone") return "bad";
   return outcome === "done" ? "good" : "plain";
 }
@@ -352,5 +364,5 @@ function newsLine(facts: PiRecord | undefined): string | undefined {
     working: "is working",
     gone: "is gone: its pi was closed",
   };
-  return `${who} ${states[facts.state] ?? clean(facts.state)}${facts.outcome ? `: ${clean(facts.outcome)}` : ""}.`;
+  return `${who} ${states[facts.state] ?? clean(facts.state)}${facts.outcome ? `: ${outcomeWord(facts.outcome)}` : ""}.`;
 }

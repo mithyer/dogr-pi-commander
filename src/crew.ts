@@ -11,7 +11,7 @@ import { pluginsFor } from "./plugins.ts";
 import { type Unchecked, type Work, runsOf, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
 import type { Choice, Limits, Role } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
-import { type Note, type Order, type Report, type Rest, type Task, TaskFolder, lastInstruction, nextOrder, tasksPlace, type Question, openQuestion, sinceOpened } from "./tasks.ts";
+import { type Note, type Order, type Report, type Rest, type Task, TaskFolder, isFailure, lastInstruction, nextOrder, tasksPlace, type Question, openQuestion, sinceOpened } from "./tasks.ts";
 import { neededSoon } from "./warm.ts";
 
 /** How long an agent may take to come up, in milliseconds. */
@@ -502,7 +502,7 @@ export class Crew {
         // What the commander has not heard yet would be lost with it.
         if (folder.seen().notes < folder.notes().length || neededSoon(folder)) return false;
         // A debugger found something in its work, which it did not correct yet.
-        const wrong = all.some((other) => other.task().checks === task.id && outcome(other) === "failed" && factsOfTask(other).state !== "gone");
+        const wrong = all.some((other) => other.task().checks === task.id && isFailure(outcome(other)) && factsOfTask(other).state !== "gone");
         const { undecided, unchecked } = this.#told(task);
         return !wrong && !undecided && !unchecked;
       })
@@ -737,9 +737,13 @@ export class Crew {
   }
 
   /**
-   * Counts the reports that say `failed`, and the runs that ended without a report, that no check has cleared. A check that
-   * passed clears the earlier ones of its own folder. The count runs over the whole space, so that a new task or a new worktree
+   * Counts the reports that say `failed` or `rejected`, and the runs that ended without a report, that no check has cleared. A check
+   * that passed clears the earlier ones of its own folder. The count runs over the whole space, so that a new task or a new worktree
    * does not start it again.
+   *
+   * A debugger says `done` also when it found the cause of a failure, and that mends nothing. So its `done` clears only when the work
+   * it checks was reported as done, and a rejection only when that work was handed in again after it. Otherwise a commander could go
+   * from a failure to its cause and back for ever without the user being asked.
    *
    * @param since - the time from which on they count, in milliseconds: when the user last said something
    * @returns the number
@@ -748,26 +752,33 @@ export class Crew {
   failedRounds(since: number): number {
     const reports = TaskFolder.all(this.#place)
       .flatMap((task) => {
-        const { role, folder, reviewer } = task.task();
+        const { id, role, folder, reviewer, checks } = task.task();
         // A reviewer passes a check, not the work: its yes clears nothing, its no counts.
-        const clears = role === "debugger" && !reviewer;
+        const checked = role === "debugger" && !reviewer ? checks : undefined;
         return task.notes().flatMap((note) => {
-          if (note.kind === "report" && note.at > since) return [{ clears, folder, at: note.at, outcome: note.report.outcome }];
+          if (note.kind === "report") return [{ id, checked, folder, at: note.at, outcome: note.report.outcome }];
           // Stopping without a report, although it was asked for one, is no result: the task counts as failed.
-          if (note.kind === "rest" && note.why === "silent" && (note.at ?? 0) > since) {
-            return [{ clears, folder, at: note.at!, outcome: "failed" }];
-          }
+          if (note.kind === "rest" && note.why === "silent") return [{ id, checked, folder, at: note.at ?? 0, outcome: "failed" as const }];
           return [];
         });
       })
       .sort((a, b) => a.at - b.at);
-    // How many failures of each folder are still open.
-    const open = new Map<string, number>();
-    for (const { clears, folder, outcome } of reports) {
-      if (clears && outcome === "done") open.delete(folder);
-      else if (outcome === "failed") open.set(folder, (open.get(folder) ?? 0) + 1);
+    /** The last report of each task so far, also from before `since`: work that was done then can be checked now. */
+    const last = new Map<string, (typeof reports)[number]>();
+    /** The failures of each folder that are still open. */
+    const open = new Map<string, typeof reports>();
+    for (const report of reports) {
+      const { id, checked, folder, at, outcome } = report;
+      last.set(id, report);
+      if (at <= since) continue;
+      const failures = open.get(folder) ?? [];
+      const work = checked === undefined ? undefined : last.get(checked);
+      if (isFailure(outcome)) open.set(folder, [...failures, report]);
+      else if (outcome === "done" && work?.outcome === "done") {
+        open.set(folder, failures.filter((each) => each.outcome === "rejected" && each.at > work.at));
+      }
     }
-    return [...open.values()].reduce((sum, count) => sum + count, 0);
+    return [...open.values()].reduce((sum, failures) => sum + failures.length, 0);
   }
 
   /**

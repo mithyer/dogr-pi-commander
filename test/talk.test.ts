@@ -58,6 +58,8 @@ test("news: the user reads the facts, not what the model is told", () => {
   talk.apply({ type: "message_end", message: news(facts) });
   talk.apply({ type: "message_end", message: news({ ...facts, question: 2 }) });
   talk.apply({ type: "message_end", message: news({ ...facts, state: "error", outcome: undefined }) });
+  talk.apply({ type: "message_end", message: news({ ...facts, task: "d1", role: "debugger", outcome: "rejected" }) });
+  talk.apply({ type: "message_end", message: news({ ...facts, task: "d1", role: "debugger", outcome: "failed" }) });
   // A reminder and a retry concern the commander alone.
   talk.apply({ type: "message_end", message: news() });
   talk.apply({ type: "message_end", message: { role: "custom", customType: "commander-retry", content: "go on" } });
@@ -65,6 +67,8 @@ test("news: the user reads the facts, not what the model is told", () => {
     { kind: "news", text: "coder c1 (both) handed in a report: done.", sense: "good", beside: true },
     { kind: "news", text: "coder c1 (both) waits for the commander to allow a tool call.", sense: "attention", beside: true },
     { kind: "news", text: "coder c1 (both) stopped because its model failed.", sense: "bad", beside: true },
+    { kind: "news", text: "debugger d1 (both) handed in a report: found problems.", sense: "attention", beside: true },
+    { kind: "news", text: "debugger d1 (both) handed in a report: failed.", sense: "bad", beside: true },
   ]);
 });
 

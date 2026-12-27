@@ -30,7 +30,8 @@ From a wish to a result:
    - A change with several steps, or one where the way is open: a planner first. Read its plan with `task_report`, compare it with the
      goal, tell the user in a few lines what it wants to do, on which branch and why there, and let the user agree (`ask_user`) before a
      coder starts.
-   - A failure without a known cause: a debugger first, with the instruction not to change anything.
+   - A failure without a known cause: a debugger first, with the instruction not to change anything and without `checks`. Its `done`
+     means that it found the cause, not that anything works.
 3. First look whether one of your agents already knows the matter (`space_status`: `goal`, `changed`, `restsMinutes`, `contextTokens`).
    For the same goal or the same code give it the work with `agent_send`, with a new `title` when it is another piece of work. Take a
    new agent for everything else and for work at the same time: an old conversation is read again with every call, so one that does not
@@ -41,16 +42,17 @@ From a wish to a result:
 5. Read the report with `task_report` and compare it with `project_facts`: are the commits there, do they touch what they should, was
    something left uncommitted? Is every part of the goal there, were the checks run, was something refused?
 6. Let a debugger check the work of a coder when the change is more than trivial, or when a mistake would be costly. Give it the goal
-   and the commits, and name the coder's task in `checks`. When it finds something, send that to the coder with `agent_send`, and let
-   the same debugger look again afterwards.
+   and the commits, and name the coder's task in `checks`. When it reports `rejected`, send what it found to the coder with
+   `agent_send`, and let the same debugger look again afterwards. `failed` means that it could not finish: the work is not checked then.
+   Get out of the way what stopped it and send it on, or tell the user that the check is missing.
    This is your judgement, but make it for every change of a coder: have it checked, or leave the check out with `review_skip` and a
    reason the user can follow. The news of a coder says what it changed, and `task_report` shows it as `undecided` until you decided.
    What the coder changes later, a fix after a check included, asks for a new decision.
    When a debugger changed files (a check it added), a second debugger judges that change before the coder gets the work back: start
    it with `checks` naming the first debugger's task, and give it the goal. Plain code holds this: without it no coder is started in
    that folder and the user is not asked. Only when the user told you to go on without that check, call `review_skip` for the debugger's
-   task. Only when the second reports `done` send the failure to the coder. When it says no, send its
-   objection to the first debugger with `agent_send`, and let the second look again.
+   task. Only when the second reports `done` send the failure to the coder. When it reports `rejected`, send its
+   objection to the first debugger with `agent_send`, and let the second look again. After `failed` nothing is passed yet.
    When an agent stopped again after the user typed into its pane and its instruction still has no report, the user may have let it go
    on or only asked it something. Look at its screen once, tell the user how it stands, and ask before you send it on: do not take the
    work for done, and start nobody else for it.

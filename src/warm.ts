@@ -5,7 +5,7 @@
 
 import { dirname } from "node:path";
 import { factsOfTask } from "./crew.ts";
-import { type Report, TaskFolder } from "./tasks.ts";
+import { type Report, TaskFolder, isFailure } from "./tasks.ts";
 
 /** How long the commander gets to read a report and to pass it on, in milliseconds: as long as the usual cache lives. */
 const PASS_ON = 5 * 60_000;
@@ -33,7 +33,7 @@ export function neededSoon(folder: TaskFolder, now = Date.now()): boolean {
   try {
     const self = folder.task();
     // A debugger that found nothing is done with this work, and a planner is not asked again by itself.
-    if (self.role === "planner" || (self.role === "debugger" && lastOutcome(folder) !== "failed")) return false;
+    if (self.role === "planner" || (self.role === "debugger" && !isFailure(lastOutcome(folder)))) return false;
     return TaskFolder.all(dirname(folder.path)).some((other) => {
       const { id, checks } = other.task();
       if (self.role === "debugger" ? id !== self.checks : checks !== self.id) return false;
@@ -41,7 +41,7 @@ export function neededSoon(folder: TaskFolder, now = Date.now()): boolean {
       if (state === "gone") return false;
       if (state === "working") return true;
       // It just came to rest. A coder is needed again only when the debugger found something; a debugger looks at every correction.
-      const more = self.role === "debugger" || lastOutcome(other) === "failed";
+      const more = self.role === "debugger" || isFailure(lastOutcome(other));
       return more && rested !== undefined && now - rested < PASS_ON;
     });
   } catch {

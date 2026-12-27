@@ -178,7 +178,7 @@ They are kept in `~/.config/dogr-pi-commander/settings.json`, which you can also
 | Limit | Meaning | What happens |
 |---|---|---|
 | `agents` | Agents that are open at once | No further one starts |
-| `rounds` | Reports that say `failed`, in the whole space. A check that passes clears those of its own folder | You are asked before the work goes on |
+| `rounds` | Agents that could not finish or stopped without a report, and debuggers that found problems, in the whole space. A debugger that passes the work clears those of its folder | You are asked before the work goes on |
 | `minutes` | Time an agent works on one instruction | The commander is told and tells you; the agent goes on |
 
 ### Plugins

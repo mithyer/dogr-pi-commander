@@ -91,6 +91,25 @@ test("report: one call beside it still ends the run without another request", as
   assert.equal(model.requests.length, 1);
 });
 
+/** A report that something does not fit. */
+const REJECTED: Answer = { tool: "report", args: { outcome: "rejected", summary: "the edge case breaks" } };
+
+test("rejected: a debugger can say that the work does not fit, and nobody else", async (t) => {
+  const outcomes = (request: string) => JSON.parse(request).tools.find((tool: any) => tool.function.name === "report").function.parameters.properties.outcome.enum;
+  const checker = await agent(t, [REJECTED], undefined, "debugger");
+  checker.folder.order({ kind: "instruction", text: "Check it." });
+  await checker.rest();
+  assert.deepEqual(outcomes(checker.model.requests[0]!), ["done", "rejected", "failed", "question"]);
+  assert.deepEqual(checker.crew.news(30).map((each) => [each.agent.state, each.outcome]), [["report", "rejected"]]);
+
+  const coder = await agent(t, [REJECTED, DONE]);
+  coder.folder.order({ kind: "instruction", text: "Make it." });
+  const notes = await coder.rest();
+  assert.deepEqual(outcomes(coder.model.requests[0]!), ["done", "failed", "question"]);
+  assert.equal(coder.model.requests.length, 2, "it was told that this is no answer of its own");
+  assert.deepEqual(notes.flatMap((note) => (note.kind === "report" ? [note.report.outcome] : [])), ["done"]);
+});
+
 test("report: an instruction is carried out and handed over", async (t) => {
   const { crew, folder, work, model, rest } = await agent(t, [{ tool: "write", args: { path: "note.txt", content: "hello" } }, DONE, DONE]);
   folder.order({ kind: "instruction", text: "Make the file.\nIts second line." });

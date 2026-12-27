@@ -2,7 +2,7 @@
 
 import { type AgentFacts, factsOfTask } from "../crew.ts";
 import { type Note, type Order, type Report, TaskFolder } from "../tasks.ts";
-import { clean } from "./talk.ts";
+import { clean, outcomeWord } from "./talk.ts";
 
 /** One thing that went from one to the other, or that happened between them. */
 export interface Turn {
@@ -57,7 +57,7 @@ function reported({ outcome, summary, question, checks, commits, files }: Report
     text: [question, summary].map(clean).filter(Boolean).join("\n\n"),
     ...(facts.length ? { facts } : {}),
     verdict: outcome === "done" ? "good" : outcome === "failed" ? "bad" : "attention",
-    word: clean(outcome),
+    word: outcomeWord(outcome),
   };
 }
 

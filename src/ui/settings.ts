@@ -73,8 +73,9 @@ const LIMIT_TEXTS: Record<keyof Limits, { name: string; about: string }> = {
   rounds: {
     name: "Ask me after failed reports",
     about:
-      "After this many failures in the space you are asked before an agent starts or gets a new instruction. An agent that stops without a " +
-      "report counts as well. A check that passes clears the failures of its folder; a message from you, or your yes, clears all. " +
+      "After this many failures in the space you are asked before an agent starts or gets a new instruction. A failure is an agent that " +
+      "could not finish or stopped without a report, or a debugger that found problems. When a debugger passes the work, the failures of " +
+      "its folder are cleared; a message from you, or your yes, clears all. " +
       "So the commander cannot use up your models on the same problem over and over.",
   },
   minutes: {

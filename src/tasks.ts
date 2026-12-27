@@ -87,9 +87,12 @@ export interface Answer {
 
 /** What an agent hands over at the end of its work. All of it is a claim of the agent. */
 export interface Report {
-  /** Whether the work is done, failed, or waits for an answer. */
-  outcome: "done" | "failed" | "question";
-  /** What was done, or why it failed. */
+  /**
+   * `done` and `failed` tell whether the agent could do its own work. `rejected` comes from a debugger only: it finished its check, and
+   * the work it checked does not fit. `question` waits for an answer.
+   */
+  outcome: "done" | "rejected" | "failed" | "question";
+  /** What was done, what does not fit, or why it failed. */
   summary: string;
   /** The question, when the outcome is one. */
   question?: string;
@@ -99,6 +102,18 @@ export interface Report {
   checks?: { command: string; passed: boolean }[];
   /** The files somebody should read. */
   files?: string[];
+}
+
+/**
+ * Tells whether a report says that something is not as it should be. A debugger that was started before version 0.9.21 says `failed` also
+ * for work that does not fit, so whoever asks what follows from a check has to take both the same way.
+ *
+ * @param outcome - the outcome of the report, if there is one
+ * @returns true for `failed` and `rejected`
+ */
+// TEST:warm.test.ts[coder, debugger], crew.test.ts[rounds]
+export function isFailure(outcome?: Report["outcome"]): boolean {
+  return outcome === "failed" || outcome === "rejected";
 }
 
 /**

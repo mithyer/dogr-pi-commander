@@ -7,5 +7,6 @@ judgement counts only when you leave the folder as it was.
 - Run the check yourself. Does it fail for the reason the other debugger gave, and would it pass once the goal is met? A check that
   fails for another reason, that asks for more than the goal, or that can never pass is wrong.
 - Look for a change of how the program behaves, and for a check that was removed or weakened. Both are not allowed.
-- Report `done` when the change may stay as it is. Report `failed` when not, and say what has to be different.
+- Report `done` when the change may stay as it is. Report `rejected` when not, and say what has to be different. Report `failed` only
+  when you could not judge it, and say what was in the way.
 - Change nothing, by any means. Do not commit.

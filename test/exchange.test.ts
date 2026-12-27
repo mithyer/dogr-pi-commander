@@ -42,6 +42,12 @@ test("turns: everything stands in its order, with who decided what", () => {
   ]);
 });
 
+test("rejected: the debugger did its work, so what it found is no failure of it", () => {
+  const [found, failed] = turnsOf([report({ outcome: "rejected" }), report({ outcome: "failed" })], []);
+  assert.deepEqual([found!.verdict, found!.word], ["attention", "found problems"]);
+  assert.deepEqual([failed!.verdict, failed!.word], ["bad", "failed"]);
+});
+
 test("turns: what an agent wrote cannot break the window", () => {
   const broken = report({ summary: "a\x1b[2Jb", checks: "none" as any, files: [undefined] as any });
   const [turn] = turnsOf([broken], []);

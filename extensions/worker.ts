@@ -35,8 +35,8 @@ const NOT_STARTED = "The run did not start: pi could not send the message, for e
 
 /** Sent once when the agent stops without a report. */
 const REMINDER =
-  "You stopped without a report. If the work is not finished, go on. Otherwise call the tool `report` now: `done`, `failed`, or " +
-  "`question` when you need an answer.";
+  "You stopped without a report. If the work is not finished, go on. Otherwise call the tool `report` now, with the outcome that fits, " +
+  "or with `question` when you need an answer.";
 
 /** Sent to the next model after one failed. The work so far stays in the session, so it only has to go on. */
 const GO_ON = `${FROM_COMMANDER}\nThe model before you failed. Go on with the last instruction where it stopped. Look at what is already there first.`;
@@ -46,12 +46,28 @@ const STILL_OWED =
   "[note of dgrm, not a message of the user] The last instruction of the commander has no report yet. If the user lets you go on with " +
   "it, finish it and then call the tool `report`. If the user only asks or wants something else, answer here without `report`.";
 
-/** The parameters of the tool `report`; the same fields as {@link Report}. */
+/** What an agent can say about its own work. */
+const OUTCOME = {
+  type: "string",
+  enum: ["done", "failed", "question"],
+  description: "done: the work is finished; failed: you could not finish it; question: you need an answer to go on",
+};
+
+/** The same for a debugger, which can finish its work and still have found something wrong. pi refuses `rejected` from anybody else. */
+const VERDICT = {
+  type: "string",
+  enum: ["done", "rejected", "failed", "question"],
+  description:
+    "done: you finished the check and everything fits, or you found the cause you were asked for; rejected: what you checked does not " +
+    "fit; failed: you could not finish; question: you need an answer to go on",
+};
+
+/** The parameters of the tool `report`; the same fields as {@link Report}. `outcome` depends on the role. */
 const REPORT_PARAMETERS = {
   type: "object",
   properties: {
-    outcome: { type: "string", enum: ["done", "failed", "question"], description: "question: you need an answer to go on" },
-    summary: { type: "string", description: "What you did, or why it failed. Say plainly what is not done or not checked." },
+    outcome: OUTCOME,
+    summary: { type: "string", description: "What you did, what does not fit, or why it failed. Say plainly what is not done or not checked." },
     question: { type: "string", description: "The question, with the choices you see. Only for the outcome question." },
     commits: { type: "array", items: { type: "string" }, description: "The commits you made" },
     checks: {
@@ -479,7 +495,9 @@ export default function worker(pi: ExtensionAPI): void {
     name: "report",
     label: "Report",
     description: "Hands your result to the commander and ends your work on this instruction. Call it exactly once, at the end.",
-    parameters: REPORT_PARAMETERS as any,
+    parameters: (task.role === "debugger"
+      ? { ...REPORT_PARAMETERS, properties: { ...REPORT_PARAMETERS.properties, outcome: VERDICT } }
+      : REPORT_PARAMETERS) as any,
     async execute(_id, params) {
       // An answer to the user is no result of the task: it would wake the commander and hide the real report. While that report is
       // still owed, this may be it.
