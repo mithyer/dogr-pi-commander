@@ -52,10 +52,11 @@ interface Card {
 /**
  * Something that waits for the user in the window. `about` tells it from every other: the same object is the same question.
  * `card` is a question of plain code or of a plugin, `local` one that the user has just begun in the window itself, and `form` holds
- * the questions of the commander. `answersAt` is when it is answered without the user, in milliseconds since 1970.
+ * the questions of the commander. `answersAt` is when it is answered without the user, in milliseconds since 1970, and
+ * `answersWith` the number of the button of a card that is pressed then.
  */
 export type Ask =
-  | { kind: "card"; about: Card; answersAt?: number }
+  | { kind: "card"; about: Card; answersAt?: number; answersWith?: number }
   | { kind: "local"; about: object }
   | { kind: "form"; about: Asked[]; aside: boolean; answersAt?: number };
 
@@ -71,7 +72,7 @@ interface OpenQuestion {
 
 /** The question that is open, as it stands in the file. The harmless button of a card is the last one. */
 type Open =
-  | { id: string; kind: "card"; answersAt?: number; title: string; message: string; buttons: { label: string; phone: boolean }[] }
+  | { id: string; kind: "card"; answersAt?: number; answersWith?: number; title: string; message: string; buttons: { label: string; phone: boolean }[] }
   | { id: string; kind: "local" }
   | { id: string; kind: "form"; aside: boolean; answersAt?: number; questions: OpenQuestion[] };
 
@@ -160,9 +161,6 @@ function isSame(one: object, other: object): boolean {
   return one.length === other.length && one.every((each, at) => each === other[at]);
 }
 
-/** What stands for a question or a form where its end is noted. */
-const markOf = (about: object): object => (Array.isArray(about) ? about[0] : about);
-
 /**
  * Keeps the file up to date. Nothing here throws: a disk that is full must not disturb the question in the window.
  */
@@ -170,22 +168,22 @@ const markOf = (about: object): object => (Array.isArray(about) ? about[0] : abo
 export class AskFile {
   readonly #file: string;
   readonly #token: string;
-  /** What was open in the file and is not over yet. Other than the newest these are covered at the moment. */
-  #issued: { id: string; about: object }[] = [];
+  /** What was open in the file and is not over yet, and how it ended when it is about to leave the window. Other than the newest these are
+   * covered at the moment. */
+  #issued: { id: string; about: object; end?: End }[] = [];
   /** The ids of the questions inside of forms. One that stays while others come keeps its id, and the phone what was filled in. */
   readonly #questions = new WeakMap<object, string>();
-  /** How questions ended that are about to leave the window. */
-  readonly #ends = new WeakMap<object, End>();
   #closed: AskDocument["closed"] = [];
   /** What the file holds; undefined when that is not known. */
   #written?: string;
   /** Whether the window is closed. */
   #over = false;
   readonly #inbox: Replies;
-  readonly #now: () => number;
   /** What became of the requests. */
   #results: Result[] = [];
-  /** When a question left the window last. */
+  /** A clock that nobody can set. */
+  readonly #steady: () => number;
+  /** When a question left the window last, by that clock. */
   #lastEnd = -Infinity;
 
   /**
@@ -193,26 +191,28 @@ export class AskFile {
    *
    * @param folder - the folder from {@link askFolder}
    * @param token - the token of the claim
-   * @param now - the clock; only tests give another
+   * @param now - the clock that the times in the requests are compared with; only tests give another
+   * @param steady - the clock that nobody can set; only tests give another
    */
-  constructor(folder: string, token: string, now = Date.now) {
+  constructor(folder: string, token: string, now = Date.now, steady = () => performance.now()) {
     this.#file = join(folder, ASK_FILE);
     this.#token = token;
-    this.#now = now;
+    this.#steady = steady;
     this.#inbox = new Replies(folder, now);
     this.#clear();
     this.#inbox.open();
   }
 
   /**
-   * Notes how a question ends, before it leaves the window. Without that it counts as gone. The first word counts.
+   * Notes how a question ends, before it leaves the window. Without that it counts as gone. The first word counts, and only for a form with
+   * exactly these questions.
    *
    * @param about - the question or the questions of the form, as in {@link Ask}
    * @param end - how
    */
   ended(about: object, end: End): void {
-    const mark = markOf(about);
-    if (!this.#ends.has(mark)) this.#ends.set(mark, end);
+    const one = this.#issued.find((each) => isSame(each.about, about));
+    if (one) one.end ??= end;
   }
 
   /**
@@ -222,11 +222,11 @@ export class AskFile {
    */
   show(asks: Ask[]): void {
     if (this.#over) return;
-    for (const { id, about } of this.#issued.filter((one) => !asks.some((ask) => isSame(ask.about, one.about)))) {
+    for (const { id, about, end } of this.#issued.filter((one) => !asks.some((ask) => isSame(ask.about, one.about)))) {
       const replaced = Array.isArray(about) && asks.some(({ kind }) => kind === "form");
-      this.#closed.push({ id, ...(this.#ends.get(markOf(about)) ?? { how: replaced ? "replaced" : "gone" }) });
+      this.#closed.push({ id, ...(end ?? { how: replaced ? "replaced" : "gone" }) });
       this.#issued = this.#issued.filter((one) => one.id !== id);
-      this.#lastEnd = this.#now();
+      this.#lastEnd = this.#steady();
     }
     this.#closed = this.#closed.slice(-KEPT);
     const [top] = asks;
@@ -244,7 +244,7 @@ export class AskFile {
 
   /** Whether an answer can come at any moment. Otherwise a rare look is enough, which only tidies up. */
   get awaits(): boolean {
-    return !this.#over && (this.#issued.length > 0 || this.#now() - this.#lastEnd < LATE);
+    return !this.#over && (this.#issued.length > 0 || this.#steady() - this.#lastEnd < LATE);
   }
 
   /**
@@ -276,7 +276,8 @@ export class AskFile {
       if (this.#issued.some(({ id }) => id === ask)) return "covered";
       return this.#closed.some(({ id }) => id === ask) ? "closed" : "unknown";
     }
-    if (top.kind === "local") return "computer";
+    // Of a question that a plugin asks by itself not even the time is for the phone.
+    if (top.kind === "local" || ("touch" in wish && top.kind === "card" && !top.about.ours)) return "computer";
     if ("touch" in wish) return { kind: "touch" };
     if (top.kind === "form") {
       const answers = "answers" in wish ? answersFor(wish.answers, top.about, (asked) => this.#questionId(asked)) : undefined;
@@ -335,7 +336,8 @@ export class AskFile {
     if (ask.kind === "card") {
       const { title, message, choices } = ask.about;
       const may = this.#mayPress(ask.about);
-      return { id, kind: "card", ...ends, title, message, buttons: choices.map(({ label }, at) => ({ label, phone: may[at]! })) };
+      const presses = ask.answersWith === undefined ? {} : { answersWith: ask.answersWith };
+      return { id, kind: "card", ...ends, ...presses, title, message, buttons: choices.map(({ label }, at) => ({ label, phone: may[at]! })) };
     }
     const questions = ask.about.map((asked) => ({
       id: this.#questionId(asked),

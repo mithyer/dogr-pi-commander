@@ -956,7 +956,10 @@ export class Screen {
     ];
     const [top] = asks;
     const { ends } = this.#countdown;
-    if (top && top.kind !== "local" && ends !== undefined) top.answersAt = ends;
+    if (top && top.kind !== "local" && ends !== undefined) {
+      top.answersAt = ends;
+      if (top.kind === "card") top.answersWith = agreesAt(top.about.title, top.about.choices.map(({ label }) => label));
+    }
     return asks;
   }
 
@@ -977,7 +980,7 @@ export class Screen {
    */
   // TEST:ui.test.ts[reply]
   restKeys(): void {
-    if (this.#card || this.#formShown) this.#deafUntil = Date.now() + ARM_AFTER;
+    if (this.#card || this.#formShown) this.#deafUntil = performance.now() + ARM_AFTER;
   }
 
   /** Starts the time of what is on top anew, because the user is at the phone. */
@@ -1209,7 +1212,7 @@ export class Screen {
   /** The keys that work wherever the focus is. */
   #key(data: string): { consume: true } | undefined {
     if (isKeyRelease(data)) return undefined;
-    if (Date.now() < this.#deafUntil) return { consume: true };
+    if (performance.now() < this.#deafUntil) return { consume: true };
     const settings = matchesKey(data, Key.ctrl("o"));
     // Every other key belongs to what floats: Ctrl+D must not act on what is behind it.
     if (this.#steps && !this.#card) {

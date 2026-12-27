@@ -37,7 +37,7 @@ const form = (about: Asked[], aside = false): Extract<Ask, { kind: "form" }> => 
 const PLACES: { call: string; buttons: [string, boolean][][] }[] = [
   // `confirm` has two buttons, see `Talk`.
   { call: "ctx.ui.confirm(title, `${about}\\n\\n${question}`)", buttons: [[[YES, true], [NO, true]]] },
-  { call: "ctx.ui.confirm(title, `${question}\\n${each}\\n\\n${listCall(input)}`)", buttons: [[[YES, true], [NO, true]]] },
+  { call: "ctx.ui.confirm(title, onceText)", buttons: [[[YES, true], [NO, true]]] },
   { call: 'ctx.ui.confirm("Read your pane", question)', buttons: [[[YES, true], [NO, true]]] },
   {
     call: "ctx.ui.select(text, [...(offers ? [commit] : []), leave, stop])",
@@ -49,7 +49,7 @@ const PLACES: { call: string; buttons: [string, boolean][][] }[] = [
     ],
   },
   {
-    call: "ctx.ui.select(`${title}\\n${question}\\n\\n${covers}\\n\\n${listCall(input)}`, [button, YES, NO])",
+    call: "ctx.ui.select(text, [button, YES, NO])",
     buttons: [
       [["Always allow", false], [YES, true], [NO, true]],
       [["Allow this session", false], [YES, true], [NO, true]],
@@ -69,6 +69,8 @@ test("buttons: every question dgrm can ask, and what the phone may press", () =>
     assert.ok(source.includes(call), `this question changed: ${call}`);
     // Without that line right before it the question would count as one of a plugin.
     assert.match(source.slice(0, source.indexOf(call)), /\n +weAsk\(ctx\);\n[^\n]*$/, `the window is not told that dgrm asks: ${call}`);
+    // What could fail between the two would leave the mark behind for the question of somebody else.
+    assert.doesNotMatch(call.replace(/^ctx\.ui\.\w+\(/, ""), /\w\(/, `something is called after the window was told: ${call}`);
     for (const each of buttons) assert.deepEqual(fromPhone(each.map(([label]) => label)), each.map(([, may]) => may), JSON.stringify(each));
   }
   // The words of the buttons themselves, so that none is renamed without a look at this.
@@ -107,13 +109,14 @@ test("file: a card, for this user alone, and nothing without a question", (t) =>
   const { file, asks, read } = made(t);
   asks.show([]);
   assert.deepEqual(read(), { schema: "dogr-pi-commander.ask/1", token: "made-up-token", closed: [] });
-  asks.show([{ ...card("Push", [ALWAYS, YES, NO]), answersAt: 1_766_800_000_000 }]);
+  asks.show([{ ...card("Push", [ALWAYS, YES, NO]), answersAt: 1_766_800_000_000, answersWith: 1 }]);
   const { open } = read();
   assert.match(open!.id, /^[0-9a-f-]{36}$/);
   assert.deepEqual(open, {
     id: open!.id,
     kind: "card",
     answersAt: 1_766_800_000_000,
+    answersWith: 1,
     title: "Push",
     message: "Two commits",
     buttons: [{ label: ALWAYS, phone: false }, { label: YES, phone: true }, { label: NO, phone: true }],
@@ -165,6 +168,18 @@ test("file: a form keeps its id until its questions change, and a question keeps
   asks.ended([...[one], two], { how: "computer" });
   asks.show([]);
   assert.deepEqual(read().closed.at(-1), { id: third.id, how: "gone" }, "the end of another form does not count for this one");
+});
+
+test("file: the end of a form is not that of another one, whichever of its questions changed", (t) => {
+  const { asks, read } = made(t);
+  const [one, two, fresh] = [asked("One?"), asked("Two?"), asked("Two?")];
+  asks.show([form([one, two])]);
+  asks.ended([one, two], { how: "computer" });
+  asks.show([form([one, fresh])]);
+  // Said of the first one once more, when it is over already.
+  asks.ended([one, two], { how: "alone" });
+  asks.show([]);
+  assert.deepEqual(read().closed.map(({ how }) => how), ["computer", "gone"]);
 });
 
 test("file: how each one ended, the last eight", (t) => {
@@ -225,8 +240,10 @@ test("file: when it cannot be written nothing throws, nothing old stays, and it 
 /** A commander whose question is open, and a phone. `asks` is what waits, and `did` what was carried out. */
 function answering(t: TestContext, ...first: Ask[]) {
   let now = Date.now();
+  /** The clock that nobody can set. */
+  let steady = 0;
   const dir = folderFor(t);
-  const asks = new AskFile(dir, "made-up-token", () => now);
+  const asks = new AskFile(dir, "made-up-token", () => now, () => steady);
   const state = { asks: first, did: [] as [Move, string][] };
   const read = (): AskDocument => JSON.parse(readFileSync(join(dir, "ask.json"), "utf8"));
   /** Puts a request there as Collie does. */
@@ -253,7 +270,7 @@ function answering(t: TestContext, ...first: Ask[]) {
     return result.outcome === "taken" ? "taken" : result.why;
   };
   asks.show(state.asks);
-  return { dir, asks, state, read, put, look, send, wait: (by: number) => void (now += by) };
+  return { dir, asks, state, read, put, look, send, wait: (by: number) => void ((now += by), (steady += by)), set: (by: number) => void (now += by) };
 }
 
 /** The answers to the questions of a form with the first option chosen. */
@@ -285,11 +302,12 @@ test("reply: the first of two phones wins, and the other learns how it ended", (
   const { read, put, look, state } = answering(t, card(), card("Commit"));
   const { id } = read().open!;
   const at = Date.now();
-  const second = put({ button: 1, at });
-  const first = put({ button: 0, at: at - 1 });
+  // Written in the wrong order, and so many that the order of the folder cannot be the right one by chance.
+  const others = Array.from({ length: 11 }, (_each, i) => put({ button: 1, at: at - i }));
+  const first = put({ button: 0, at: at - 11 });
   look();
   assert.deepEqual(state.did, [[{ kind: "card", button: 0 }, first]]);
-  assert.deepEqual(read().replies, [{ request: first, outcome: "taken" }, { request: second, outcome: "refused", why: "closed" }]);
+  assert.deepEqual(read().replies, [{ request: first, outcome: "taken" }, ...others.reverse().map((request) => ({ request, outcome: "refused", why: "closed" }))]);
   assert.deepEqual(read().closed, [{ id, how: "phone", request: first, button: 0 }]);
 });
 
@@ -360,6 +378,18 @@ test("reply: a late one is refused, and looked for often enough to say so", (t) 
   assert.deepEqual(state.did, []);
 });
 
+test("reply: a clock that is set changes nothing about how long answers are looked for", (t) => {
+  for (const by of [-3_600_000, 3_600_000]) {
+    const { asks, state, wait, set } = answering(t, card());
+    state.asks = [];
+    asks.show([]);
+    set(by);
+    assert.equal(asks.awaits, true);
+    wait(20_000);
+    assert.equal(asks.awaits, false);
+  }
+});
+
 test("reply: buttons that are for the computer alone, and the confirmations of the window", (t) => {
   const { state, send, read } = answering(t, card("made-up: tool", [ALWAYS, YES, NO]));
   assert.equal(send({ button: 0 }), "computer");
@@ -373,7 +403,7 @@ test("reply: buttons that are for the computer alone, and the confirmations of t
   state.asks = [{ kind: "card", about: { title: about.title, message: about.message, choices: about.choices } }];
   send({ ask: "x", button: 0 });
   assert.deepEqual((read().open as any).buttons, [{ label: YES, phone: false }, { label: NO, phone: false }]);
-  assert.deepEqual([send({ button: 0 }), send({ button: 1 })], ["computer", "computer"]);
+  assert.deepEqual([send({ button: 0 }), send({ button: 1 }), send({ touch: true })], ["computer", "computer", "computer"]);
   state.asks = [{ kind: "local", about: {} }];
   send({ ask: "x", button: 0 });
   assert.deepEqual([send({ button: 0 }), send({ answers: [] }), send({ touch: true })], ["computer", "computer", "computer"]);

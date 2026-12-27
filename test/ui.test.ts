@@ -591,12 +591,23 @@ test("phone: the time of the answer without the user is the one of the window", 
   await until(() => answersAt() !== undefined, "the card has a time of its own");
   const card = phone().open!;
   assert.ok(answersAt()! < Date.now() + 3_100);
+  assert.equal((card as any).answersWith, 0, "and says which button is pressed then");
   await until(() => phone().open?.kind === "form", "it is answered without the user");
   assert.deepEqual(phone().closed, [{ id: card.id, how: "alone", button: 0 }]);
+  // Not the first button when that allows more than this once. Nothing is said while nothing is counted.
+  write("choose Always allow,Yes,No");
+  await until(() => answersAt() !== undefined, "the next card counts, too");
+  assert.equal((phone().open as any).answersWith, 1);
+  attend(settings, {});
+  await until(() => answersAt() === undefined, "it waits for good");
+  assert.equal("answersWith" in phone().open!, false);
+  await sleep(600);
+  terminal.press("\r");
+  await until(() => phone().open?.kind === "form", "it is answered here");
   attend(settings, { form: { on: true, seconds: 1 } });
   terminal.press("\x07");
   await until(() => phone().open === undefined, "the form is sent without the user");
-  assert.deepEqual(ends(phone), ["alone 0", "alone"]);
+  assert.deepEqual(ends(phone), ["alone 0", "computer 2", "alone"]);
 });
 
 test("phone: a folder that takes no file disturbs nothing, and is tried again", async (t) => {
@@ -696,6 +707,39 @@ test("reply: the same words from a plugin are answered at the computer alone", a
   assert.deepEqual(ofType(told, "extension_ui_response").map(({ confirmed, value }) => confirmed ?? value), [false, false, "Yes"]);
   // The keys rest for a moment, also the one that closes the window.
   await sleep(600);
+});
+
+test("reply: a mark that was left behind does not make a question of a plugin one of ours", async (t) => {
+  const rig = open(t);
+  const { told, write, phone } = rig;
+  const reply = phoneOf(rig);
+  await until(() => told().length > 1, "pi listens");
+  write("ask as plugin after a mark");
+  await until(() => phone().open !== undefined, "the card is there");
+  assert.deepEqual((phone().open as any).buttons, [{ label: "Yes", phone: false }, { label: "No", phone: false }]);
+  assert.deepEqual([await reply({ button: 0 }), await reply({ touch: true })], ["computer", "computer"]);
+  assert.deepEqual(ofType(told, "extension_ui_response"), []);
+  await sleep(600);
+});
+
+test("reply: the keys come back after a moment, also when the clock is set back meanwhile", async (t) => {
+  const rig = open(t);
+  const { terminal, told, write, phone } = rig;
+  const reply = phoneOf(rig);
+  await until(() => told().length > 1, "pi listens");
+  write("ask");
+  await until(() => phone().open !== undefined, "the card is there");
+  assert.equal(await reply({ button: 0 }), "taken");
+  const now = Date.now;
+  t.mock.method(Date, "now", () => now() - 3_600_000);
+  await sleep(600);
+  for (const key of "typed again") terminal.press(key);
+  terminal.press("\r");
+  await sleep(600);
+  t.mock.restoreAll();
+  // The clean-up needs the keys as well, whatever came out.
+  await sleep(600);
+  assert.equal(ofType(told, "prompt").at(-1).message, "typed again");
 });
 
 test("reply: the form closes with what the phone sent, also half filled in, while the commander works and with a draft in the box", async (t) => {
