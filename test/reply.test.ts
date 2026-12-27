@@ -241,6 +241,75 @@ test("files: an error of the disk ends nothing, and the request is taken once it
   }
 });
 
+test("files: an answer whose file cannot be deleted is not carried out, and can still be taken or taken back", (t) => {
+  let now = Date.now();
+  const { folder, inbox, put } = made(t, () => now);
+  /** Looks once while the deletion of files with one of these endings fails. */
+  const failing = (endings: string[], first?: (path: string) => void) => {
+    const mocks = (["rmSync", "unlinkSync"] as const).map((name) => {
+      const real = fs[name] as (...args: unknown[]) => unknown;
+      return t.mock.method(fs, name, (...args: unknown[]) => {
+        if (!endings.some((ending) => String(args[0]).endsWith(ending))) return real(...args);
+        first?.(String(args[0]));
+        throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+      });
+    });
+    syncBuiltinESMExports();
+    try {
+      return inbox.take();
+    } finally {
+      for (const { mock } of mocks) mock.restore();
+      syncBuiltinESMExports();
+    }
+  };
+  const send = () => put(JSON.stringify({ ...good, at: now, button: 0 }));
+  // The mark is gone, so its writer can take it back, and else the next look takes it.
+  const one = send();
+  assert.deepEqual(failing([".json"]), []);
+  assert.deepEqual(readdirSync(folder), [`${one}.json`]);
+  assert.deepEqual(inbox.take().map(({ request }) => request), [one]);
+  assert.deepEqual(readdirSync(folder), []);
+  // The mark stays as well: its writer is told that it is not known, and nothing is ever carried out.
+  const two = send();
+  assert.deepEqual(failing([".json", ".taken"]), []);
+  assert.deepEqual(readdirSync(folder).sort(), [`${two}.json`, `${two}.taken`]);
+  assert.deepEqual(inbox.take(), []);
+  now += 16_000;
+  assert.deepEqual([...inbox.take(), ...inbox.take()], [{ request: two, reply: "late" }]);
+  assert.deepEqual(readdirSync(folder), []);
+  // Only the mark stays: the answer is gone from the disk, so it counts.
+  const three = send();
+  assert.deepEqual(failing([".taken"]).map(({ request }) => request), [three]);
+  assert.deepEqual(readdirSync(folder), [`${three}.taken`]);
+  // What is refused is told all the same.
+  const four = put("{");
+  assert.deepEqual(failing([".json"]), [{ request: four, reply: "invalid" }]);
+});
+
+test("files: a folder that vanishes meanwhile keeps the others from being deleted no more", (t) => {
+  const { folder, inbox } = made(t);
+  for (const name of ["a", "b", "c"]) {
+    mkdirSync(join(folder, name));
+    writeFileSync(join(folder, name, "file"), "");
+    chmodSync(join(folder, name), 0o500);
+  }
+  const real = fs.chmodSync;
+  const mock = t.mock.method(fs, "chmodSync", (path: string, mode: number) => {
+    real(path, mode);
+    if (path !== join(folder, "a")) return;
+    rmSync(path, { recursive: true });
+    real(path, mode);
+  });
+  syncBuiltinESMExports();
+  try {
+    inbox.remove();
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  assert.equal(existsSync(folder), false);
+});
+
 test("files: a folder that is gone is made anew, and a link in its place is not followed", (t) => {
   const { place, folder, inbox, put } = made(t);
   rmSync(folder, { recursive: true });

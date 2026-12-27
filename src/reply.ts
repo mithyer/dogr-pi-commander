@@ -3,7 +3,7 @@
 // Whether an answer fits the question that is open is judged in phone.ts.
 
 import { randomUUID } from "node:crypto";
-import { type Dir, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { type Dir, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readSync, readdirSync, renameSync, rmSync, unlinkSync, writeFileSync } from "node:fs";
 import { chmod, lstat, readdir, rmdir, unlink } from "node:fs/promises";
 import { dirname, join } from "node:path";
 import { oneLine } from "./ui/talk.ts";
@@ -175,10 +175,15 @@ async function removeFolder(folder: string): Promise<void> {
 }
 
 /** Lets this user delete what is in a folder. Links are not followed. */
+// TEST:reply.test.ts[vanishes]
 function unlock(folder: string): void {
-  if (!lstatSync(folder).isDirectory()) return;
-  chmodSync(folder, 0o700);
-  for (const each of readdirSync(folder, { withFileTypes: true })) if (each.isDirectory()) unlock(join(folder, each.name));
+  try {
+    if (!lstatSync(folder).isDirectory()) return;
+    chmodSync(folder, 0o700);
+    for (const each of readdirSync(folder, { withFileTypes: true })) if (each.isDirectory()) unlock(join(folder, each.name));
+  } catch {
+    // It is gone by now, or it is not ours. The others go on.
+  }
 }
 
 /** The folder with the requests. */
@@ -253,7 +258,7 @@ export class Replies {
    *
    * @returns the requests, the oldest first, those that are refused already before the others
    */
-  // TEST:reply.test.ts[files, taken back]
+  // TEST:reply.test.ts[files, cannot be deleted, taken back]
   take(): { request: string; reply: Reply | Why }[] {
     const found: { request: string; reply: Reply | Why }[] = [];
     const { requests, others } = this.#names();
@@ -270,11 +275,14 @@ export class Replies {
       }
       try {
         if (lstatSync(path, { throwIfNoEntry: false })) {
-          found.push({ request, reply: this.#read(path) });
-          discard(path);
+          const reply = this.#read(path);
+          // An answer counts only once its file is gone: this throws when it stays. Else its writer could still take it back.
+          if (typeof reply === "string") discard(path);
+          else unlinkSync(path);
+          found.push({ request, reply });
         }
       } catch {
-        // Nobody knows what is there. Without the mark the next look tries again, and its writer can take it back.
+        // Nobody knows what is there, or it cannot be deleted. Without the mark the next look tries again, and its writer can take it back.
       }
       discard(mark);
     }
