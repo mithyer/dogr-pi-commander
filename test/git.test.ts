@@ -160,7 +160,7 @@ test("switch: only to a branch that exists, and not over changes", async (t) => 
   await call("branch_switch", { branch: "far", why: "x" });
   assert.equal(git("rev-parse", "--abbrev-ref", "@{upstream}"), "origin/far");
   writeFileSync(join(folder, "a.txt"), "two\n");
-  await assert.rejects(call("branch_switch", { branch: "main", why: "x" }), /1 file\(s\) in your folder are not committed/);
+  await assert.rejects(call("branch_switch", { branch: "main", why: "x" }), /1 file\(s\) in .*repo are not committed/);
 });
 
 test("tag: a new one stays here, and one that exists is not moved", async (t) => {

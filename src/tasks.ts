@@ -27,6 +27,8 @@ export interface Task {
   title: string;
   /** The folder the agent works in and may change. */
   folder: string;
+  /** The folder of the commander, when the agent works in a submodule of it: the agent may read it, and changes nothing there. */
+  around?: string;
   /** The models to try, the first one first; never empty. The worker extension goes to the next one when a model fails. */
   models: Choice[];
   /** The only file a planner may write. It lies in the folder of the task, outside of the project. */

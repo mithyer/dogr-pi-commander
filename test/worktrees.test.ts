@@ -4,7 +4,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { openScope } from "../src/scope.ts";
 import { Worktrees, slug } from "../src/worktrees.ts";
-import { crewRig, repository } from "./fixture.ts";
+import { crewRig, repository, submodule } from "./fixture.ts";
 
 /** Opens the space of a rig that has a repository. */
 async function trees(t: TestContext) {
@@ -67,4 +67,14 @@ test("remove: never what would be lost, and the branch stays", async (t) => {
   await all.remove("z");
   assert.doesNotMatch(git("worktree", "list"), /feat|\/z\b/);
   git("branch", "--quiet", "-d", "z");
+});
+
+test("submodule: a worktree of one has the place of its repository, and a branch names one worktree only", async (t) => {
+  const { folder, git, dir, trees: all } = await trees(t);
+  const sub = submodule({ folder, git }, "libs/one");
+  assert.equal((await all.add(sub.folder, "x")).folder, join(dir, ".dogr/worktrees/one/x"));
+  assert.match(sub.git("branch"), /x/);
+  await assert.rejects(all.add(folder, "x"), /"x" of another repository already/);
+  await all.remove("x");
+  await all.add(folder, "x");
 });

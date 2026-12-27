@@ -2,11 +2,22 @@
 // the commander sees or does goes through a SpaceScope, which is bound to one space.
 
 import { createHash } from "node:crypto";
+import { existsSync, realpathSync } from "node:fs";
+import { join, relative } from "node:path";
 import { DgrsError, type Env, type RunDgrs, dgrsRunner, findDgrs, locate } from "./backend.ts";
 import type { ClaimDoc } from "./claim.ts";
 import { REPORT_ARGS, type ResumeReport } from "./conversation.ts";
+import { below } from "./guard.ts";
 import { busyElsewhere, type Home, type PaneFacts, type World, factsOf, findHome, hasTerminal } from "./world.ts";
 import { DIRECTED_LABEL, ROLE_LABEL, TASK_LABEL, homeOf, oneLine } from "./world.ts";
+
+/** A submodule that is checked out. */
+export interface Submodule {
+  /** Its path from the folder that was asked about. The project chose it, so it is data. */
+  path: string;
+  /** Its folder. */
+  folder: string;
+}
 
 /** What git says about a folder. */
 export interface FolderFacts {
@@ -339,6 +350,27 @@ export class SpaceScope {
     const { code, stdout } = await this.#git(folder, ["rev-parse", "--path-format=absolute", "--show-toplevel", "--git-common-dir"]);
     const [top, data] = stdout.split("\n");
     return code === 0 && top && data ? { top, data } : undefined;
+  }
+
+  /**
+   * Finds the submodules in a folder that are checked out. The command is fixed and only reads.
+   *
+   * @param folder - the folder
+   * @returns each with its path from the folder, which the project chose, and its own folder; none without a repository
+   */
+  // TEST:submodules.test.ts[found]
+  async submodules(folder: string): Promise<Submodule[]> {
+    const top = (await this.repository(folder))?.top;
+    if (!top || !existsSync(join(top, ".gitmodules"))) return [];
+    const { stdout } = await this.#git(top, ["config", "--file", ".gitmodules", "-z", "--get-regexp", "^submodule\\..*\\.path$"]);
+    const paths = stdout.split("\0").flatMap((entry) => (entry.includes("\n") ? [entry.slice(entry.indexOf("\n") + 1)] : []));
+    return paths.flatMap((path) => {
+      const place = join(top, path);
+      // The file can name any path, also one that leads out of the folder. Without `.git` nothing is checked out there.
+      if (!below(place, folder) || !existsSync(join(place, ".git"))) return [];
+      const way = relative(realpathSync(folder), realpathSync(place));
+      return [{ path: way, folder: join(folder, way) }];
+    });
   }
 
   /**

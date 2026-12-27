@@ -117,6 +117,9 @@ The coder commits on the branch that is checked out, or on a new one the command
 same time get a worktree each, except the first: a folder `~/.dogr/worktrees/<repository>/<branch>` with a branch of its own. The
 commander asks before such a branch is merged and removes the folder afterwards; the branch stays.
 
+A task that changes only a submodule of your folder is done by an agent in that submodule. It follows the rules of that repository, may
+read the project around it and changes nothing there. Tasks in different submodules can run at the same time.
+
 Small git steps the commander takes itself, without an agent: push a branch or a tag, commit files that are left over, fetch and move
 forward, switch the branch and make a tag. Before each push and each commit you see the commits or files and decide. It never forces a
 push and never merges.

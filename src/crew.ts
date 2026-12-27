@@ -6,6 +6,7 @@ import { join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { type Bridge, bridgeFor } from "./antigravity.ts";
 import type { Env } from "./backend.ts";
+import { overlap, within } from "./guard.ts";
 import { agentCommand } from "./launch.ts";
 import { pluginsFor } from "./plugins.ts";
 import { type Unchecked, type Work, commandFor, runsOf, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
@@ -27,6 +28,17 @@ const REOPEN_LIMIT = 2 * START_LIMIT;
 const REOPENED =
   "You were closed and are open again, with your conversation so far. A step that was cut off is not finished. Files, branches and " +
   "commits may have changed since, also by others: look at what is there before you go on.";
+
+/**
+ * Stands behind the first instruction of an agent in a submodule.
+ *
+ * @param around - the folder of the commander, which holds the submodule
+ * @returns the text
+ */
+// TEST:extension.test.ts[submodule]
+const aroundText = (around: string): string =>
+  `Your folder is a submodule, a repository of its own, of the project in ${JSON.stringify(around)}. You can read that project without ` +
+  "asking, with calls that do nothing else. Change nothing there, also not the commit of your submodule that it records: the commander does that.";
 
 /** How much of a plan the commander reads, in characters. */
 const LONGEST_PLAN = 30_000;
@@ -199,6 +211,8 @@ export interface StartWanted {
   instruction: string;
   /** The folder it works in. */
   folder: string;
+  /** The folder of the commander, when the other one is a submodule of it. */
+  around?: string;
   /** The space of the worktree it works in; left out for the home space. */
   space?: string;
   /** The models of the role, the one to use first. */
@@ -257,25 +271,25 @@ export class Crew {
   }
 
   /**
-   * Lists what the agents of this space did in a folder.
+   * Lists what the agents of this space did in a folder and in the submodules in it.
    *
    * @param folder - the folder
-   * @returns the tasks with their runs
+   * @returns the tasks with their runs; the folder of each task tells where it was
    */
-  // TEST:extension.test.ts[uncommitted]
+  // TEST:extension.test.ts[uncommitted, submodule]
   works(folder: string): Work[] {
-    return this.#worksIn(folder);
+    return this.#worksWhere((other) => within(other, folder));
   }
 
   /**
-   * Finds what the debuggers changed in a folder that nobody passed.
+   * Finds what the debuggers changed that nobody passed, in a folder, in a submodule of it, and in the project around it.
    *
    * @param folder - the folder
-   * @returns the changes
+   * @returns the changes, whose files count from the top of the repository their debugger worked in
    */
-  // TEST:crew.test.ts[review]
+  // TEST:crew.test.ts[review, submodules]
   unchecked(folder: string): Unchecked[] {
-    const all = this.#worksIn(folder);
+    const all = this.#worksWhere((other) => overlap(folder, other));
     return all
       .filter(({ task }) => task.role === "debugger")
       .flatMap((author) => uncheckedOf(author, all.filter(({ task }) => task.reviewer && task.checks === author.task.id)));
@@ -326,14 +340,14 @@ export class Crew {
   /**
    * Starts an agent and gives it its first instruction.
    *
-   * @param wanted - the role, the name of the task, the instruction, the folder, the space when the folder is a worktree, the models in
-   *   their order (at least one), the limits, the task whose work is checked, and what git said
+   * @param wanted - the role, the name of the task, the instruction, the folder, the space when the folder is a worktree, the project
+   *   around it when it is a submodule, the models in their order (at least one), the limits, the task whose work is checked, and what git said
    * @returns the agent, which is working by then, and in `closed` the id of the one that was closed to make room for it
    * @throws Error when a limit is reached, when another agent is changing the folder, or when pi does not come up
    */
   // TEST:crew.test.ts[start, limit, one writer, planner, broken start]
   async start(wanted: StartWanted): Promise<AgentFacts & { closed?: string }> {
-    const { role, title, folder, models, limits, checks, git } = wanted;
+    const { role, title, folder, around, models, limits, checks, git } = wanted;
     this.room(role, folder, limits, checks);
     const author = checks ? this.#find(checks).task() : undefined;
     // A debugger that is asked about another one's changes judges them and writes nothing. Without git nobody can see what a
@@ -343,10 +357,12 @@ export class Crew {
     const bridge = bridgeFor(models, this.#parts.env);
     const plugins = pluginsFor("agents", this.#parts.env).map((plugin) => plugin.folder);
     // Before the task is written: should git not answer, there is no half started agent.
-    const brief = await this.#brief({ role, folder, reviewer, readOnly, ...(author ? { checks: author.id } : {}) }, wanted.instruction);
+    const instruction = around ? `${wanted.instruction}\n\n${aroundText(around)}` : wanted.instruction;
+    const brief = await this.#brief({ role, folder, reviewer, readOnly, ...(author ? { checks: author.id } : {}) }, instruction);
     const closed = await this.#makeRoom(limits, checks);
     const kept = TaskFolder.create(this.#place, {
       ...{ role, title, folder, models, since: Date.now() },
+      ...(around ? { around } : {}),
       ...(author ? { checks: author.id } : {}),
       ...(reviewer ? { reviewer } : {}),
       ...(readOnly ? { readOnly } : {}),
@@ -834,7 +850,8 @@ export class Crew {
   }
 
   /**
-   * Makes sure that only one agent at a time changes a folder, whatever the model decided. One that rests is not in the way: a debugger
+   * Makes sure that only one agent at a time changes a folder, whatever the model decided. Whoever works in a submodule of it or in the
+   * project around it is in the way as well, whoever works in another submodule beside it is not. One that rests is not in the way: a debugger
    * checks the work of a coder in the same folder while the coder waits. A planner is only while a call runs that was allowed to change
    * files.
    *
@@ -842,21 +859,26 @@ export class Crew {
    * @param self - the id of a task that does not count
    * @throws Error when somebody is changing it
    */
-  // TEST:crew.test.ts[one writer]
+  // TEST:crew.test.ts[one writer, submodules]
   oneWriter(folder: string, self?: string): void {
     const other = this.list().find(
       ({ task, role, folder: place, state }) =>
-        place === folder && state === "working" && task !== self && (role !== "planner" || changesNow(this.#find(task))),
+        state === "working" && task !== self && overlap(place, folder) && (role !== "planner" || changesNow(this.#find(task))),
     );
-    if (other) throw new Error(`${other.task} (${other.title}) is working in ${folder}. Wait for its report, or interrupt it first.`);
+    if (other) throw new Error(`${other.task} (${other.title}) is working in ${other.folder}. Wait for its report, or interrupt it first.`);
   }
 
   /** Reads what was done in a folder, gone agents included: what a debugger wrote stays when it leaves. */
   #worksIn(folder: string): Work[] {
+    return this.#worksWhere((other) => other === folder);
+  }
+
+  /** The same for every folder that fits. */
+  #worksWhere(fits: (folder: string) => boolean): Work[] {
     return TaskFolder.all(this.#place).flatMap((each) => {
       const task = each.task();
       // What a planner was allowed to change is no work to check, so its files are not read: a broken one of them is not in the way.
-      if (task.folder !== folder || task.role === "planner") return [];
+      if (task.role === "planner" || !fits(task.folder)) return [];
       return [{ task, runs: runsOf(each.notes(), each.orders()), gone: factsOfTask(each).state === "gone" }];
     });
   }

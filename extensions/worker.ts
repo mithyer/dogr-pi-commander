@@ -6,7 +6,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { isAntigravity } from "../src/antigravity.ts";
 import { prepareRequests } from "../src/cache.ts";
 import { FROM_COMMANDER } from "../src/conversation.ts";
-import { absolute, agentTools, judge } from "../src/guard.ts";
+import { absolute, agentTools, besideReading, judge } from "../src/guard.ts";
 import { installedPlugins, judgePlugin, pluginOf } from "../src/plugins.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
 import { purposeIn } from "../src/purpose.ts";
@@ -479,7 +479,7 @@ export default function worker(pi: ExtensionAPI): void {
     const state = dirname(dirname(folder.path));
     const work = { ...task, state, pi: process.env.PI_CODING_AGENT_DIR };
     const plugin = pluginOf(plugins, pi.getAllTools().find(({ name }) => name === event.toolName)?.sourceInfo.path);
-    const verdict = plugin ? judgePlugin(plugin, event.toolName, input, work) : judge(event.toolName, input, work);
+    const verdict = besideReading(work, (each) => (plugin ? judgePlugin(plugin, event.toolName, input, each) : judge(event.toolName, input, each)));
     if (!verdict) return undefined;
     const block = (reason: string) => {
       folder.note({ kind: "refused", tool: event.toolName, reason: oneLine(reason) });

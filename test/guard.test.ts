@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { type Work, agentTools, judge, splitCommands } from "../src/guard.ts";
+import { type Work, agentTools, besideReading, judge, overlap, splitCommands } from "../src/guard.ts";
 
 /** A work folder that is not below the folder for temporary files, where removing is allowed. */
 const WORK = "/made-up/app";
@@ -22,6 +22,29 @@ const outcome = (tool: string, input: Record<string, unknown>, work: Work = code
   const verdict = judge(tool, input, work);
   return !verdict ? "run" : "ask" in verdict ? "ask" : "refuse";
 };
+
+test("overlap: a folder and what lies in it, not two folders beside each other", () => {
+  for (const [one, other] of [[WORK, WORK], [WORK, `${WORK}/libs/sub`], [`${WORK}/libs/sub`, WORK]] as const) assert.equal(overlap(one, other), true);
+  for (const [one, other] of [[`${WORK}/a`, `${WORK}/b`], [WORK, `${WORK}-2`]] as const) assert.equal(overlap(one, other), false);
+});
+
+test("around: an agent in a submodule reads the project around it unasked, and that is all", () => {
+  const work = { ...coder(`${WORK}/sub`), around: WORK };
+  const decided = (tool: string, input: Record<string, unknown>) => {
+    const verdict = besideReading(work, (each) => judge(tool, input, each));
+    return !verdict ? "run" : "ask" in verdict ? "ask" : "refuse";
+  };
+  const shell = (command: string) => decided("bash", { command });
+  assert.equal(decided("read", { path: "../docs/a.md" }), "run");
+  assert.equal(decided("grep", { pattern: "x", path: ".." }), "run");
+  assert.equal(decided("write", { path: "a.txt" }), "run", "its own folder is as free as ever");
+  for (const command of ["cat ../package.json", "cd .. && git log -3", "grep -rn made-up ../src | head -5", "npm test"]) assert.equal(shell(command), "run", command);
+  assert.equal(decided("write", { path: "../a.txt" }), "ask");
+  assert.equal(decided("read", { path: "../../other/a.txt" }), "ask");
+  for (const command of ["cd .. && npm test", "echo x > ../a.txt", "cat ../../other/a.txt", "cat ../a.txt && touch b.txt"]) assert.equal(shell(command), "ask", command);
+  assert.equal(shell("cd .. && git push"), "refuse");
+  assert.equal(outcome("read", { path: "../docs/a.md" }, coder(`${WORK}/sub`)), "ask", "without a project around it nothing changes");
+});
 
 test("tools: only those of an agent", () => {
   for (const tool of ["read", "grep", "find", "ls", "report"]) assert.equal(refuse(tool, {}, coder()), undefined, tool);

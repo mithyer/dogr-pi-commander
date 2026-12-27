@@ -78,7 +78,7 @@ export class Worktrees {
   /**
    * Makes a worktree with a new branch.
    *
-   * @param from - the folder of the commander
+   * @param from - the folder of the commander, or of a submodule in it
    * @param branch - the name of the new branch
    * @param base - the branch or commit to start from; the current commit when left out
    * @returns the worktree
@@ -93,6 +93,10 @@ export class Worktrees {
     const { top, data } = repository;
     // The place Dogr Desktop uses. A submodule has its git data in a folder with its name, every other repository in `.git`.
     const place = join(this.#home, ".dogr", "worktrees", basename(basename(data) === ".git" ? dirname(data) : data));
+    // Two repositories can have a branch of the same name, and a worktree is named by its branch alone.
+    if (this.list().some((each) => each.branch === branch && each.data !== data)) {
+      throw new Error(`You have a worktree for a branch ${JSON.stringify(branch)} of another repository already. Take another name.`);
+    }
     if (below(place, top)) throw new Error(`The worktree would lie inside the repository ${top}.`);
     const folder = join(place, name);
     await this.#scope.addWorktree(top, folder, branch, base);

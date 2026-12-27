@@ -152,3 +152,19 @@ export function repository(dir: string): { folder: string; git: (...words: strin
   git("commit", "--quiet", "-m", "first");
   return { folder, git };
 }
+
+/**
+ * Adds a submodule to a repository and commits it there. Its branch `main` is checked out.
+ *
+ * @param project - the repository, as {@link repository} made it
+ * @param path - where the submodule lies in it
+ * @returns the folder of the submodule and a function that runs git in it
+ */
+export function submodule(project: ReturnType<typeof repository>, path: string): ReturnType<typeof repository> {
+  const from = `${project.folder}-${path.replaceAll("/", "-")}`;
+  mkdirSync(from);
+  project.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", repository(from).folder, path);
+  project.git("commit", "--quiet", "-m", `add ${path}`);
+  const folder = join(project.folder, path);
+  return { folder, git: (...words) => project.git("-C", folder, ...words) };
+}

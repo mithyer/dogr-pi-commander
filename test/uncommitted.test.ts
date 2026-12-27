@@ -6,7 +6,7 @@ import { type TestContext, test } from "node:test";
 import type { Work } from "../src/review.ts";
 import { changedFiles, snapshot } from "../src/snapshot.ts";
 import { Uncommitted } from "../src/uncommitted.ts";
-import { repository } from "./fixture.ts";
+import { repository, submodule } from "./fixture.ts";
 
 /** A repository with a file a.txt, and a way to note runs of an agent there. */
 function rig(t: TestContext) {
@@ -14,7 +14,7 @@ function rig(t: TestContext) {
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const { folder, git } = repository(dir);
   const write = (name: string, text: string) => writeFileSync(join(folder, name), text);
-  const work = { task: { startCommit: git("rev-parse", "HEAD") }, runs: [], gone: false } as unknown as Work;
+  const work = { task: { folder, startCommit: git("rev-parse", "HEAD") }, runs: [], gone: false } as unknown as Work;
   /** Notes a run in which this happens. */
   const run = (happens: () => void) => {
     const before = snapshot(folder)!.tree!;
@@ -50,4 +50,30 @@ test("open: a run does not make the user's changes in the same file its own", (t
   assert.deepEqual(files(), ["a.txt"]);
   known.agree(folder, known.open(folder, [])!);
   assert.equal(files(), undefined);
+});
+
+test("submodule: the commits of an agent in it are known in the project, those of somebody else are asked about", (t) => {
+  const { folder, git, known } = rig(t);
+  const sub = submodule({ folder, git }, "sub");
+  const work = { task: { folder: sub.folder, startCommit: sub.git("rev-parse", "HEAD") }, runs: [], gone: false } as unknown as Work;
+  const commit = (text: string) => {
+    writeFileSync(join(sub.folder, "a.txt"), text);
+    sub.git("commit", "-qam", "made-up");
+  };
+  /** Commits in a run of the agent. */
+  const run = (text: string) => {
+    const before = snapshot(sub.folder)!.tree!;
+    commit(text);
+    const after = snapshot(sub.folder)!.tree!;
+    work.runs.push({ before, after, files: ["a.txt"], from: work.runs.length, reviews: [] });
+  };
+  const files = () => known.open(folder, [work])?.files;
+  assert.equal(files(), undefined);
+  run("two\n");
+  run("three\n");
+  assert.equal(files(), undefined);
+  commit("mine\n");
+  assert.deepEqual(files(), ["sub"]);
+  run("four\n");
+  assert.deepEqual(files(), ["sub"], "the commit of somebody else is among them");
 });

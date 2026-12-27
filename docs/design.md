@@ -510,7 +510,7 @@ rest. For agents nothing changes: a push of an agent is still refused.
 | Tag | Not asked: it stays in the repository until it is pushed |
 | Login | git cannot ask for one here, so it fails at once. A login inside of an address is taken out of everything that is shown |
 
-Only the folder of the commander and its worktrees are reached, not a submodule in them.
+The folder of the commander, the submodules in it and its worktrees are reached (section 7, "Work in a submodule").
 
 **Checked** with real repositories and a folder as the remote (`test/git.test.ts`), and on a scratch herdr-core 0.1.23: git reached a
 remote over ssh through `dgrs shell exec`, and an address that wants a login failed after a second. Not checked: a push to a server
@@ -681,6 +681,27 @@ another agent works in that folder (section 8).
   running tasks at the same time, and the commander counts it when it decides.
 - A worktree is removed after its branch was merged or given up, and only when nothing uncommitted is left in it.
 
+### Work in a submodule (asked, 2026-12-27)
+
+Before, an agent whose task was in a submodule worked in the folder around it. It did not get the rules of that repository (`AGENTS.md`),
+all it changed was seen as one changed line of the project, and tasks in two submodules waited for each other. Now the commander names
+the submodule and the agent is started in it.
+
+| Point | Rule |
+|---|---|
+| Which ones | Those `.gitmodules` names, inside the folder of the commander and checked out. `space_status` lists them; the parameter `submodule` takes nothing else. A submodule inside of a submodule is not found. |
+| Who decides | The commander, by its instructions: one repository changed means its submodule, several in one step means the home folder. |
+| One writer | A submodule and the folder around it count as one place, two submodules beside each other as two. The same holds for agents of other commanders and of the user. |
+| Reading | An agent there reads the project around it without a question. Whether a call only reads is judged by the rules of a planner; a call that does something else as well is asked about. Keys and logins stay refused. |
+| Writing | Nothing outside of the submodule without a question. The agent is told so behind its first instruction. |
+| Branch | A coder is not started while no branch is checked out there, which is usual after `git submodule update`. The commander switches to a branch or makes one first. |
+| The commit that the project records | A step of the commander (`git_commit` with the path of the submodule), after the check. Until then the project shows the submodule as changed; that is not asked about while only commits of its agents are in between. |
+| Somebody else works there | The user is asked. A worktree is not proposed, because the project uses the files in that place; the commander can still make one of the submodule. |
+| Unchecked changes of a debugger | Hold back a coder in the submodule and in the folder around it. |
+
+**Checked** with real repositories and scripted agents (`test/submodules.test.ts` and the tests named "submodule" beside it). Not checked:
+how a real model chooses the place.
+
 ### An agent that is there or a new one (asked, 2026-12-26)
 
 The owner asked whether agents should be used again for every task of their role. By the recorded sessions that pays only when the work is
@@ -754,7 +775,7 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 
 | Risk | Rule |
 |---|---|
-| An agent reads or writes outside its folder | The commander is asked (below). The folders for temporary files are free. The planner writes its plan file and temporary files; any other change is asked about (below). |
+| An agent reads or writes outside its folder | The commander is asked (below). The folders for temporary files are free, and for an agent in a submodule reading the project around it. The planner writes its plan file and temporary files; any other change is asked about (below). |
 | An agent or the commander calls a tool that a plugin brought | Asked about, unless the tool was tried (section 3). |
 | An agent uses the network or changes the programs of the computer | The commander is asked. |
 | An agent runs a git command beyond the usual work | The commander is asked (below). |
@@ -916,7 +937,8 @@ How it works:
   user are asked about by plain code. Names that git could take for an option never reach it.
 - **A check goes where the work was done**, also when the model forgets to name the worktree.
 
-Not covered: submodules in a worktree (it starts without them).
+Not covered: submodules in a worktree (it starts without them). A worktree of a submodule itself works; a branch name stands for one
+worktree only, also across repositories.
 
 ### State of M4 (2026-12-23)
 

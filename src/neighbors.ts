@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Env } from "./backend.ts";
 import { type AgentFacts, factsOfTask } from "./crew.ts";
-import { within } from "./guard.ts";
+import { overlap } from "./guard.ts";
 import { runsOf } from "./review.ts";
 import type { SpaceScope } from "./scope.ts";
 import { TaskFolder, replaceFile, tasksPlace } from "./tasks.ts";
@@ -30,7 +30,7 @@ export interface Neighbor {
 
 /** An open task of another commander in the repository of a folder. */
 export interface Near extends Neighbor {
-  /** Set when it works in the same checkout, so that both change the same files. */
+  /** Set when both can change the same files: it works in the same checkout, in a submodule of it, or in the project around it. */
   here: boolean;
 }
 
@@ -87,7 +87,8 @@ export function neighbors(env: Env, key: string): Neighbor[] {
 
 /**
  * Finds the tasks of other commanders that have to do with a folder: they work in its checkout or in another one of its repository.
- * Without git, folders that contain one another count as the same checkout.
+ * A checkout of another repository inside of the other one, which a submodule is, counts as the same, and so do folders without git that
+ * contain one another. A worktree is a place of its own, wherever it lies.
  *
  * @param env - the environment
  * @param scope - the own space, through which git is asked
@@ -108,8 +109,9 @@ export async function around(env: Env, scope: SpaceScope, folder: string): Promi
   const near: Near[] = [];
   for (const other of found) {
     const theirs = await repository(other.agent.folder);
-    const here = mine && theirs ? mine.top === theirs.top : within(folder, other.agent.folder) || within(other.agent.folder, folder);
-    if (here || (mine && theirs && mine.data === theirs.data)) near.push({ ...other, here });
+    const same = mine !== undefined && theirs !== undefined && mine.data === theirs.data;
+    const here = same ? mine.top === theirs.top : overlap(mine?.top ?? folder, theirs?.top ?? other.agent.folder);
+    if (here || same) near.push({ ...other, here });
   }
   return near;
 }

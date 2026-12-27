@@ -210,6 +210,28 @@ export function headCommit(folder: string): string | undefined {
   }
 }
 
+/** Names the top folder of a checkout, by its real name: a temporary folder of macOS has two. */
+const topOf = (folder: string): string => realpathSync(git(folder, ["rev-parse", "--show-toplevel"]).replace(/\n$/, ""));
+
+/**
+ * Looks into a submodule in which another commit is checked out than before.
+ *
+ * @param folder - a folder in the checkout that holds the submodule
+ * @param change - what differs there
+ * @returns the real folder of the submodule and the trees of both commits; nothing when this is no submodule or git cannot tell
+ */
+// TEST:uncommitted.test.ts[submodule]
+export function insideOf(folder: string, { path, before, after }: Difference): { folder: string; before: string; after: string } | undefined {
+  if (!before.startsWith(SUBMODULE) || !after.startsWith(SUBMODULE)) return undefined;
+  try {
+    const place = realpathSync(join(topOf(folder), path));
+    const treeOf = (id: string) => git(place, ["rev-parse", "--verify", "--quiet", `${id.slice(SUBMODULE.length)}^{tree}`]).trim();
+    return { folder: place, before: treeOf(before), after: treeOf(after) };
+  } catch {
+    return undefined;
+  }
+}
+
 /**
  * Tells whether a checkout went from one commit to another without any command of an agent.
  *
@@ -248,11 +270,11 @@ export function ownFiles(folder: string, before: { tree: string; commit?: string
   if (!all?.length) return all && [];
   let top: string;
   try {
-    top = realpathSync(git(folder, ["rev-parse", "--show-toplevel"]).replace(/\n$/, ""));
+    top = topOf(folder);
   } catch {
     return all.map(({ path }) => path);
   }
-  /** The files the agent wrote. A temporary folder of macOS has two names, so the folder is asked for its real one. */
+  /** The files the agent wrote, by their real names as well. */
   const wrote = [...written].map((path) => {
     try {
       return join(realpathSync(dirname(path)), basename(path));

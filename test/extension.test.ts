@@ -12,7 +12,7 @@ import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { aloneText } from "../src/unattended.ts";
 import { readSettings, writeSettings } from "../src/roles.ts";
-import { repository, until } from "./fixture.ts";
+import { repository, submodule, until } from "./fixture.ts";
 import { inSpace, load } from "./space.ts";
 import { agent as answered, lines, session, user } from "./sessions.ts";
 
@@ -886,4 +886,56 @@ test("reuse: a resting agent of the same role is offered before a new one starts
   assert.match(closed, /"task":"c1","goal":"another piece","closed":true,"restsMinutes":0,"contextTokens":1234,"cache":"gone"/);
   assert.match(await call("agent_reopen", { task: "c1", instruction: "report", title: "a third piece" }), /^Opened coder c1 again/);
   assert.equal(folder.task().title, "a third piece");
+});
+
+test("submodule: an agent works in one, and the steps of the commander reach it", async (t) => {
+  const { start, call, ctx, r, scope, user, asked, texts, menus, sent } = await inSpace(t, {});
+  const outer = ctx.cwd;
+  const project = repository(outer);
+  const [one] = [submodule(project, "libs/one"), submodule(project, "two")];
+  ctx.cwd = project.folder;
+  const there = { submodule: "libs/one" };
+  assert.match(await call("space_status"), /for the parameter submodule: \["libs\/one","two"\]/);
+  await assert.rejects(start("coder", "work", { submodule: "none" }), /No submodule "none" is checked out in your folder\. There are "libs\/one", "two"\./);
+  await assert.rejects(start("coder", "work", { ...there, worktree: "x" }), /Name the worktree alone/);
+
+  // As after `git submodule update`.
+  one.git("checkout", "--quiet", "--detach");
+  assert.match(await start("coder", "work", there), /^Not started: no branch is checked out in the submodule/);
+  assert.match(await call("branch_add", { branch: "feat/x", why: "x", submodule: "libs/one/" }), /libs\/one is on the new branch feat\/x now/);
+  assert.equal(project.git("branch", "--show-current"), "main");
+
+  assert.match(await start("coder", "work", there), /^Started coder c1 .* in the submodule .*\/repo\/libs\/one, /);
+  const task = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  assert.equal(task.task().around, project.folder);
+  assert.match((task.orders()[0] as { text: string }).text, /^work\n\nYour folder is a submodule[^]*Change nothing there/);
+  await assert.rejects(start("coder", "work"), /c1 .* is working in .*libs\/one/);
+  assert.match(await start("coder", "work", { submodule: "two" }), /^Started coder c2/);
+  await call("agent_stop", { task: "c2", how: "end", why: "over" });
+
+  // The work is checked where it was done, also when the model forgets to say so.
+  await call("agent_send", { task: "c1", instruction: "report" });
+  await until(() => sent.some((line) => line.includes("coder c1 handed in")));
+  await assert.rejects(start("debugger", "report", { checks: "c1", submodule: "two" }), /c1 worked in .*, not in the submodule two/);
+  assert.match(await start("debugger", "report", { checks: "c1" }), /^Started debugger d1 .* in the submodule .*libs\/one/);
+  await until(() => sent.some((line) => line.includes("debugger d1 handed in")));
+
+  // First the commit in the submodule, then the one that records it.
+  writeFileSync(join(one.folder, "a.txt"), "two\n");
+  assert.match(await call("project_facts", there), /feat\/x[^]*a\.txt/);
+  assert.match(await call("git_commit", { files: ["a.txt"], message: "fix: a", why: "x", ...there }), /^Committed 1 file\(s\) on feat\/x/);
+  assert.match(await call("git_commit", { files: ["libs/one"], message: "chore: update one", why: "x" }), /^Committed 1 file\(s\) on main/);
+  assert.equal(project.git("status", "--short"), "");
+
+  // An agent of the user in the project is in the way, one further up is not.
+  asked.length = texts.length = 0;
+  userWorksIn(r.dir, outer);
+  user.confirm = false;
+  assert.match(await start("planner", "report", there), /^Started planner/);
+  assert.match(await start("coder", "work", { ...there, fresh: "x" }), /^Started coder c3/);
+  await call("agent_stop", { task: "c3", how: "end", why: "over" });
+  userWorksIn(r.dir, project.folder);
+  assert.match(await start("coder", "work", { ...there, fresh: "x" }), /^Not started: the user/);
+  assert.deepEqual([asked, menus], [["Agents at work"], []]);
+  assert.match(texts[0]!, /libs\/one or in the project around it\./);
 });

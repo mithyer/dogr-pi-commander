@@ -2,8 +2,9 @@
 // they could end up in a commit of the agent. What the user agreed to leave, and what an agent of this commander wrote itself, is
 // accounted for as long as the file stays as it is.
 
+import { realpathSync } from "node:fs";
 import type { Work } from "./review.ts";
-import { type Difference, differences, headTree, insideSubmodules, snapshot } from "./snapshot.ts";
+import { type Difference, differences, headTree, insideOf, insideSubmodules, snapshot } from "./snapshot.ts";
 
 /** Changes the user has to be asked about. */
 export interface OpenChanges {
@@ -53,6 +54,40 @@ function addWritten(folder: string, open: Difference[], works: Work[], known: Se
   }
 }
 
+/**
+ * Tells whether only agents brought a submodule from the commit that the project records to the one that is checked out. Each run has to
+ * begin with what the one before it left, or with the recorded commit: otherwise the commits hold something of somebody else as well.
+ *
+ * @param folder - a folder in the checkout that holds the submodule
+ * @param change - the submodule, as it differs there
+ * @param works - the agents that worked in submodules
+ * @returns false as well when git cannot tell
+ */
+function movedByAgents(folder: string, change: Difference, works: Work[]): boolean {
+  if (!works.length) return false;
+  const inside = insideOf(folder, change);
+  if (!inside) return false;
+  const runs = works
+    .filter(({ task }) => {
+      try {
+        return realpathSync(task.folder) === inside.folder;
+      } catch {
+        return false;
+      }
+    })
+    .flatMap(({ runs }) => runs)
+    .sort((a, b) => a.from - b.from);
+  const known = new Set([inside.before]);
+  /** What the agents left, each time only from something that is known. */
+  const left = new Set<string>();
+  for (const { before, after, files } of runs) {
+    if (!before || !after || !files.length || !known.has(before)) continue;
+    known.add(after);
+    left.add(after);
+  }
+  return left.has(inside.after);
+}
+
 /** Remembers which uncommitted changes the user agreed to leave. It lasts as long as the commander runs. */
 // TEST:uncommitted.test.ts
 export class Uncommitted {
@@ -63,7 +98,7 @@ export class Uncommitted {
    * Finds the changes nobody accounted for.
    *
    * @param folder - a folder in the checkout
-   * @param works - the agents that worked there
+   * @param works - the agents that worked there and in the submodules in it
    * @returns the changes, or undefined when there is nothing to ask about
    */
   open(folder: string, works: Work[]): OpenChanges | undefined {
@@ -75,7 +110,10 @@ export class Uncommitted {
     // What git cannot tell is asked about each time.
     if (!tree || !all) return { files: [], inside: [], keys: [] };
     const known = new Set(this.#agreed.get(folder));
-    if (all.length) addWritten(folder, all, works, known);
+    if (all.length) addWritten(folder, all, works.filter(({ task }) => task.folder === folder), known);
+    // The commits of agents in a submodule show here as another commit of it, which none of them recorded.
+    const elsewhere = works.filter(({ task }) => task.folder !== folder);
+    for (const each of all) if (movedByAgents(folder, each, elsewhere)) known.add(keyOf(each.path, each.after));
     const files = all.filter(({ path, after }) => !known.has(keyOf(path, after)));
     const inside = insideSubmodules(folder).filter((path) => !known.has(insideKey(path)));
     if (!files.length && !inside.length) return undefined;

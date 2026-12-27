@@ -157,7 +157,7 @@ const FIND_RUNS = /^-(exec|execdir|ok|okdir)$/;
 const DEVICES = /^\/dev\/(null|stdin|stdout|stderr|fd\/\d+)$/;
 
 /** What the guard needs to know about the work of an agent. */
-export interface Work extends Pick<Task, "role" | "folder" | "plan" | "readOnly"> {
+export interface Work extends Pick<Task, "role" | "folder" | "around" | "plan" | "readOnly"> {
   /** The folder with the files of the commander for all spaces; no agent changes anything there. */
   state?: string;
   /** The folder of pi's settings and logins, when it is not the usual one. */
@@ -282,6 +282,19 @@ export function below(path: string, folder: string): boolean {
  */
 export function within(path: string, folder: string): boolean {
   return real(path) === real(folder) || below(path, folder);
+}
+
+/**
+ * Tells whether two folders are the same or one of them holds the other. Who works in one of them can change files of the other then: a
+ * project and its submodule overlap, two submodules do not.
+ *
+ * @param one - the one folder
+ * @param other - the other one
+ * @returns true when they do
+ */
+// TEST:guard.test.ts[overlap]
+export function overlap(one: string, other: string): boolean {
+  return within(one, other) || within(other, one);
 }
 
 /**
@@ -1412,6 +1425,22 @@ export function judgeShell(text: string, work: Work, start?: string): Verdict | 
   const asks: Ask[] = [];
   const refuse = refuseShell(text, work, asks, start);
   return refuse ? { refuse } : together(asks);
+}
+
+/**
+ * Lets an agent in a submodule read the project around it without a question. Whether a call only reads is known for a planner alone, so
+ * it runs when a planner that may read that project would not have to ask. A call that does something else as well is asked about.
+ *
+ * @param work - the work
+ * @param judged - judges the call for a given work
+ * @returns why it is refused or has to be allowed first, or undefined when it may run
+ */
+// TEST:guard.test.ts[around]
+export function besideReading(work: Work, judged: (work: Work) => Verdict | undefined): Verdict | undefined {
+  const verdict = judged(work);
+  if (!work.around || !verdict || "refuse" in verdict) return verdict;
+  const reader: Work = { ...work, role: "planner", allowed: { tools: {}, commands: [], folders: [work.around] } };
+  return judged(reader) && verdict;
 }
 
 /**

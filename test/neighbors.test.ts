@@ -7,7 +7,7 @@ import { around, nameSpace, neighbors } from "../src/neighbors.ts";
 import type { Role } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
 import { tasksPlace } from "../src/tasks.ts";
-import { type Rig, crewRig, repository, until } from "./fixture.ts";
+import { type Rig, crewRig, repository, submodule, until } from "./fixture.ts";
 
 /** Opens the space of a terminal of a rig, with a crew whose agents are the stand-in: t1 is in `sp-home`, t4 in `sp-other`. */
 async function commanderIn(r: Rig, terminal: string) {
@@ -61,4 +61,18 @@ test("around: the same checkout, another one of the repository, and nothing of o
   assert.deepEqual(await at(tree), [["c1", folder, false], ["c2", tree, true]]);
   // Without git, folders that contain one another are the same checkout.
   assert.deepEqual(await at(join(elsewhere, "sub")), [["c3", elsewhere, true]]);
+});
+
+test("around: a submodule and the project around it are one place, two submodules are not", async (t) => {
+  const r = crewRig(t);
+  const project = repository(r.dir);
+  const [one, two] = [submodule(project, "one"), submodule(project, "two")];
+  const mine = await commanderIn(r, "t1");
+  const theirs = await commanderIn(r, "t4");
+  const at = async (from: string) => (await around(r.env, mine.scope, from)).map(({ agent, here }) => [agent.task, here]);
+  await theirs.start(one.folder, "work");
+  await until(() => neighbors(r.env, mine.scope.key).length === 1);
+  assert.deepEqual(await at(project.folder), [["c1", true]]);
+  assert.deepEqual(await at(one.folder), [["c1", true]]);
+  assert.deepEqual(await at(two.folder), []);
 });

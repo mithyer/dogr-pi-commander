@@ -8,7 +8,7 @@ import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { TaskFolder } from "../src/tasks.ts";
 import { tasksPlace } from "../src/tasks.ts";
-import { type Rig, crewRig, repository, until } from "./fixture.ts";
+import { type Rig, crewRig, repository, submodule, until } from "./fixture.ts";
 
 /** Opens the space of a rig with a crew whose agents are the stand-in. */
 async function crewOf(r: Rig) {
@@ -617,4 +617,29 @@ test("free: those that rest come first, then the last closed ones that can come 
   task("d2").note({ kind: "ended" });
   task("d4").note({ kind: "user" });
   assert.deepEqual(named("c1"), ["d3", "d1"]);
+});
+
+test("submodules: one writer for a project and its submodule, one for each submodule beside it, and unchecked changes count for both", async (t) => {
+  const r = crewRig(t);
+  const { scope, crew } = await crewOf(r);
+  const project = repository(r.dir);
+  const [one, two] = [submodule(project, "libs/one"), submodule(project, "two")];
+  const at = (folder: string, instruction: string, role: Role = "coder") => ({ ...wanted(r, instruction, role), folder, around: project.folder });
+  await crew.start(at(one.folder, "work"));
+  await assert.rejects(crew.start({ ...wanted(r, "x"), folder: project.folder }), /c1 .* is working in .*libs\/one\. /);
+  assert.equal((await crew.start(at(two.folder, "work"))).task, "c2");
+  assert.deepEqual(crew.works(project.folder).map(({ task }) => task.id), ["c1", "c2"]);
+  assert.deepEqual(crew.works(one.folder).map(({ task }) => task.id), ["c1"]);
+
+  await crew.send("c1", "report");
+  await until(() => crew.list().find(({ task }) => task === "c1")?.state === "report");
+  await crew.start(at(one.folder, "work", "debugger"));
+  const checker = new TaskFolder(join(tasksPlace(r.env, scope.key), "d1"));
+  await until(() => checker.notes().some((note) => note.kind === "busy"));
+  const before = snapshot(one.folder)!.tree!;
+  writeFileSync(join(one.folder, "a.test.txt"), "a check\n");
+  checker.note({ kind: "before", tree: before, at: Date.now() });
+  checker.note({ kind: "after", tree: snapshot(one.folder)!.tree!, files: ["a.test.txt"], at: Date.now() });
+  const unchecked = (folder: string) => crew.unchecked(folder).map(({ task }) => task);
+  assert.deepEqual([project, one, two].map(({ folder }) => unchecked(folder)), [["d1"], ["d1"], []]);
 });
