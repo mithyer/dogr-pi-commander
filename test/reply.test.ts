@@ -3,7 +3,8 @@
 import assert from "node:assert/strict";
 import { execFileSync, spawn } from "node:child_process";
 import { randomUUID } from "node:crypto";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import fs, { chmodSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, statSync, symlinkSync, utimesSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -13,7 +14,11 @@ import { Replies, parseReply } from "../src/reply.ts";
 /** A folder of a commander with the one for the requests in it. */
 function made(t: TestContext, now?: () => number, user?: number) {
   const place = mkdtempSync(join(tmpdir(), "dgrm-reply-"));
-  t.after(() => rmSync(place, { recursive: true, force: true }));
+  t.after(() => {
+    // What a failed test left locked would stay behind otherwise.
+    execFileSync("chmod", ["-R", "u+rwx", place]);
+    rmSync(place, { recursive: true, force: true });
+  });
   const inbox = new Replies(place, now, user);
   inbox.open();
   const folder = join(place, "replies");
@@ -54,7 +59,11 @@ test("content: whatever is not exactly right is refused", () => {
     `{"schema":"dogr-pi-commander.reply/1","at":1,"token":"a","ask":"b","button":0,"__proto__":{}}`,
   ];
   for (const each of wrong) assert.equal(parse(each), "invalid", JSON.stringify(each)?.slice(0, 200));
-  assert.equal(parseReply(Uint8Array.from([0x22, 0xff, 0x22])), "invalid");
+  // Everything else about it is right, so only the byte that is no UTF-8 can be the reason.
+  const bytes = Buffer.from(JSON.stringify({ ...good, answers: [{ ...answer, chosen: [], own: "x~y" }] }));
+  assert.equal(typeof parseReply(bytes), "object");
+  bytes[bytes.indexOf("~")] = 0xff;
+  assert.equal(parseReply(bytes), "invalid");
   // A later form may have other fields, so it is told apart from a mistake.
   assert.equal(parse({ schema: "dogr-pi-commander.reply/2", other: 1 }), "schema");
 });
@@ -64,9 +73,9 @@ test("files: a request is taken once and nothing stays", (t) => {
   assert.equal(statSync(folder).mode & 0o777, 0o700);
   assert.deepEqual(inbox.take(), []);
   const now = Date.now();
-  const later = put(JSON.stringify({ ...good, at: now, button: 1 }));
-  const sooner = put(JSON.stringify({ ...good, at: now - 5, button: 0 }));
-  assert.deepEqual(inbox.take().map(({ request, reply }) => [request, (reply as any).wish]), [[sooner, { button: 0 }], [later, { button: 1 }]]);
+  // The newest is written first, and there are so many that the order of the folder cannot be the right one by chance.
+  const sent = Array.from({ length: 12 }, (_each, i) => [put(JSON.stringify({ ...good, at: now - i, button: i })), { button: i }]);
+  assert.deepEqual(inbox.take().map(({ request, reply }) => [request, (reply as any).wish]), sent.reverse());
   assert.deepEqual([inbox.take(), readdirSync(folder)], [[], []]);
 });
 
@@ -128,6 +137,108 @@ test("files: many at once are taken bit by bit, and none is lost", (t) => {
   got.push(...first.map(({ request }) => request));
   for (let i = 0; i < 100 && readdirSync(folder).length; i++) got.push(...inbox.take().map(({ request }) => request));
   assert.deepEqual(got.sort(), sent.sort());
+});
+
+test("files: whatever else lies there keeps no request waiting, and one look stays short", (t) => {
+  const { folder, inbox, put } = made(t);
+  for (let i = 0; i < 3_000; i++) writeFileSync(join(folder, `${i}.tmp`), "{");
+  for (let i = 0; i < 200; i++) writeFileSync(join(folder, `${i}.json`), "{");
+  for (let round = 0; round < 5; round++) {
+    const sent = Array.from({ length: 10 }, () => put(text({ touch: true })));
+    const began = Date.now();
+    assert.deepEqual(inbox.take().map(({ request }) => request).sort(), sent.sort());
+    assert.ok(Date.now() - began < 1_000, "the window goes on");
+  }
+  // What is over goes bit by bit, wherever it stands among the others.
+  for (let i = 0; i < 1_000 && readdirSync(folder).some((name) => name.endsWith(".json")); i++) inbox.take();
+  assert.equal(readdirSync(folder).length, 3_000);
+});
+
+test("files: in a folder with more than one look can read every request has its turn", (t) => {
+  const { folder, inbox, put } = made(t);
+  for (let i = 0; i < 12_000; i++) writeFileSync(join(folder, `${i}.tmp`), "");
+  const sent = Array.from({ length: 20 }, () => put(text({ touch: true })));
+  const got: string[] = [];
+  for (let i = 0; i < 4; i++) got.push(...inbox.take().map(({ request }) => request));
+  assert.deepEqual(got.sort(), sent.sort());
+});
+
+test("files: folders that may not be written go as well, also at the start and at the end", async (t) => {
+  const { folder, inbox, put, empty } = made(t);
+  /** Makes a folder that nothing can be deleted from. */
+  const locked = (name: string) => {
+    mkdirSync(join(folder, name, "deep"), { recursive: true });
+    writeFileSync(join(folder, name, "deep", "file"), "");
+    for (const each of [join(name, "deep"), name]) chmodSync(join(folder, each), 0o500);
+  };
+  for (let i = 0; i < 40; i++) locked(`${i}.json`);
+  // With what is added to its name it would be too long.
+  locked(`${"x".repeat(250)}.json`);
+  locked("before.gone");
+  const request = put(text({ touch: true }));
+  assert.deepEqual(inbox.take().map((one) => one.request), [request]);
+  for (let i = 0; i < 100 && readdirSync(folder).length; i++) {
+    inbox.take();
+    await sleep(10);
+  }
+  await empty();
+  locked("a.json");
+  inbox.open();
+  assert.deepEqual(readdirSync(folder), []);
+  locked("b.json");
+  chmodSync(folder, 0o500);
+  inbox.remove();
+  assert.equal(existsSync(folder), false);
+});
+
+test("files: the folder is for this user alone, whatever it was before and whatever the umask says", (t) => {
+  const { folder, inbox, put } = made(t);
+  const mode = () => statSync(folder).mode & 0o777;
+  for (const other of [0o755, 0o500, 0o000]) {
+    chmodSync(folder, other);
+    inbox.take();
+    assert.equal(mode(), 0o700, other.toString(8));
+  }
+  const before = process.umask(0o277);
+  try {
+    inbox.open();
+  } finally {
+    process.umask(before);
+  }
+  assert.equal(mode(), 0o700);
+  put(text({ touch: true }));
+  assert.equal(inbox.take().length, 1);
+});
+
+test("files: an error of the disk ends nothing, and the request is taken once it is over", (t) => {
+  const { folder, inbox, put } = made(t);
+  const request = put(text({ touch: true }));
+  const failing = ["lstatSync", "openSync", "fstatSync", "readSync", "closeSync", "opendirSync", "writeFileSync", "rmSync", "chmodSync"] as const;
+  for (const name of failing) {
+    // So that there is something to put right as well.
+    chmodSync(folder, 0o755);
+    const real = fs[name] as (...args: unknown[]) => unknown;
+    const mock = t.mock.method(fs, name, (...args: unknown[]) => {
+      // The look at the folder itself comes before that at the request.
+      if (name === "lstatSync" && !String(args[0]).endsWith(".json")) return real(...args);
+      throw Object.assign(new Error("EIO: i/o error"), { code: "EIO" });
+    });
+    syncBuiltinESMExports();
+    try {
+      assert.doesNotThrow(() => inbox.take(), name);
+      assert.ok(mock.mock.callCount() > 0, `${name} was not even called`);
+    } finally {
+      mock.mock.restore();
+      syncBuiltinESMExports();
+    }
+    if (name === "lstatSync") {
+      assert.deepEqual(readdirSync(folder), [`${request}.json`], "no mark stays that would keep it from being taken");
+      assert.deepEqual(inbox.take().map((one) => one.request), [request]);
+    }
+    rmSync(folder, { recursive: true, force: true });
+    inbox.open();
+    put(text({ touch: true }));
+  }
 });
 
 test("files: a folder that is gone is made anew, and a link in its place is not followed", (t) => {

@@ -2,8 +2,10 @@
 // comes from outside. What is not exactly as described is refused and never guessed, and nothing may throw, block the window or stay behind.
 // Whether an answer fits the question that is open is judged in phone.ts.
 
-import { closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readSync, renameSync, rm, rmSync, writeFileSync } from "node:fs";
-import { join } from "node:path";
+import { randomUUID } from "node:crypto";
+import { type Dir, chmodSync, closeSync, constants, fstatSync, lstatSync, mkdirSync, openSync, opendirSync, readSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
+import { chmod, lstat, readdir, rmdir, unlink } from "node:fs/promises";
+import { dirname, join } from "node:path";
 import { oneLine } from "./ui/talk.ts";
 
 /** Marks a request and names its form. */
@@ -21,8 +23,13 @@ export const MOST_OWN = 2_000;
 /** How old a request may be, in milliseconds: whoever wrote it was ended before it could be taken back. Both clocks are the same one. */
 const OLDEST = 15_000;
 
-/** The most files that are looked at in one go. The rest waits for the next look, so that the window goes on. */
+/** The most requests that are taken in one go, and the most other files that are looked at. The rest waits for the next look, so that the
+ * window goes on. */
 const AT_ONCE = 32;
+
+/** The most names that are read in one go. That costs little, so other files keep no request waiting. In a folder with more the next look
+ * goes on where this one ended. */
+const NAMES_AT_ONCE = 5_000;
 
 /** The number of a request, which is the name of its file: a UUID in small letters. */
 const REQUEST = /^([0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12})\.json$/;
@@ -136,16 +143,42 @@ export function parseReply(bytes: Uint8Array): Reply | Why {
 // TEST:phone.test.ts[own words]
 export const ownWords = (text: string): string => oneLine(text.replace(/\p{Cs}/gu, "\ufffd"));
 
+/** The folders that are being deleted, so that the next look does not begin with them once more. */
+const going = new Set<string>();
+
 /** Deletes whatever is there. A folder may hold much, so nobody waits for that. */
 function discard(path: string): void {
   try {
     if (!lstatSync(path).isDirectory()) return rmSync(path, { force: true });
-    const gone = path.endsWith(GONE) ? path : `${path}${GONE}`;
+    // A name of its own: one that is made from the old one could be too long, or be there already.
+    const gone = path.endsWith(GONE) ? path : join(dirname(path), `${randomUUID()}${GONE}`);
+    if (going.has(gone)) return;
     if (gone !== path) renameSync(path, gone);
-    rm(gone, { recursive: true, force: true }, () => {});
+    going.add(gone);
+    void removeFolder(gone)
+      .catch(() => {})
+      .finally(() => going.delete(gone));
   } catch {
     // It is gone, or the next look tries again.
   }
+}
+
+/** Deletes a folder with everything in it, also where its permissions are against that. Links are not followed. */
+async function removeFolder(folder: string): Promise<void> {
+  await chmod(folder, 0o700);
+  for (const name of await readdir(folder)) {
+    const path = join(folder, name);
+    if ((await lstat(path)).isDirectory()) await removeFolder(path);
+    else await unlink(path);
+  }
+  await rmdir(folder);
+}
+
+/** Lets this user delete what is in a folder. Links are not followed. */
+function unlock(folder: string): void {
+  if (!lstatSync(folder).isDirectory()) return;
+  chmodSync(folder, 0o700);
+  for (const each of readdirSync(folder, { withFileTypes: true })) if (each.isDirectory()) unlock(join(folder, each.name));
 }
 
 /** The folder with the requests. */
@@ -154,6 +187,10 @@ export class Replies {
   readonly #folder: string;
   readonly #now: () => number;
   readonly #user: number | undefined;
+  /** The folder while it is being read, when it holds more than one look reads. */
+  #reading?: Dir;
+  /** Where the next look begins among the files that are no requests, so that each of them has its turn. */
+  #turn = 0;
 
   /**
    * @param place - the folder that holds `ask.json`
@@ -174,38 +211,56 @@ export class Replies {
 
   /** Takes the folder away with everything in it. Without it nobody can send an answer. */
   remove(): void {
-    try {
-      rmSync(this.#folder, { recursive: true, force: true });
-    } catch {
-      // What stays has the token of a claim that is over.
+    this.#stopReading();
+    for (const prepare of [() => {}, () => unlock(this.#folder)]) {
+      try {
+        prepare();
+        return rmSync(this.#folder, { recursive: true, force: true });
+      } catch {
+        // Once more after its permissions were changed. What stays then has the token of a claim that is over.
+      }
     }
   }
 
-  /** Makes the folder for this user alone, if it is not there. */
+  /** Makes the folder if it is not there, and sees to it that it is for this user alone, whatever the umask says. */
   #make(): void {
     try {
       mkdirSync(this.#folder, { mode: 0o700 });
     } catch {
       // It is there, or no phone can answer. The question can still be answered here.
     }
+    try {
+      const about = lstatSync(this.#folder);
+      if (about.isDirectory() && (about.mode & 0o777) !== 0o700) chmodSync(this.#folder, 0o700);
+    } catch {
+      // As above.
+    }
+  }
+
+  /** Forgets how far the folder was read. */
+  #stopReading(): void {
+    try {
+      this.#reading?.closeSync();
+    } catch {
+      // Nothing more can be done about it.
+    }
+    this.#reading = undefined;
   }
 
   /**
    * Takes the requests that lie there and deletes them. Whoever wrote one takes it back in the same way: first the mark, then the request
-   * is deleted, then the mark. Who has the mark and finds no request came too late.
+   * is deleted, then the mark. Who has the mark and finds no request came too late. Nothing here throws, because a timer calls it.
    *
    * @returns the requests, the oldest first, those that are refused already before the others
    */
-  // TEST:reply.test.ts[taken back]
+  // TEST:reply.test.ts[files, taken back]
   take(): { request: string; reply: Reply | Why }[] {
     const found: { request: string; reply: Reply | Why }[] = [];
-    for (const name of this.#names()) {
-      const path = join(this.#folder, name);
-      const request = REQUEST.exec(name)?.[1];
-      if (request === undefined) {
-        this.#tidy(path, name);
-        continue;
-      }
+    const { requests, others } = this.#names();
+    this.#turn = others.length > AT_ONCE ? (this.#turn + AT_ONCE) % others.length : 0;
+    for (const name of [...others.slice(this.#turn), ...others.slice(0, this.#turn)].slice(0, AT_ONCE)) this.#tidy(join(this.#folder, name), name);
+    for (const request of requests) {
+      const path = join(this.#folder, `${request}.json`);
       const mark = join(this.#folder, `${request}${MARK}`);
       try {
         writeFileSync(mark, "", { flag: "wx", mode: 0o600 });
@@ -213,9 +268,13 @@ export class Replies {
         // It is being taken back. Or nothing can be written here, and then it is not taken.
         continue;
       }
-      if (lstatSync(path, { throwIfNoEntry: false })) {
-        found.push({ request, reply: this.#read(path) });
-        discard(path);
+      try {
+        if (lstatSync(path, { throwIfNoEntry: false })) {
+          found.push({ request, reply: this.#read(path) });
+          discard(path);
+        }
+      } catch {
+        // Nobody knows what is there. Without the mark the next look tries again, and its writer can take it back.
       }
       discard(mark);
     }
@@ -223,25 +282,35 @@ export class Replies {
     return found.sort((one, other) => at(one) - at(other));
   }
 
-  /** The names in the folder, not more than fit into one look. */
-  #names(): string[] {
-    const names: string[] = [];
+  /** What is in the folder: the numbers of the requests, not more than one look takes, and the names of everything else. */
+  // TEST:reply.test.ts[whatever else, more than one look]
+  #names(): { requests: string[]; others: string[] } {
+    const requests: string[] = [];
+    const others: string[] = [];
     try {
+      const about = lstatSync(this.#folder);
       // A link would lead out of the folder of the commander.
-      if (!lstatSync(this.#folder).isDirectory()) {
+      if (!about.isDirectory()) {
         this.open();
-        return [];
+        return { requests, others };
       }
-      const folder = opendirSync(this.#folder);
-      try {
-        for (let entry = folder.readSync(); entry && names.length < AT_ONCE; entry = folder.readSync()) names.push(entry.name);
-      } finally {
-        folder.closeSync();
+      if ((about.mode & 0o777) !== 0o700) this.#make();
+      this.#reading ??= opendirSync(this.#folder, { bufferSize: 512 });
+      while (requests.length < AT_ONCE && requests.length + others.length < NAMES_AT_ONCE) {
+        const entry = this.#reading.readSync();
+        if (!entry) {
+          this.#stopReading();
+          break;
+        }
+        const request = REQUEST.exec(entry.name)?.[1];
+        if (request === undefined) others.push(entry.name);
+        else requests.push(request);
       }
     } catch {
+      this.#stopReading();
       this.#make();
     }
-    return names;
+    return { requests, others };
   }
 
   /** Deletes what is no request. One that is still being written gets the time a request has, and so does a mark: by then its request is
@@ -271,7 +340,11 @@ export class Replies {
     } catch {
       return "file";
     } finally {
-      if (file !== undefined) closeSync(file);
+      try {
+        if (file !== undefined) closeSync(file);
+      } catch {
+        // It was read all the same.
+      }
     }
   }
 }
