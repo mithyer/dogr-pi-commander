@@ -1,5 +1,6 @@
 // The extension of the commander in a space with stand-ins for pi, the backend, the agents and the user.
 
+import assert from "node:assert/strict";
 import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
@@ -7,6 +8,7 @@ import commander from "../extensions/commander.ts";
 import { claimSpace } from "../src/claim.ts";
 import { handOver } from "../src/launch.ts";
 import { openScope } from "../src/scope.ts";
+import { OURS } from "../src/unattended.ts";
 import { crewRig } from "./fixture.ts";
 
 /**
@@ -88,6 +90,13 @@ export async function inSpace(t: TestContext, settings: { roles?: Record<string,
   const user = { confirm: true, picks: [] as string[] };
   // The stand-in of dgrs cannot start the last one.
   const known = ["own/model", "a/one", "a/two", "made-up/norun"].map((name) => ({ provider: name.split("/")[0]!, id: name.split("/")[1]! }));
+  /** Whether the call before told the window that the extension itself asks next. */
+  let ours = false;
+  /** Notes a question. Every one has to be marked, or no phone could answer it. */
+  const question = () => {
+    assert.ok(ours, "the window was not told whose question this is");
+    ours = false;
+  };
   const ctx = {
     cwd: r.dir,
     model: known[0],
@@ -98,9 +107,9 @@ export async function inSpace(t: TestContext, settings: { roles?: Record<string,
     },
     ui: {
       notify: (text: string) => notified.push(text),
-      setStatus: (_key: string, text: string) => statuses.push(text),
-      confirm: async (title: string, text: string) => (asked.push(title), texts.push(text), user.confirm),
-      select: async (title: string, options: string[]) => (texts.push(title), menus.push(options), options.find((option) => option.startsWith(user.picks[0] ?? "?") && user.picks.shift())),
+      setStatus: (key: string, text: string) => void (key === OURS ? (ours = true) : statuses.push(text)),
+      confirm: async (title: string, text: string) => (question(), asked.push(title), texts.push(text), user.confirm),
+      select: async (title: string, options: string[]) => (question(), texts.push(title), menus.push(options), options.find((option) => option.startsWith(user.picks[0] ?? "?") && user.picks.shift())),
     },
   };
   const world = join(r.dir, "world.json");

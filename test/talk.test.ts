@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Talk, clean } from "../src/ui/talk.ts";
+import { OURS } from "../src/unattended.ts";
 
 /** A finished message of the model. */
 const assistant = (text: string, more: object = {}) => ({ role: "assistant", content: [{ type: "text", text }], ...more });
@@ -72,6 +73,35 @@ test("news: the user reads the facts, not what the model is told", () => {
   ]);
 });
 
+test("requests: a question of a plugin is told from one of ours by where it comes from, not by its words", () => {
+  const talk = new Talk();
+  const ask = { type: "extension_ui_request", id: "1", method: "confirm", title: "Push", message: "Two commits" };
+  const status = (statusKey: string) => ({ type: "extension_ui_request", id: "0", method: "setStatus", statusKey });
+  const ours = () => talk.questions.at(-1)!.ours;
+  talk.apply(status(OURS));
+  talk.apply(ask);
+  assert.equal(ours(), true);
+  // It holds for one question.
+  talk.apply(ask);
+  assert.equal(ours(), undefined);
+  talk.apply(status("commander"));
+  talk.apply(ask);
+  assert.equal(ours(), undefined);
+  // And for nothing but the next record.
+  talk.apply(status(OURS));
+  talk.apply({ type: "agent_start" });
+  talk.apply(ask);
+  assert.equal(ours(), undefined);
+  talk.apply(status(OURS));
+  talk.apply({ type: "response", command: "get_state", success: true, data: {} });
+  talk.apply(ask);
+  assert.equal(ours(), undefined);
+  talk.apply(status(OURS));
+  talk.apply({ ...ask, method: "select", options: ["Yes", "No"] });
+  assert.equal(ours(), true);
+  assert.equal(talk.status, "", "the footer stays as it is");
+});
+
 test("requests: the harmless button is last, and no dialog asks for text", () => {
   const talk = new Talk();
   assert.equal(talk.apply({ type: "extension_ui_request", id: "1", method: "confirm", title: "Branch", message: "Switch?" }), undefined);
@@ -92,6 +122,16 @@ test("requests: the harmless button is last, and no dialog asks for text", () =>
   talk.apply({ type: "extension_ui_request", method: "notify", message: "No check of c1: small" });
   assert.equal(talk.status, "commander of app · c1 working");
   assert.deepEqual(talk.entries.at(-1), { kind: "line", text: "No check of c1: small", tone: "info", notice: true });
+});
+
+test("asked: a background or an advice of nothing but spaces is left out", () => {
+  const talk = new Talk();
+  const options = [{ label: "yes", what: "It happens.", pros: [], cons: [], recommended: " \n" }, { label: "no", what: "Nothing.", pros: [], cons: [], recommended: "\x1b[2J" }];
+  const details = { questions: [{ topic: "time", question: "Now?", background: "  ", options }] };
+  talk.apply({ type: "tool_execution_end", toolName: "ask_user", isError: false, result: { content: [], details } });
+  const [asked] = talk.asked;
+  assert.equal("background" in asked!, false);
+  assert.deepEqual(asked!.options.map((option) => "recommended" in option), [false, false]);
 });
 
 test("asked: questions of the commander stay open until they are answered, also after a restart", () => {

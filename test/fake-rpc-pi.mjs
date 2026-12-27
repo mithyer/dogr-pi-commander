@@ -17,8 +17,15 @@ if (process.env.FAKE_BROKEN && process.argv.includes(process.env.FAKE_BROKEN)) {
 }
 note({ args: process.argv.slice(2), renewed: process.env.DOGR_COMMANDER_RENEWED });
 let rest = "";
-/** Opens a card of an extension. */
-const card = (title = "New branch") => send({ type: "extension_ui_request", id: "q1", method: "confirm", title, message: "Switch anyway?" });
+/** Says that the commander's own extension asks next, as it does before each of its questions. */
+const ours = () => send({ type: "extension_ui_request", id: "s1", method: "setStatus", statusKey: "commander-asks" });
+/** Opens a card of an extension, of the commander's own one unless told otherwise. */
+const card = (title = "New branch", plugin = false) => {
+  if (!plugin) ours();
+  show(title);
+};
+/** Opens the card itself. */
+const show = (title) => send({ type: "extension_ui_request", id: "q1", method: "confirm", title, message: "Switch anyway?" });
 /** Ends the tool call with which the commander asks the user. */
 const askUser = () => {
   const option = (label) => ({ label, what: `It is ${label}.`, pros: ["good"], cons: ["bad"] });
@@ -64,8 +71,20 @@ process.stdin.on("data", (piece) => {
     else if (record.type === "extension_ui_response") say("Thank you.");
     else if (record.type === "prompt" && record.message === "ask") {
       card();
+    } else if (record.type === "prompt" && record.message === "ask as plugin") {
+      card("New branch", true);
+    } else if (record.type === "prompt" && record.message === "ask as plugin after a mark") {
+      // The commander's own extension failed before it asked, and pi answered something else in between.
+      ours();
+      send({ type: "response", command: "prompt", success: true });
+      card("New branch", true);
     } else if (record.type === "prompt" && record.message === "ask after failures") {
       card("Several failures");
+    } else if (record.type === "prompt" && record.message.startsWith("choose ")) {
+      // A question with the buttons that are named, with commas between them.
+      const options = record.message.slice(7).split(",");
+      ours();
+      send({ type: "extension_ui_request", id: "q2", method: "select", title: "made-up: tool\nMay the commander call it?", options });
     } else if (record.type === "prompt" && record.message === "ask later") {
       later(card);
     } else if (record.type === "prompt" && record.message === "ask me") {

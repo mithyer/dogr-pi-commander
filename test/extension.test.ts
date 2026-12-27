@@ -10,7 +10,7 @@ import { nameSpace } from "../src/neighbors.ts";
 import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
-import { aloneText } from "../src/unattended.ts";
+import { OURS, aloneText } from "../src/unattended.ts";
 import { readSettings, writeSettings } from "../src/roles.ts";
 import { repository, submodule, until } from "./fixture.ts";
 import { inSpace, load } from "./space.ts";
@@ -66,9 +66,16 @@ test("plugins: the user allows what a plugin of the commander does, and nobody a
   /** The button that is pressed when a tool can be allowed for good, and what else the window was told. */
   let pressed: string | undefined = "Yes";
   const told: string[] = [];
+  /** What the window was told right before a question: that it is one of ours, although it is about a tool of a plugin. */
+  let before_: string | undefined;
+  const marked = () => {
+    assert.equal(before_, OURS);
+    before_ = undefined;
+  };
   const ui = {
-    confirm: async (title: string, text: string) => (asked.push(`${title}\n${text}`), allowed),
-    select: async (title: string, options: string[]) => (asked.push(`${title}\n[${options.join("|")}]`), pressed),
+    setStatus: (key: string) => void (before_ = key),
+    confirm: async (title: string, text: string) => (marked(), asked.push(`${title}\n${text}`), allowed),
+    select: async (title: string, options: string[]) => (marked(), asked.push(`${title}\n[${options.join("|")}]`), pressed),
     notify: (text: string) => told.push(text),
   };
   const ctx = { cwd: "/made-up/app", ui };

@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { spawn } from "node:child_process";
-import { cpSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -105,7 +105,12 @@ test("renew: the newer version goes on in the same terminal, with the conversati
   const { r, child, ended, text, clear, holder, starts } = start(t, home, ["--thinking", "low"]);
 
   await until(() => text().includes("dgrm 0.2.0 · first"), "the older version runs", text);
-  const { pid } = holder();
+  const { pid, folder, token } = holder();
+  // The claim leads to the open question, and its token says whose it is.
+  assert.equal(folder, join(realpathSync(r.dir), "state/dogr-pi-commander", /[^/]*$/.exec(folder)![0]));
+  assert.match(folder, /\/[0-9a-f]{16}$/);
+  const ask = () => JSON.parse(readFileSync(join(folder, "ask.json"), "utf8"));
+  assert.deepEqual(ask(), { schema: "dogr-pi-commander.ask/1", token, closed: [] });
   assert.deepEqual(readdirSync(join(home, "0.2.0", "users")), [String(pid)]);
   assert.ok(!text().includes("is installed"));
   child.stdin.write("half a text");
@@ -124,6 +129,8 @@ test("renew: the newer version goes on in the same terminal, with the conversati
   await until(() => text().includes("dgrm 0.3.0 · first"), "the newer version runs", text);
   await until(() => text().includes("half a text"), "the text is in the box again", text);
   assert.equal(holder().pid, pid, "it is the same process");
+  assert.notEqual(holder().token, token);
+  assert.deepEqual([holder().folder, ask().token], [folder, holder().token]);
   const [before, after] = starts();
   assert.deepEqual([before.renewed, after.renewed], [undefined, "1"]);
   assert.ok(!before.args.includes("--session"));
@@ -135,6 +142,7 @@ test("renew: the newer version goes on in the same terminal, with the conversati
   child.stdin.write("\x03\x04");
   assert.equal(await ended, 0, text());
   assert.equal(holder() ?? null, null);
+  assert.equal(existsSync(join(folder, "ask.json")), false);
   assert.deepEqual(readdirSync(join(home, "0.3.0", "users")), []);
 });
 

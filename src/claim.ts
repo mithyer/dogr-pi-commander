@@ -24,6 +24,12 @@ export interface Claim {
   token: string;
   /** When the space was claimed, in milliseconds since 1970. */
   since: number;
+  /**
+   * The folder where this commander writes its open question for the phone (`ask.json`, see phone.ts), without links in its path. A
+   * reader cannot work it out: the backend can give its terminals another state folder. It is missing in a claim of a version before,
+   * without a window, and when the folder cannot be used.
+   */
+  folder?: string;
 }
 
 /** The document that holds the claims, seen from one space. */

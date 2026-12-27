@@ -2,7 +2,7 @@
 
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { ASK_USER, type Asked } from "../questions.ts";
-import { YES, duration } from "../unattended.ts";
+import { NO, OURS, YES, duration } from "../unattended.ts";
 
 /** How urgent a line is. */
 export type Tone = "info" | "warning" | "error";
@@ -31,6 +31,8 @@ export interface Question {
   message: string;
   /** The buttons. The harmless one is last: it is chosen at the start and by Escape. */
   choices: { label: string; reply: Record<string, unknown> }[];
+  /** Whether our own extension asks. Without this it is a plugin, whatever the words are. */
+  ours?: true;
 }
 
 /** A record of pi: an event, a response or a request of an extension. */
@@ -50,23 +52,31 @@ export function clean(text: unknown): string {
   return stripTerminalSequences(String(text ?? "")).replace(/\r\n?/g, "\n").replace(UNSAFE, " ").trim();
 }
 
+/**
+ * Makes a text safe to draw as one line, because a further one could look like another part of the window or of a message.
+ *
+ * @param text - any value
+ * @returns the line
+ */
+// TEST:phone.test.ts[own words]
+export const oneLine = (text: unknown): string => clean(text).replace(/\s+/g, " ");
+
 /** The steps that show in the block of the agent. */
 const BESIDE = new Set(["agent_start", "agent_send", "agent_reopen", "agent_answer", "agent_stop"]);
 
-/** Makes a question of the commander safe to draw. Each text is one line: a further one could look like another part of the form. */
+/** Makes a question of the commander safe to draw. What is empty then is left out where it need not be there. */
 function cleanAsked({ topic, question, background, several, options }: Asked): Asked {
-  const line = (text: unknown) => clean(text).replace(/\s+/g, " ");
   return {
-    topic: line(topic),
-    question: line(question),
-    ...(background ? { background: line(background) } : {}),
+    topic: oneLine(topic),
+    question: oneLine(question),
+    ...(oneLine(background) ? { background: oneLine(background) } : {}),
     ...(several ? { several } : {}),
     options: options.map(({ label, what, pros, cons, recommended }) => ({
-      label: line(label),
-      what: line(what),
-      pros: pros.map(line),
-      cons: cons.map(line),
-      ...(recommended ? { recommended: line(recommended) } : {}),
+      label: oneLine(label),
+      what: oneLine(what),
+      pros: pros.map(oneLine),
+      cons: cons.map(oneLine),
+      ...(oneLine(recommended) ? { recommended: oneLine(recommended) } : {}),
     })),
   };
 }
@@ -126,16 +136,22 @@ export class Talk {
   busy = false;
   /** Whether the user had the conversation shortened and pi has not finished that. It takes no text meanwhile. */
   shortening = false;
+  /** Whether the record before said that our own extension asks next, see {@link OURS}. */
+  #oursNext = false;
   /** The text of the commander that still grows. */
   #growing?: Extract<Entry, { kind: "commander" }>;
 
   /**
-   * Takes in one record of pi.
+   * Takes in one record of pi. It has to get every one, also those it does nothing with: what our own extension says before a question of its
+   * own holds for the very next record alone.
    *
-   * @param record - an event or a request of an extension
+   * @param record - an event, a request of an extension or a response
    * @returns the record to answer pi with at once, for a request that this program cannot show
    */
+  // TEST:talk.test.ts[plugin]
   apply(record: PiRecord): PiRecord | undefined {
+    const ours = this.#oursNext;
+    this.#oursNext = record.type === "extension_ui_request" && record.method === "setStatus" && record.statusKey === OURS;
     switch (record.type) {
       case "agent_start":
         this.busy = true;
@@ -169,7 +185,7 @@ export class Talk {
         this.#notice(`The commander failed: ${clean(record.error)}`, "error");
         break;
       case "extension_ui_request":
-        return this.#request(record);
+        return this.#request(record, ours);
     }
     return undefined;
   }
@@ -217,13 +233,14 @@ export class Talk {
    * @param question - the question
    * @param label - the chosen button
    * @param alone - how long the question waited in seconds, when the user did not press it
+   * @param phone - whether it was pressed on a phone
    */
-  // TEST:ui.test.ts[unattended]
-  answered(question: Question, label: string, alone?: number): void {
+  // TEST:ui.test.ts[unattended, reply]
+  answered(question: Question, label: string, alone?: number, phone = false): void {
     this.questions = this.questions.filter((each) => each !== question);
     // The user has to find what was decided without them.
     if (alone !== undefined) this.#notice(`${question.title}: ${label} (without you, after ${duration(alone)})`, "warning");
-    else this.#notice(`${question.title}: ${label}`, "info");
+    else this.#notice(`${question.title}: ${label}${phone ? " (from the phone)" : ""}`, "info");
   }
 
   /** Forgets the conversation, for a new one. */
@@ -284,8 +301,8 @@ export class Talk {
     if (failed || /^Not [a-z]+:/.test(text)) this.entries.push({ kind: "line", text: firstLine(text), tone: "warning" });
   }
 
-  /** Takes in what an extension asks or tells. */
-  #request(record: PiRecord): PiRecord | undefined {
+  /** Takes in what an extension asks or tells; `ours` when it is the one of this program. */
+  #request(record: PiRecord, ours: boolean): PiRecord | undefined {
     const { id, method } = record;
     const cancel = { type: "extension_ui_response", id, cancelled: true };
     if (method === "confirm" || method === "select") {
@@ -294,14 +311,14 @@ export class Talk {
         method === "confirm"
           ? [
               { label: YES, reply: answer({ confirmed: true }) },
-              { label: "No", reply: answer({ confirmed: false }) },
+              { label: NO, reply: answer({ confirmed: false }) },
             ]
           : (record.options as string[]).map((value) => ({ label: clean(value), reply: answer({ value }) }));
       if (!choices.length) return cancel;
       // A choice has no text besides its title, so further lines of that are the message.
       const title = clean(record.title);
       const message = method === "confirm" ? clean(record.message) : title.slice(firstLine(title).length).trim();
-      this.questions.push({ id, title: method === "confirm" ? title : firstLine(title), message, choices });
+      this.questions.push({ id, title: method === "confirm" ? title : firstLine(title), message, choices, ...(ours ? { ours } : {}) });
     } else if (method === "notify") {
       this.#notice(clean(record.message), record.notifyType ?? "info");
     } else if (method === "setStatus") {

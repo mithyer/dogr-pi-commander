@@ -7,7 +7,9 @@ import { type Terminal, formatProgramResume, formatProgramResumeClear, takeProgr
 import { findBridge } from "../antigravity.ts";
 import { conversationsOf, folderOf } from "../conversation.ts";
 import { STOP_ALL } from "../launch.ts";
+import { AskFile, type Move } from "../phone.ts";
 import { installedPlugins, pluginsFor } from "../plugins.ts";
+import { answersText } from "../questions.ts";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
 import { VERSION } from "../version.ts";
 import { ExchangeReader } from "./exchange.ts";
@@ -28,6 +30,9 @@ const LOOK_EVERY = 5000;
 
 /** The time between two looks at what the commander and its agents said to each other, in milliseconds. */
 const READ_EVERY = 1000;
+
+/** The time between two looks for an answer from the phone while one can come, in milliseconds. */
+const REPLY_EVERY = 250;
 
 /** What lets the commander come back as it was, after its terminal restarted or as a newer version. */
 export interface Resume {
@@ -100,9 +105,11 @@ export function asText(text: string): string {
  * @param terminal - where to draw, when it is not the terminal of this process
  * @param resume - given when the commander is to come back after a restart of the terminal
  * @param tasks - the folder with the tasks of the space, to show its agents
+ * @param phone - where the open question is written for the phone and its answers are taken in, and the token of the claim; without it no
+ *   phone is told
  * @returns the exit status
  */
-// TEST:ui.test.ts[window, agents]
+// TEST:ui.test.ts[window, agents, phone, reply]
 export function runUi(
   program: string,
   args: string[],
@@ -110,12 +117,28 @@ export function runUi(
   terminal?: Terminal,
   resume?: Resume,
   tasks?: string,
+  phone?: { folder: string; token: string },
 ): Promise<number> {
   return new Promise((resolve, reject) => {
     // Taken before pi starts: a program that inherits it could register a command of its own in place of this one.
     const token = resume ? takeProgramResumeToken() : undefined;
     const child = spawn(program, [...args, "--mode", "rpc"], { env: { ...process.env, ...env } });
     const talk = new Talk();
+    const askFile = phone && new AskFile(phone.folder, phone.token);
+    /** Whether the open question is about to be written. */
+    let writing = false;
+    /**
+     * Writes the open question for the phone once this step is over. Within one step questions come and go that nobody could have
+     * answered, as when all are declined. No timer and no key comes in between, so for those the file always holds what the window does.
+     */
+    const writeAsks = () => {
+      if (writing || !askFile) return;
+      writing = true;
+      queueMicrotask(() => {
+        writing = false;
+        askFile.show(screen.asks);
+      });
+    };
     const environment = { ...process.env, ...env };
     const file = settingsFile(environment);
     /** The folders of the user's extensions that this pi was started with. Ours is the last one. */
@@ -184,15 +207,21 @@ export function runUi(
     const quit = () => {
       if (ending) return;
       ending = true;
+      askFile?.remove();
       child.stdin.end();
       setTimeout(() => child.kill(), END_WITHIN).unref();
     };
-    /** Answers a question and takes it off the window. `alone` tells how long it waited in seconds when the user did not answer it. */
-    const answer = (at: number, question = talk.questions[0], alone?: number) => {
+    /**
+     * Answers a question and takes it off the window. `alone` tells how long it waited in seconds when the user did not answer it, and
+     * `request` which request of a phone did.
+     */
+    const answer = (at: number, question = talk.questions[0], { alone, request }: { alone?: number; request?: string } = {}) => {
       const choice = question?.choices[at];
       if (!question || !choice) return;
+      const how = request !== undefined ? "phone" : alone === undefined ? "computer" : "alone";
+      askFile?.ended(question, { how, button: at, ...(request === undefined ? {} : { request }) });
       send(choice.reply);
-      talk.answered(question, choice.label, alone);
+      talk.answered(question, choice.label, alone, request !== undefined);
       screen.update();
       tellStatus();
     };
@@ -241,12 +270,39 @@ export function runUi(
     };
     /** Gives every question its harmless answer. A run that waits for one cannot end. */
     const declineAll = () => {
+      // Nobody chose that button, so for a phone these questions are just gone.
+      for (const question of talk.questions) askFile?.ended(question, { how: "gone" });
       while (talk.questions.length) answer(talk.questions[0]!.choices.length - 1);
     };
     /** Gives pi a text of the user. While the commander works it steers it; otherwise it starts a run. */
     const tell = (text: string) => {
       asked = !talk.busy;
       send({ id: "say", type: "prompt", message: asText(text), streamingBehavior: "steer" });
+    };
+    /** Takes a text of the user. `note` is a line about it, which pi does not get. */
+    const say = (text: string, note?: string) => {
+      talk.said(text);
+      if (note) talk.note(note, "info");
+      if (talk.shortening) held.push(text);
+      else tell(text);
+      screen.update();
+      // It may have been the answer that the terminal was told about.
+      tellStatus();
+    };
+    /** Does what a phone wants with the question on top, as if it was done here. */
+    // TEST:ui.test.ts[reply]
+    const actFor = (move: Move, request: string) => {
+      if (move.kind === "touch") return screen.touch();
+      screen.restKeys();
+      if (move.kind === "card") return answer(move.button, undefined, { request });
+      const { asked: questions } = talk;
+      askFile?.ended(questions, { how: "phone", request });
+      talk.asked = [];
+      say(answersText(questions, move.answers), "These answers came from the phone.");
+    };
+    /** Looks for answers from the phone. */
+    const takeReplies = () => {
+      if (!ending) askFile?.look(() => screen.asks, actFor);
     };
     /** Moves the commander to a model. */
     const use = (choice: Choice, quiet = false) => {
@@ -267,14 +323,7 @@ export function runUi(
           showRenewal({ version: VERSION, step: "waiting" });
           renewWhenIdle();
         },
-        say: (text) => {
-          talk.said(text);
-          if (talk.shortening) held.push(text);
-          else tell(text);
-          screen.update();
-          // It may have been the answer that the terminal was told about.
-          tellStatus();
-        },
+        say: (text) => say(text),
         stop: () => {
           declineAll();
           send({ type: "abort" });
@@ -300,8 +349,10 @@ export function runUi(
           send({ id: "new", type: "new_session" });
           screen.update();
         },
-        answer: (question, at, alone) => answer(at, question, alone),
+        answer: (question, at, alone) => answer(at, question, { alone }),
         turned: () => tellStatus(),
+        shown: writeAsks,
+        ended: (about, end) => askFile?.ended(about, end),
         // The user ends the commander, so the terminal must not bring it back. After a signal it may: the terminal or the computer
         // ends then, not the wish for a commander.
         quit: () => {
@@ -385,6 +436,8 @@ export function runUi(
       "data",
       records((record) => {
         if (record.type === "agent_start" || (record.command === "prompt" && !record.success)) asked = false;
+        // First of all and with every record, see there.
+        const reply = talk.apply(record);
         if (record.type === "response") {
           heard = true;
           if (forSettings(record) || forCommands(record)) {
@@ -398,7 +451,6 @@ export function runUi(
         } else {
           // The commander may have gone on with another of its models, and pi does not tell.
           if (record.type === "agent_settled") askState();
-          const reply = talk.apply(record);
           if (reply) send(reply);
         }
         status.take(record);
@@ -430,15 +482,27 @@ export function runUi(
         // The folder cannot be read. The commander needs it, too, and says so.
       }
     };
-    const timers = [setInterval(look, LOOK_EVERY), setInterval(readAgents, READ_EVERY)];
+    /** Tidies up what was sent although nothing waits, and writes the question once more when that did not work. */
+    const lookAfterPhone = () => {
+      takeReplies();
+      writeAsks();
+    };
+    const timers = [
+      setInterval(look, LOOK_EVERY),
+      setInterval(readAgents, READ_EVERY),
+      setInterval(lookAfterPhone, LOOK_EVERY),
+      setInterval(() => void (askFile?.awaits && takeReplies()), REPLY_EVERY),
+    ];
     child.on("error", (error) => {
       timers.forEach(clearInterval);
+      askFile?.remove();
       status.stop();
       close();
       reject(error);
     });
     child.on("close", (code, signal) => {
       timers.forEach(clearInterval);
+      askFile?.remove();
       status.stop();
       close();
       const result = code ?? 128 + (signal ? constants.signals[signal] : 0);

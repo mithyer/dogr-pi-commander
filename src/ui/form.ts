@@ -27,8 +27,8 @@ const COLUMNS_FROM = 56;
 
 /** What the form does to the window. */
 export interface FormActions {
-  /** Gives the commander the answers. */
-  send(text: string): void;
+  /** Gives the commander the answers. `alone` tells how long the form waited in seconds when the user did not send it. */
+  send(text: string, alone?: number): void;
   /** Puts the form aside. What was filled in stays. */
   later(): void;
 }
@@ -126,7 +126,7 @@ export class Form implements Component, Focusable {
     const answers = this.#pages.map((page) =>
       isAnswered(page) ? answerOf(page) : { chosen: page.asked.options.filter(({ recommended }) => recommended).map(({ label }) => label) },
     );
-    this.#actions.send(answersText(this.#pages.map(({ asked }) => asked), answers, seconds));
+    this.#actions.send(answersText(this.#pages.map(({ asked }) => asked), answers, seconds), seconds);
   }
 
   /** Ignores keys and clicks for a moment, because the form comes up by itself. */
