@@ -364,6 +364,13 @@ What a model has read once costs a tenth or less when it is still in the cache (
 - **An agent waits, too:** a coder for the debugger that checks it, a debugger for the correction. It keeps the five minutes, and
   `src/warm.ts` allows the refresh at rest only while its partner works, or came to rest less than five minutes ago and left something to
   do. While the user talks to an agent pi judges by itself.
+- **A refresh has to stay small** (added in 0.9.22). pi asks for one token, but the extension billion-context (0.1.219) takes a limit of up
+  to 200 tokens in a request with tools for a mistake of pi and raises it to the most the model can write. All 26 recorded refreshes of a
+  commander wrote an answer that nobody read, 1500 tokens on average, and cost twice what they should. So the commander and its agents ask for 201
+  tokens instead of one; without that extension it costs the difference, at most $0.004 with Claude Opus 5.6. pi-sticky-session does the
+  same for the user's own pi. When billion-context leaves a refresh alone, both can go.
+  **Checked** with a real pi, the real billion-context and a made-up model service: a refresh arrived there with a limit of 128,000 before and
+  of 201 now, and everything else in it was the same as in the request it repeats.
 
 By the recorded sessions (2 of the commander, 11 of agents) and the prices of Claude 5.6, compared with five minutes without a refresh:
 

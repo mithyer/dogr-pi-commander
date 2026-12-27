@@ -1,5 +1,5 @@
-// What keeps the prompt cache of a session usable: a name for the session that a gateway in front of the model can read, and for the
-// commander the choice between a cache that is refreshed and one that lives for an hour.
+// What keeps the prompt cache of a session usable: a name for the session that a gateway in front of the model can read, a refresh that
+// stays small, and for the commander the choice between a cache that is refreshed and one that lives for an hour.
 
 import { createHash } from "node:crypto";
 import { readFileSync } from "node:fs";
@@ -63,6 +63,25 @@ export function withSession(payload: unknown, session: string, model?: Target): 
   // about the computer or the person.
   const device = createHash("sha256").update(session).digest("hex");
   return { ...payload, metadata: { ...metadata, user_id: `user_${device}_account__session_${session}` } };
+}
+
+/** The most tokens of the answer to a refresh: the least that billion-context leaves alone. */
+const REFRESH_TOKENS = 201;
+
+/**
+ * Keeps the refresh of a cache small. pi repeats the last request for it and asks for one token. The extension billion-context takes up
+ * to 200 tokens for a mistake of pi and asks for the most the model can write, so the model writes a whole answer that nobody reads.
+ *
+ * @param payload - the request as pi built it; it is not changed
+ * @param model - the model that is asked
+ * @returns a request with a limit that is left alone, or undefined when it is no refresh and stays as it is
+ */
+// TEST:cache.test.ts[withSmallRefresh]
+export function withSmallRefresh(payload: unknown, model: { api: string } | undefined): object | undefined {
+  if (model?.api !== "anthropic-messages" || typeof payload !== "object" || payload === null) return undefined;
+  const { max_tokens, tools } = payload as { max_tokens?: unknown; tools?: unknown };
+  // Without tools billion-context keeps the one token, which is cheaper.
+  return max_tokens === 1 && Array.isArray(tools) && tools.length ? { ...payload, max_tokens: REFRESH_TOKENS } : undefined;
 }
 
 /** What has to be known about a model to tell whether its cache can be refreshed. */
@@ -131,11 +150,14 @@ export function keepCache(pi: ExtensionAPI, env: Env = process.env): void {
 }
 
 /**
- * Names the session in every request of this pi.
+ * Names the session in every request of this pi and keeps the refreshes of its cache small.
  *
  * @param pi - what pi gives an extension
  */
-// TEST:cache.test.ts[nameSession]
-export function nameSession(pi: ExtensionAPI): void {
-  pi.on("before_provider_request", (event, ctx) => withSession(event.payload, ctx.sessionManager.getSessionId(), ctx.model));
+// TEST:cache.test.ts[prepareRequests]
+export function prepareRequests(pi: ExtensionAPI): void {
+  pi.on("before_provider_request", (event, ctx) => {
+    const small = withSmallRefresh(event.payload, ctx.model);
+    return withSession(small ?? event.payload, ctx.sessionManager.getSessionId(), ctx.model) ?? small;
+  });
 }

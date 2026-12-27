@@ -4,7 +4,7 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import worker from "../extensions/worker.ts";
-import { CHOOSE_VAR, RETENTION_VAR, canWarm, isDirect, keepCache, nameSession, withSession } from "../src/cache.ts";
+import { CHOOSE_VAR, RETENTION_VAR, canWarm, isDirect, keepCache, prepareRequests, withSession, withSmallRefresh } from "../src/cache.ts";
 import { TASK_VAR, TaskFolder } from "../src/tasks.ts";
 import { load } from "./space.ts";
 
@@ -49,6 +49,19 @@ test("withSession: any other request stays as it is", () => {
   assert.ok(nameIn(withSession({}, SESSION, { ...GATEWAY, provider: "anthropic" } as typeof GATEWAY)));
 });
 
+test("withSmallRefresh: only the one token of a refresh is raised, to the least that billion-context leaves alone", () => {
+  const payload = { max_tokens: 1, tools: [{ name: "read" }], messages: [] };
+  assert.deepEqual(withSmallRefresh(payload, GATEWAY), { ...payload, max_tokens: 201 });
+  assert.equal(payload.max_tokens, 1, "pi's own request is not changed");
+  // The service itself needs no name, but its refreshes are raised as well.
+  assert.ok(withSmallRefresh(payload, { ...GATEWAY, baseUrl: "https://api.anthropic.com" } as { api: string }));
+  for (const other of [{ ...payload, max_tokens: 2 }, { ...payload, max_tokens: 32_000 }, { ...payload, tools: [] }, { max_tokens: 1 }, null, "text"]) {
+    assert.equal(withSmallRefresh(other, GATEWAY), undefined);
+  }
+  assert.equal(withSmallRefresh(payload, { api: "openai-completions" }), undefined);
+  assert.equal(withSmallRefresh(payload, undefined), undefined);
+});
+
 /** A model whose cache pi can refresh. */
 const WARMABLE = { api: "anthropic-messages", reasoning: true, promptCache: { short: 300 }, compat: { forceAdaptiveThinking: true } };
 
@@ -88,7 +101,7 @@ test("keepCache: five minutes with a refresh where pi can do that, an hour elsew
   assert.equal(load({ [RETENTION_VAR]: "short" }).handlers.size, 0, "the user chose");
 });
 
-test("nameSession: the commander and its agents name their session", async (t) => {
+test("prepareRequests: the commander and its agents name their session and keep a refresh small", async (t) => {
   // The extension of an agent asks for its task as soon as it is loaded.
   const dir = mkdtempSync(join(tmpdir(), "dgrm-cache-"));
   const before = process.env[TASK_VAR];
@@ -105,8 +118,15 @@ test("nameSession: the commander and its agents name their session", async (t) =
     extension(new Proxy({}, { get: (_pi, name) => (name === "on" ? (event: string, run: any) => handlers.set(event, run) : () => undefined) }));
     return handlers;
   };
-  for (const handlers of [listen(nameSession), listen(worker), load().handlers]) {
-    assert.ok(nameIn(await handlers.get("before_provider_request")({ payload: {} }, ctx)));
+  const refresh = { max_tokens: 1, tools: [{ name: "read" }] };
+  for (const handlers of [listen(prepareRequests), listen(worker), load().handlers]) {
+    const ask = (payload: object, model = GATEWAY) => handlers.get("before_provider_request")({ payload }, { ...ctx, model });
+    assert.ok(nameIn(await ask({})));
+    const small = await ask(refresh);
+    assert.ok(nameIn(small));
+    assert.equal(small.max_tokens, 201);
+    // No name is needed there.
+    assert.deepEqual(await ask(refresh, { ...GATEWAY, baseUrl: "https://api.anthropic.com" }), { ...refresh, max_tokens: 201 });
   }
   // An agent that rests and that nobody works for lets its cache go, whatever pi thinks.
   assert.deepEqual(await listen(worker).get("cache_warming_decision")({ action: "warm" }), { action: "stop" });

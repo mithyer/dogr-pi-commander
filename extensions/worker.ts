@@ -4,7 +4,7 @@
 import { dirname } from "node:path";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isAntigravity } from "../src/antigravity.ts";
-import { nameSession } from "../src/cache.ts";
+import { prepareRequests } from "../src/cache.ts";
 import { FROM_COMMANDER } from "../src/conversation.ts";
 import { agentTools, judge } from "../src/guard.ts";
 import { installedPlugins, judgePlugin, pluginOf } from "../src/plugins.ts";
@@ -94,7 +94,7 @@ const REPORT_PARAMETERS = {
  */
 // TEST:worker.test.ts
 export default function worker(pi: ExtensionAPI): void {
-  nameSession(pi);
+  prepareRequests(pi);
   const path = process.env[TASK_VAR];
   if (!path) throw new Error("This extension belongs to an agent of the commander.");
   const folder = new TaskFolder(path);
