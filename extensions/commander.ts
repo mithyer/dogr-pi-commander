@@ -19,7 +19,7 @@ import { installedPlugins, judgePlugin, listCall, pluginOf } from "../src/plugin
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
 import { purpose, purposeIn } from "../src/purpose.ts";
 import { ASK_PARAMETERS, ASK_USER, checkQuestions } from "../src/questions.ts";
-import { ALWAYS, FAILURES, NO, NOT_READ, SESSION, type VERBS, YES, changeButtons, isAlone } from "../src/unattended.ts";
+import { ALWAYS, FAILURES, NO, NOT_READ, OURS, SESSION, type VERBS, YES, changeButtons, isAlone } from "../src/unattended.ts";
 import { type Choice, ROLES, type Role, debuggerIncomplete, distinct, isModelName, orderFor, readSettings, settingsFile, settingsText, writeSettings } from "../src/roles.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
 import { differences, snapshot } from "../src/snapshot.ts";
@@ -90,6 +90,13 @@ const NAMED_FILES = 8;
 
 /** A name of a file that a line to the model may hold: path characters only, so that none reads like a sentence. */
 const PLAIN_NAME = /^[\w@./+-]{1,80}$/;
+
+/**
+ * Tells the window that the next question is one of this program and not of a plugin. It has to stand right before the question: with
+ * anything in between that waits, the question counts as one of a plugin, and no phone can answer it.
+ */
+// TEST:phone.test.ts[buttons], extension.test.ts[ours]
+const weAsk = (ctx: ExtensionContext): void => ctx.ui.setStatus(OURS, undefined);
 
 /** The longest call of a plugin's tool that is put to the user; a longer one could hide its end. */
 const LONGEST_CALL = 4_000;
@@ -438,6 +445,7 @@ export default function commander(pi: ExtensionAPI): void {
         `"${leave}" keeps them as they are; a later commit of an agent could take them along. You are not asked about the same changes again.`,
       ].join("\n");
       // The window shows the first line as the title. The harmless button is last.
+      weAsk(ctx);
       const answer = await ctx.ui.select(text, [...(offers ? [commit] : []), leave, stop]);
       if (answer === leave) {
         uncommitted.agree(folder, open);
@@ -463,7 +471,10 @@ export default function commander(pi: ExtensionAPI): void {
   };
 
   /** Asks with these lines above every question. */
-  const asking = (ctx: ExtensionContext, about: string): Ask => (title, question) => ctx.ui.confirm(title, `${about}\n\n${question}`);
+  const asking = (ctx: ExtensionContext, about: string): Ask => (title, question) => {
+    weAsk(ctx);
+    return ctx.ui.confirm(title, `${about}\n\n${question}`);
+  };
 
   /** Opens the space and makes sure that the start command claimed it for this very pi. */
   const open = async (): Promise<Parts> => {
@@ -677,7 +688,10 @@ export default function commander(pi: ExtensionAPI): void {
     const no = block("The user did not allow this call. Do not try it another way.");
     // Without this line the user would look for the button that other questions have.
     const each = `There is no "${ALWAYS}" here: a call like this can do something else the next time.`;
-    if (!grants) return (await ctx.ui.confirm(title, `${question}\n${each}\n\n${listCall(input)}`)) ? undefined : no;
+    if (!grants) {
+      weAsk(ctx);
+      return (await ctx.ui.confirm(title, `${question}\n${each}\n\n${listCall(input)}`)) ? undefined : no;
+    }
     const list = grants.map((grant) => `- ${grantText(grant)}`).join("\n");
     const any = list.includes(ANY) ? `\n${ANY} is any path, number or variable. Every other word has to be the same.` : "";
     const button = always ? ALWAYS : SESSION;
@@ -686,6 +700,7 @@ export default function commander(pi: ExtensionAPI): void {
       : `"${SESSION}" lets this commander do this until it restarts or another conversation is opened. Nobody looks at the code then, and code can change files.`;
     const covers = `${lasts}\n${list}${any}`;
     // The window shows the first line as the title. The harmless button is last, and the one beside it allows no more than this call.
+    weAsk(ctx);
     const answer = await ctx.ui.select(`${title}\n${question}\n\n${covers}\n\n${listCall(input)}`, [button, YES, NO]);
     if (answer === SESSION && session) {
       for (const grant of session) {
@@ -1371,6 +1386,7 @@ export default function commander(pi: ExtensionAPI): void {
     if (named) {
       if (shown.has(named)) return named;
       const question = `May the commander read the conversation of the pi in ${where}? It begins: "${titleOf(named)}". ${terms}`;
+      weAsk(ctx);
       if (!(await ctx.ui.confirm("Read your pane", question))) return undefined;
       shown.add(named);
       return named;
@@ -1393,6 +1409,7 @@ export default function commander(pi: ExtensionAPI): void {
     if (!choices.length) throw new Error(`No session of pi was found for ${pane.folder}. Ask the user for what you need.`);
     const options = choices.map(({ title, changed }, at) => `${at + 1}. ${title} (${new Date(changed).toLocaleString()})`);
     // The button that reads none is last: the window of the commander has the last button chosen at the start and takes it on Escape.
+    weAsk(ctx);
     const chosen = await ctx.ui.select(`Which conversation is in ${where}? The commander asks to read it. ${terms}`, [...options, NOT_READ]);
     const path = chosen === undefined ? undefined : choices[options.indexOf(chosen)]?.path;
     return path && keep(path);

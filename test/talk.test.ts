@@ -1,6 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Talk, clean } from "../src/ui/talk.ts";
+import { OURS } from "../src/unattended.ts";
 
 /** A finished message of the model. */
 const assistant = (text: string, more: object = {}) => ({ role: "assistant", content: [{ type: "text", text }], ...more });
@@ -70,6 +71,31 @@ test("news: the user reads the facts, not what the model is told", () => {
     { kind: "news", text: "debugger d1 (both) handed in a report: found problems.", sense: "attention", beside: true },
     { kind: "news", text: "debugger d1 (both) handed in a report: failed.", sense: "bad", beside: true },
   ]);
+});
+
+test("requests: a question of a plugin is told from one of ours by where it comes from, not by its words", () => {
+  const talk = new Talk();
+  const ask = { type: "extension_ui_request", id: "1", method: "confirm", title: "Push", message: "Two commits" };
+  const status = (statusKey: string) => ({ type: "extension_ui_request", id: "0", method: "setStatus", statusKey });
+  const ours = () => talk.questions.at(-1)!.ours;
+  talk.apply(status(OURS));
+  talk.apply(ask);
+  assert.equal(ours(), true);
+  // It holds for one question.
+  talk.apply(ask);
+  assert.equal(ours(), undefined);
+  talk.apply(status("commander"));
+  talk.apply(ask);
+  assert.equal(ours(), undefined);
+  // And for nothing but the next record.
+  talk.apply(status(OURS));
+  talk.apply({ type: "agent_start" });
+  talk.apply(ask);
+  assert.equal(ours(), undefined);
+  talk.apply(status(OURS));
+  talk.apply({ ...ask, method: "select", options: ["Yes", "No"] });
+  assert.equal(ours(), true);
+  assert.equal(talk.status, "", "the footer stays as it is");
 });
 
 test("requests: the harmless button is last, and no dialog asks for text", () => {

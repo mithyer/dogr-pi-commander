@@ -13,6 +13,13 @@ export const ALWAYS = "Always allow";
 /** The button that allows a program that runs any code, until the commander restarts or opens another conversation. */
 export const SESSION = "Allow this session";
 
+/**
+ * The key of the empty status that our extension sets right before each question of its own. pi does not tell which extension asks, and the
+ * tools of plugins run beside ours. Both records leave pi in the same step, so nothing comes in between. It is no secret: it keeps apart
+ * what looks alike, not a plugin that wants to deceive.
+ */
+export const OURS = "commander-asks";
+
 /** How the button begins that goes on beside changes which are not committed, and leaves them as they are. */
 export const LEAVE = "Leave them and ";
 
