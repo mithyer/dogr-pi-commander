@@ -307,6 +307,33 @@ test("split: quotes, escapes and brackets", () => {
   assert.deepEqual(splitCommands("a 'open"), [["a", "open"]]);
 });
 
+test("split: lists in braces that multiply are written out up to a limit, and above it the command is refused", () => {
+  const count = (text: string) => splitCommands(text).flat().length;
+  // Below the limit everything is as the shell does it.
+  assert.deepEqual(splitCommands("echo x{a,b}{1..2}y"), [["echo", "xa1y", "xa2y", "xb1y", "xb2y"]]);
+  assert.equal(count("echo {a..z}{a..z}"), 677);
+  assert.equal(count(`echo {${Array.from({ length: 3_000 }, (_, i) => i).join(",")}}`), 3_001, "one list alone does not multiply");
+  assert.equal(count(`echo ${"{a,b,c} ".repeat(1_000)}`), 3_001);
+  assert.equal(outcome("bash", { command: "echo {a..z}{a..z}" }), "run");
+  assert.equal(outcome("bash", { command: "cat {a..z}{a..z} ~/.ssh/id_made_up" }), "refuse");
+  const many = [
+    ...["{a..z}{a..z}{a..z}", "{a,b,c}".repeat(7), "{a,b}".repeat(2_000), "{a..z}".repeat(6), `~/.s{r..t}h/${"{a..z}".repeat(3)}`],
+    // Each of them is below the limit, but not all together.
+    "{a..z}{a..z} ".repeat(50),
+  ];
+  for (const words of many) {
+    const what = words.slice(0, 40);
+    assert.ok(count(`echo ${words}`) <= 1_100, what);
+    for (const role of ["coder", "debugger", "planner"] as const) {
+      for (const command of [`echo ${words}`, `cat < ${words}`, `git status; echo $(ls ${words})`, `sh -c 'cat ${words}'`, `for i in ${words}; do cat $i; done`]) {
+        assert.match(refuse("bash", { command }, { role, folder: WORK }) ?? "", /braces/, `${role} ${command.slice(0, 60)}`);
+      }
+    }
+  }
+  // In quotes they are text.
+  assert.equal(outcome("bash", { command: "echo '{a..z}{a..z}{a..z}'" }), "run");
+});
+
 test("planner: writes its plan; any other file of the project has to be allowed", () => {
   const task = { role: "planner", folder: WORK, plan: "/made-up/state/p1/plan.md" } as const;
   assert.equal(outcome("write", { path: task.plan }, task), "run");

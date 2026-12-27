@@ -203,6 +203,8 @@ interface Command {
   targets: { word: string; writes: boolean }[];
   /** The name of the function that begins here. The commands of its body follow. */
   defines?: string;
+  /** Set when lists in braces stand for more than {@link MOST_WORDS}. Then a word is not written out, and nobody knows what it names. */
+  tooMany?: true;
   /** What stands in its here-documents. */
   texts?: string[];
 }
@@ -236,6 +238,9 @@ const TAG_LISTS = /^(-[lv]|-n\d*|--(list|verify|contains|no-contains|merged|no-m
 
 /** What a shell writes the names of files in the place of: `*`, `?` and `[...]`. Lists in braces are written out before, see `writtenOut`. */
 const WILD = /\*|\?|\[[^\]]*\]/;
+
+/** The most words that are written out of lists in braces that multiply, as in `{a..z}{a..z}`, for all of one text together. */
+const MOST_WORDS = 1_000;
 
 /** The most paths that a word with such a pattern is looked at for. */
 const MOST_MATCHES = 5_000;
@@ -412,15 +417,22 @@ function substitutions(text: string): Command[] {
  * Writes out a list in braces: `src/{a,b}.ts` stands for two words, and `{a..c}` for three. A range of longer numbers stays as it is.
  *
  * @param word - the word; a zero character stands for each brace, which tells them from braces in quotes
- * @returns the words
+ * @param most - how many words lists that multiply may give. One list alone gives no more than its text is long, or a few dozen
+ * @returns the words, and whether lists multiplied; undefined when they would be more, which is known before any of them is made
  */
-function writtenOut(word: string): string[] {
-  const [before, list, ...after] = word.split("\0");
-  if (list === undefined) return [word];
-  const [from, to] = /^\w\.\.\w$/.test(list) ? [list.charCodeAt(0), list.charCodeAt(3)] : [];
-  const range = from !== undefined && to !== undefined && Array.from({ length: Math.abs(to - from) + 1 }, (_each, i) => String.fromCharCode(Math.min(from, to) + i));
-  const each = list.includes(",") ? list.split(",") : range || [`{${list}}`];
-  return each.flatMap((part) => writtenOut(`${before}${part}${after.join("\0")}`));
+// TEST:guard.test.ts[split]
+function writtenOut(word: string, most: number): { words: string[]; multiplied: boolean } | undefined {
+  // Every second part is a list.
+  const parts = word.split("\0").map((part, i) => {
+    if (i % 2 === 0) return [part];
+    if (part.includes(",")) return part.split(",");
+    if (!/^\w\.\.\w$/.test(part)) return [`{${part}}`];
+    const [from, to] = [part.charCodeAt(0), part.charCodeAt(3)];
+    return Array.from({ length: Math.abs(to - from) + 1 }, (_each, at) => String.fromCharCode(Math.min(from, to) + at));
+  });
+  const multiplied = parts.filter((each) => each.length > 1).length > 1;
+  if (multiplied && parts.reduce((count, each) => count * each.length, 1) > most) return undefined;
+  return { words: parts.reduce((words, each) => words.flatMap((start) => each.map((part) => start + part)), [""]), multiplied };
 }
 
 /**
@@ -453,6 +465,8 @@ function splitShell(text: string): Command[] {
   const next = (): Command => ({ words: [], targets: [], patterns: new Set() });
   const commands: Command[] = [next()];
   let word: string | undefined;
+  /** How many words lists that multiply may still give. */
+  let room = MOST_WORDS;
   /** Whether the word has a sign of a pattern outside of quotes. */
   let wild = false;
   /** Set when the next word is the target of a redirection: whether it is written. */
@@ -461,7 +475,10 @@ function splitShell(text: string): Command[] {
   const awaited: { end: string; tabs: boolean; quoted: boolean; command: Command }[] = [];
   const endWord = () => {
     if (word === undefined) return;
-    for (const each of writtenOut(word)) {
+    const written = writtenOut(word, room);
+    if (!written) commands.at(-1)!.tooMany = true;
+    if (written?.multiplied) room -= written.words.length;
+    for (const each of written?.words ?? [word.replaceAll("\0", " ")]) {
       if (wild) commands.at(-1)!.patterns.add(each);
       if (target === undefined) commands.at(-1)!.words.push(each);
       else commands.at(-1)!.targets.push({ word: each, writes: target });
@@ -1431,6 +1448,8 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
   /** The folders that `pushd` remembered. */
   const stack: (string | undefined)[] = [];
   const commands = spelledOut(splitShell(text));
+  // Any of the words could name a key. A question would not help: nobody can look through so many either.
+  if (commands.some(({ tooMany }) => tooMany)) return `The lists in braces stand for more than ${MOST_WORDS} words, too many to check. Use a loop or shorter lists.`;
   // A here-document is text for its program. Only when a shell may get it, it is made of commands.
   const toShell = commands.some(({ words }) => words.some((word, i) => RUNS_TEXT.has(basename(word)) && (word !== "." || i === 0)));
   const kept = keptPaths(work);
