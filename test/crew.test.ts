@@ -587,3 +587,34 @@ test("reopen: one that never came up because its commander was closed does not s
   folder.note({ kind: "reopened", orders: folder.orders().length, at: Date.now() - 10 * 60_000 });
   assert.equal(crew.list()[0]!.state, "gone");
 });
+
+test("free: those that rest come first, then the last closed ones that can come back without a question", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  const limits = { agents: 9, rounds: 3, minutes: 30 };
+  const task = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+  const named = (checks?: string) => crew.free("debugger", r.dir, limits, checks).map((agent) => agent.task);
+  /** Starts an agent that reports and rests since some hours. */
+  const rested = async (role: Role, hours: number, checks?: string) => {
+    const { task: id } = await crew.start({ ...wanted(r, "report", role), limits, ...(checks ? { checks } : {}) });
+    await until(() => task(id).notes().some((note) => note.kind === "rest"));
+    converse(r, task(id));
+    task(id).note({ kind: "rest", why: "report", at: Date.now() - hours * 60 * 60_000 });
+    return id;
+  };
+  await rested("coder", 1);
+  await rested("coder", 1);
+  for (const hours of [5, 2, 3, 4, 60]) await crew.end(await rested("debugger", hours, "c1"));
+  // The fifth rests for more than two days, and only three are named.
+  assert.deepEqual(named(), ["d2", "d3", "d4"]);
+  const open = await rested("debugger", 6, "c2");
+  assert.deepEqual(named(), [open, "d2", "d3", "d4"]);
+  // A debugger belongs to one task.
+  assert.deepEqual(named("c1"), ["d2", "d3", "d4"]);
+  assert.deepEqual(named("c2"), [open]);
+  // One that the user closed or typed to is left alone, and the next one takes its place.
+  task("d2").note({ kind: "reopened", orders: task("d2").orders().length, at: 1 });
+  task("d2").note({ kind: "ended" });
+  task("d4").note({ kind: "user" });
+  assert.deepEqual(named("c1"), ["d3", "d1"]);
+});

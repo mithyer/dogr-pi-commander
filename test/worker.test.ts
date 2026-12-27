@@ -12,6 +12,7 @@ import { sessionsFolder } from "../src/conversation.ts";
 import type { Choice, Role } from "../src/roles.ts";
 import type { SpaceScope } from "../src/scope.ts";
 import { type Note, TaskFolder, tasksPlace } from "../src/tasks.ts";
+import { REFLOG_MARK } from "../src/snapshot.ts";
 import { type Answer, fakeModel } from "./fake-model.ts";
 import { until } from "./fixture.ts";
 
@@ -356,6 +357,33 @@ test("trees: what a debugger changed is noted around its run", async (t) => {
   assert.notEqual(before.tree, after.tree);
   // Written before the rest, so that the commander sees the change together with the news.
   assert.ok(notes.indexOf(after) < notes.findIndex((note) => note.kind === "rest"));
+});
+
+test("others: a commit of somebody else during the run of a debugger is no change of it, one of a script it ran is", async (t) => {
+  const wait: Answer = { tool: "bash", args: { command: "sleep 3" } };
+  // The debugger itself may not commit, but a script of the project that it runs can.
+  const { folder, work, rest } = await agent(t, [wait, DONE, { tool: "bash", args: { command: "./made.sh" } }, DONE], undefined, "debugger");
+  const git = (...words: string[]) => execFileSync("git", words, { cwd: work, encoding: "utf8" });
+  git("init", "--quiet");
+  git("config", "user.name", "made-up");
+  git("config", "user.email", "made-up@example.invalid");
+  writeFileSync(join(work, "made.sh"), "#!/bin/sh\necho b > b.txt\ngit add b.txt\ngit commit -qm made-up\n", { mode: 0o755 });
+  git("add", "-A");
+  git("commit", "-qm", "first");
+  const after = () => folder.notes().filter((note) => note.kind === "after");
+  folder.order({ kind: "instruction", text: "Look." });
+  await until(() => folder.notes().some((note) => note.kind === "busy"));
+  writeFileSync(join(work, "a.txt"), "a");
+  git("add", "a.txt");
+  git("commit", "-qm", "of the user");
+  assert.deepEqual(after(), [], "it still runs");
+  await rest();
+  assert.deepEqual(after()[0]!.files, []);
+  assert.equal(after()[0]!.tree, folder.notes().find((note) => note.kind === "before")!.tree, "nothing is left to check");
+  folder.order({ kind: "instruction", text: "Run the script." });
+  await rest(2);
+  assert.match(git("reflog", "show", "--format=%gs", "-1"), new RegExp(`^${REFLOG_MARK}`));
+  assert.deepEqual(after()[1]!.files, ["b.txt"]);
 });
 
 /** A call that the commander has to allow: a file next to the work folder. */

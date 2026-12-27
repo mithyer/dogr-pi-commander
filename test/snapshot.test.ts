@@ -1,9 +1,10 @@
 import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { changedFiles, changedLines, differences, headTree, insideSubmodules, snapshot } from "../src/snapshot.ts";
+import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, differences, headCommit, headTree, insideSubmodules, ownFiles, snapshot } from "../src/snapshot.ts";
 import { repository } from "./fixture.ts";
 
 test("snapshot: a change of the same size in the second of the last git command is seen", (t) => {
@@ -81,4 +82,68 @@ test("submodule: changes inside of one are named, which a tree does not show", (
   writeFileSync(join(folder, "in side", "a.txt"), "changed\n");
   assert.deepEqual(insideSubmodules(folder), ["in side"]);
   assert.deepEqual(differences(folder, headTree(folder)!, snapshot(folder)!.tree!), []);
+});
+
+test("own: what others committed during a run is left out, everything that may be the agent's stays", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-tree-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { folder, git } = repository(dir);
+  /** Runs git as a program does that the agent started. */
+  const marked = (...words: string[]) =>
+    execFileSync("git", ["-c", "user.name=made-up", "-c", "user.email=made-up@example.invalid", ...words], {
+      ...{ cwd: folder, stdio: "ignore" as const },
+      env: { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: "1", [REFLOG_VAR]: REFLOG_MARK },
+    });
+  const write = (name: string, text: string) => writeFileSync(join(folder, name), text);
+  /** Does something as during a run and names what counts as the agent's. */
+  const during = (work: () => void, written: string[] = []) => {
+    const before = { tree: snapshot(folder)!.tree!, commit: headCommit(folder)! };
+    work();
+    return ownFiles(folder, before, snapshot(folder)!.tree!, written.map((name) => join(folder, name)));
+  };
+  const commit = (run: (...words: string[]) => unknown, name: string, text: string) => {
+    write(name, text);
+    run("add", name);
+    run("commit", "-qm", "made-up");
+  };
+  assert.deepEqual(during(() => {}), []);
+  assert.deepEqual(during(() => commit(git, "b.txt", "1\n")), []);
+  assert.deepEqual(during(() => write("c.txt", "1\n")), ["c.txt"], "nobody committed it");
+  // It was there before the run, so committing it changes nothing.
+  assert.deepEqual(during(() => (git("add", "c.txt"), git("commit", "-qm", "made-up"))), []);
+  assert.deepEqual(during(() => (commit(git, "b.txt", "2\n"), write("b.txt", "3\n"))), ["b.txt"], "it differs from the commit");
+  git("commit", "-qam", "made-up");
+  assert.deepEqual(during(() => (commit(git, "b.txt", "4\n"), write("d.txt", "1\n"))), ["d.txt"]);
+  assert.deepEqual(during(() => commit(git, "b.txt", "5\n"), ["b.txt"]), ["b.txt"], "the agent wrote it, whoever committed it");
+  assert.deepEqual(during(() => commit(marked, "b.txt", "6\n")), ["b.txt"], "the agent committed it");
+  // One command of the agent on the way, and nothing is taken for somebody else's.
+  assert.deepEqual(during(() => (commit(git, "b.txt", "7\n"), commit(marked, "e.txt", "1\n"))), ["b.txt", "e.txt"]);
+  // The log does not tell the way.
+  assert.deepEqual(during(() => (commit(git, "b.txt", "8\n"), git("reflog", "expire", "--expire=now", "--all"))), ["b.txt"]);
+  assert.deepEqual(changedLines(folder, headTree(folder)!, "4b825dc642cb6eb9a060e54bf8d69288fbee4904", ["b.txt"]), [0, 1]);
+});
+
+test("own: a submodule that somebody else moved is not the agent's, committed or not", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-tree-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const { folder, git } = repository(dir);
+  const other = join(dir, "other");
+  mkdirSync(other);
+  git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", repository(other).folder, "sub");
+  git("commit", "-qm", "sub");
+  /** Makes a commit in the submodule, as the agent or as somebody else. */
+  const move = (mark = {}) =>
+    execFileSync("git", ["-c", "user.name=made-up", "-c", "user.email=made-up@example.invalid", "commit", "-q", "--allow-empty", "-m", "made-up"], {
+      cwd: join(folder, "sub"),
+      env: { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: "1", ...mark },
+    });
+  const during = (work: () => void, written: string[] = []) => {
+    const before = { tree: snapshot(folder)!.tree!, commit: headCommit(folder)! };
+    work();
+    return ownFiles(folder, before, snapshot(folder)!.tree!, written);
+  };
+  assert.deepEqual(during(() => move()), []);
+  assert.deepEqual(during(() => (move(), git("commit", "-qam", "pointer"))), []);
+  assert.deepEqual(during(() => move({ [REFLOG_VAR]: REFLOG_MARK })), ["sub"]);
+  assert.deepEqual(during(() => move(), [join(folder, "sub", "x.txt")]), ["sub"], "the agent wrote inside of it");
 });

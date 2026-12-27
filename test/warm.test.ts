@@ -5,7 +5,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { Role } from "../src/roles.ts";
 import { type Report, TaskFolder } from "../src/tasks.ts";
-import { neededSoon } from "../src/warm.ts";
+import { cacheOf, neededSoon } from "../src/warm.ts";
 
 /** The time at which everything in these tests happens. */
 const NOW = Date.now();
@@ -78,4 +78,21 @@ test("nobody: a planner, an agent whose partner is gone, and files that cannot b
   checker.folder.note({ kind: "ended" });
   assert.equal(neededSoon(coder.folder, NOW), false);
   assert.equal(neededSoon(new TaskFolder("/made-up/none"), NOW), false);
+});
+
+test("cacheOf: there for as long as it lives or pi refreshes it, gone afterwards and once the agent is closed", (t) => {
+  const add = space(t);
+  const minutes = (count: number) => NOW + count * 60_000;
+  const coder = add("coder");
+  assert.equal(cacheOf(coder.folder, NOW), undefined, "it works");
+  coder.report("done");
+  assert.equal(cacheOf(coder.folder, NOW), "unknown", "its model does not tell its use");
+  coder.folder.note({ kind: "rest", why: "report", at: NOW, context: 1234 });
+  assert.equal(cacheOf(coder.folder, minutes(4)), "probably there");
+  assert.equal(cacheOf(coder.folder, minutes(6)), "gone", "nobody refreshes it");
+  add("debugger", "c1");
+  assert.equal(cacheOf(coder.folder, minutes(20)), "probably there", "its work is checked");
+  assert.equal(cacheOf(coder.folder, minutes(31)), "gone", "pi stops then");
+  coder.folder.note({ kind: "ended" });
+  assert.equal(cacheOf(coder.folder, NOW), "gone");
 });

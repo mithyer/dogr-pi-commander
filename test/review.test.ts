@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Run, type Work, runsOf, touchedChecks, uncheckedOf, undecidedOf } from "../src/review.ts";
+import { type Run, type Work, runsOf, touchedChecks, uncheckedOf, undecidedOf, commandFor } from "../src/review.ts";
 import type { Task } from "../src/tasks.ts";
 
 /** A run from one made-up tree to another that changed some files. */
@@ -97,4 +97,11 @@ test("undecided: what a coder changed since the last decision, summed over its r
   assert.deepEqual(undecidedOf(coder([]), [5], 0), { task: "c1", files: [], added: 0, removed: 0, unknown: true });
   assert.equal(undecidedOf(coder([]), [5], 5), undefined);
   assert.equal(undecidedOf(coder([]), [], 0), undefined);
+});
+
+test("command: only the files of the change are shown, as far as their names need no quotes", () => {
+  const change = { task: "d1", key: "b", before: "a", after: "b" };
+  assert.equal(commandFor({ ...change, files: ["x/a.ts", "b.md"] }), "git diff a b -- :/x/a.ts :/b.md");
+  assert.equal(commandFor({ ...change, files: ["a.ts", "$(b).ts"] }), "git diff a b");
+  assert.equal(commandFor({ ...change, files: Array(31).fill("a.ts") }), "git diff a b");
 });

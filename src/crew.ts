@@ -8,11 +8,11 @@ import { type Bridge, bridgeFor } from "./antigravity.ts";
 import type { Env } from "./backend.ts";
 import { agentCommand } from "./launch.ts";
 import { pluginsFor } from "./plugins.ts";
-import { type Unchecked, type Work, runsOf, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
+import { type Unchecked, type Work, commandFor, runsOf, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
 import type { Choice, Limits, Role } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
 import { type Note, type Order, type Report, type Rest, type Task, TaskFolder, isFailure, lastInstruction, nextOrder, tasksPlace, type Question, openQuestion, sinceOpened } from "./tasks.ts";
-import { neededSoon } from "./warm.ts";
+import { type CacheState, cacheOf, neededSoon } from "./warm.ts";
 
 /** How long an agent may take to come up, in milliseconds. */
 const START_LIMIT = 30_000;
@@ -30,6 +30,12 @@ const REOPENED =
 
 /** How much of a plan the commander reads, in characters. */
 const LONGEST_PLAN = 30_000;
+
+/** The most closed agents that are named when a new one is wanted: the commander reads all of them. */
+const CLOSED_NAMED = 3;
+
+/** How long ago the last work of a closed agent may be for that, in milliseconds: two days. After that hardly anything goes on with it. */
+const CLOSED_WITHIN = 2 * 24 * 60 * 60_000;
 
 /** How long the files of an agent that is gone are kept, in milliseconds: 30 days. */
 const KEEP = 30 * 24 * 60 * 60_000;
@@ -215,6 +221,16 @@ export interface ReopenWanted {
   models: Choice[];
   /** The limits of the user. */
   limits: Limits;
+  /** A new name for its task, when this is another piece of work. */
+  title?: string;
+}
+
+/** An agent with what tells whether it is the right one for further work. */
+export interface Experienced extends AgentFacts {
+  /** The files it changed so far, from the top of the repository. */
+  files: string[];
+  /** Whether its prompt cache is still there; missing while it works. */
+  cache?: CacheState;
 }
 
 /** The agents of one space. */
@@ -382,7 +398,7 @@ export class Crew {
    * Opens a closed agent again: the same task, with a new pi that goes on with the conversation.
    *
    * @param id - the id of its task
-   * @param wanted - the instruction, the space when the folder is a worktree, the models and the limits
+   * @param wanted - the instruction, the space when the folder is a worktree, the models, the limits, and a new name for the task if any
    * @returns the agent, which is working by then, and in `closed` the id of the one that was closed to make room for it
    * @throws Error when it cannot be opened (see `canReopen`) or when pi does not come up; the task counts as gone then, as before
    */
@@ -390,7 +406,8 @@ export class Crew {
   async reopen(id: string, wanted: ReopenWanted): Promise<AgentFacts & { closed?: string }> {
     this.canReopen(id, wanted.limits);
     const kept = this.#find(id);
-    const { terminal: _, ...task } = kept.task();
+    const { terminal: _, ...before } = kept.task();
+    const task = { ...before, title: wanted.title ?? before.title };
     // Everything that can fail comes before the first change.
     const bridge = bridgeFor(wanted.models, this.#parts.env);
     const plugins = pluginsFor("agents", this.#parts.env).map((plugin) => plugin.folder);
@@ -526,29 +543,51 @@ export class Crew {
   }
 
   /**
-   * Finds the agents that rest and could take further work of a kind: they know the folder, and their cache may still be there.
+   * Finds the agents that could take further work of a kind because they know the folder: those that rest, and the last ones that were
+   * closed and can be opened again.
    *
    * @param role - the role that is needed
    * @param folder - the folder of the work
-   * @returns the agents; none that the user typed to, and no debugger that judges another one's changes
+   * @param limits - the limits of the user
+   * @param checks - the id of the task whose work is to be checked. A debugger belongs to one task, so only its own debuggers fit then
+   * @returns the agents, those that rest first, then the closed ones with the latest first; none that the user typed to or closed, and
+   *   no debugger that judges another one's changes
    */
-  // TEST:extension.test.ts[reuse]
-  free(role: Role, folder: string): AgentFacts[] {
-    return this.list().filter(
-      (agent) => agent.role === role && agent.folder === folder && !agent.reviewer && !agent.userTyped && agent.state !== "working" && agent.state !== "gone",
-    );
+  // TEST:crew.test.ts[free], extension.test.ts[reuse]
+  free(role: Role, folder: string, limits: Limits, checks?: string): AgentFacts[] {
+    const known = TaskFolder.all(this.#place)
+      .map(factsOfTask)
+      .filter(
+        (agent) =>
+          agent.role === role && agent.folder === folder && !agent.reviewer && !agent.userTyped && agent.state !== "working" && (!checks || agent.checks === checks),
+      );
+    /** Whether a closed agent can come back without a question to the user, who may have closed it on purpose. */
+    const returns = ({ task }: AgentFacts) => {
+      try {
+        return this.canReopen(task, limits) !== "user";
+      } catch {
+        return false;
+      }
+    };
+    const closed = known
+      .filter((agent) => agent.state === "gone" && Date.now() - (agent.rested ?? 0) < CLOSED_WITHIN && returns(agent))
+      .sort((a, b) => b.rested! - a.rested!)
+      .slice(0, CLOSED_NAMED);
+    return [...known.filter((agent) => agent.state !== "gone"), ...closed];
   }
 
   /**
-   * Names the files an agent changed, which tells best what it knows.
+   * Adds to an agent what tells whether it is the right one for further work.
    *
-   * @param id - the id of its task
-   * @returns the files, each once; none when git could not tell
+   * @param agent - the agent
+   * @returns the agent with the files it changed, which tell best what it knows, and the state of its prompt cache
    */
   // TEST:extension.test.ts[reuse]
-  filesOf(id: string): string[] {
-    const kept = this.#find(id);
-    return [...new Set(runsOf(kept.notes(), kept.orders()).flatMap((run) => run.files))];
+  experienced(agent: AgentFacts): Experienced {
+    const kept = this.#find(agent.task);
+    const files = [...new Set(runsOf(kept.notes(), kept.orders()).flatMap((run) => run.files))];
+    const cache = cacheOf(kept);
+    return { ...agent, files, ...(cache ? { cache } : {}) };
   }
 
   /** @returns every agent that is still there, and those that went without the commander knowing yet */
@@ -891,7 +930,7 @@ export class Crew {
   ): Promise<{ text: string; reviews?: string[] }> {
     if (reviewer) {
       const changes = this.unchecked(folder).filter((change) => change.task === checks && change.after);
-      const commands = changes.map(({ before, after }) => `git diff ${before} ${after}`);
+      const commands = changes.map(commandFor);
       const text = changes.length ? `${instruction}\n\nThe changes to judge, as git shows them:\n${commands.join("\n")}` : instruction;
       return { text, reviews: changes.map(({ key }) => key) };
     }

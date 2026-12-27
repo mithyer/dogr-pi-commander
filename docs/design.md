@@ -443,9 +443,9 @@ kept outside the repository.
 | `pane_read` | Reads the last questions and answers of a pi in a pane of the user, after the user agreed | `shell resume-args`, pi's session file | yes |
 | `task_report` | Reads the last report of a task, the plan of a planner, what it changed with permission, and the refused tool calls | the worker's log and the plan file | yes |
 | `review_skip` | Leaves out the check of a coder's change and shows the user why (section 4). For a debugger's change the user is asked | the task files | yes |
-| `agent_start` | Starts the pi of a role with a task and the models of that role. While an agent of that role rests in the folder it names it instead, until `fresh` says why it does not fit (section 7) | `shell run`; before it fixed git commands that read; `git commit` of the files shown, only when the user presses that button (section 7) | yes |
+| `agent_start` | Starts the pi of a role with a task and the models of that role. While an agent of that role rests in the folder, or was closed there not long ago, it names it instead, until `fresh` says why it does not fit (section 7) | `shell run`; before it fixed git commands that read; `git commit` of the files shown, only when the user presses that button (section 7) | yes |
 | `agent_send` | Gives an instruction to one of its agents, with a new title when it is another piece of work | the worker extension | yes |
-| `agent_reopen` | Opens a closed agent again under its task, with its conversation (below) | `shell run`; the kept conversation is moved back | yes |
+| `agent_reopen` | Opens a closed agent again under its task, with its conversation (below), and with a new title when it is another piece of work | `shell run`; the kept conversation is moved back | yes |
 | `agent_answer` | Allows or refuses one tool call of an agent that waits (section 8) | the worker extension | yes |
 | `agent_stop` | Interrupts or ends one of its agents | the worker extension; `shell kill` when it does not react | yes |
 | `project_facts` | Fixed read-only git questions: status, and the commits with their files, since a task began if wanted. A long answer is cut and says so | `shell exec` | yes |
@@ -572,6 +572,7 @@ the choice of the agent that is closed take both words the same way (`isFailure`
 | Point | Rule |
 |---|---|
 | What was changed | Plain code, not the agent. The worker extension writes the files of the checkout as a git tree before and after every run of a coder or debugger (a copy of the index, so the user's stays) and notes the files that differ. |
+| What others changed meanwhile | What somebody else committed during the run of a debugger does not count as its change (added in 0.9.23, `ownFiles` in `src/snapshot.ts`). Before, five of ten checks in one space had a second debugger judge commits of the user. The commands of an agent carry a mark that git writes into its log (`GIT_REFLOG_ACTION`), because the name in a commit is the same for everybody. One marked step on the way, a log that does not tell the way, or a file the debugger wrote with a tool of pi, and the change counts as its own. |
 | What needs a check | Every change of a debugger that no other debugger passed. A reviewer passes it by reporting `done` in a run that left the files as they were. A change that was taken back again is nothing. |
 | What is not known | A run that was cut off, or one git could not read, counts as unchecked. |
 | The second debugger | Started with `checks` naming the first. It has no tool that edits files and gets the exact `git diff` commands. Its models are `B` first, then `A` (see "Model templates and places"), and the model of the first one and of the coder come last. |
@@ -581,9 +582,10 @@ the choice of the agent that is closed take both words the same way (`isFailure`
 | No git | A debugger could not be held to anything, so it gets no tool that edits files. |
 
 What this does not catch: the trees do not hold uncommitted changes inside a submodule or files git ignores, so a debugger's change there
-goes unseen; a shell command can change them as well. Writing a tree leaves unused objects of the new files in the repository until git
-removes them. The user's work in the same folder during a run of a debugger looks like the debugger's, which only asks for one check too
-many.
+goes unseen; a shell command can change them as well. A file that it writes with a shell command and that somebody else commits as it is
+during the same run counts as theirs. Writing a tree leaves unused objects of the new files in the repository until git
+removes them. What the user changes in the same folder during a run of a debugger and does not commit looks like the debugger's, which only asks
+for one check too many.
 
 ### Checking a coder's change (asked)
 
@@ -692,9 +694,19 @@ related: an agent rests with 130,000 to 190,000 tokens, and every further call r
 
 (An estimate for 30 to 100 calls with the prices of Claude 5.6.) So:
 
-- **The model chooses, plain code reminds it.** `agent_start` starts nothing while an agent of that role rests in the folder and lists it
-  with its goal, the files it changed, the minutes it rests and the size of its conversation (`space_status` shows the same). The model
-  then uses `agent_send`, or starts again with the reason in `fresh`. The size is missing for models of Antigravity, which report none.
+- **The model chooses, plain code reminds it.** `agent_start` starts nothing while an agent of that role is known in the folder and lists it
+  with its goal, the files it changed, the minutes it rests, the size of its conversation and the state of its prompt cache
+  (`space_status` shows the same for the open ones). The model then uses `agent_send` or `agent_reopen`, or starts again with the reason in
+  `fresh`. The size is missing for models of Antigravity, which report none; their cache is `unknown`.
+- **Closed agents are named too** (asked, 2026-12-27): the last three that worked within two days, whose conversation is still there and
+  which the user neither closed nor typed to. Before, a debugger that knew the code was closed for room, and an hour later a new one was
+  started because only open agents were named.
+- **The rule for the model** follows the table: with the cache still there the same matter or the same code is reason enough; with the
+  cache gone only the same matter is, and not for a small piece of work above 200,000 tokens. Paying for a conversation anew cost $0.5 to
+  $1.3 in ten recorded cases (90,000 to 250,000 tokens). It is advice and holds nothing back, because plain code cannot tell what is related.
+- **Whether the cache is there** (`cacheOf` in `src/warm.ts`): for five minutes, and for 30 while the refresh of section 3 goes on. In the
+  records of agents all 11 breaks of up to 30 minutes read at least 93% from the cache, and of 15 longer ones 14 read nothing and one 9%.
+- **A debugger is named only for the task it checks**, because the decision about a check is kept with that task.
 - **Who judges the change of a debugger is always new:** it is worth something because it saw nothing of the work before.
 - **Agents stay open after their work.** When the limit is reached, plain code closes the one that rests longest among those that are
   surely done: it reported `done`, the commander was told, nothing about it waits for a decision or a correction, and the user did not

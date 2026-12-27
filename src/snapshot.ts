@@ -3,12 +3,24 @@
 // Changes inside a submodule that are not committed there are not part of a tree and are not seen.
 
 import { execFileSync } from "node:child_process";
-import { copyFileSync, existsSync, mkdtempSync, rmSync, statSync, utimesSync } from "node:fs";
+import { copyFileSync, existsSync, mkdtempSync, realpathSync, rmSync, statSync, utimesSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join, resolve } from "node:path";
+import { basename, dirname, join, resolve } from "node:path";
 
 /** How long one git command may take, in milliseconds. */
 const LIMIT = 60_000;
+
+/**
+ * The variable whose value git writes in front of what it did, into its log of what was checked out (`git reflog`). Every program that an
+ * agent starts inherits it, so the commits of an agent can be told from those of everybody else, whose name is the same.
+ */
+export const REFLOG_VAR = "GIT_REFLOG_ACTION";
+
+/** The value of {@link REFLOG_VAR} for an agent. */
+export const REFLOG_MARK = "dgrm agent";
+
+/** The mode of a submodule in a tree. */
+const SUBMODULE = "160000 ";
 
 /** The most one git command may print, in bytes. */
 const LARGEST = 16 * 1024 * 1024;
@@ -74,13 +86,15 @@ export function snapshot(folder: string): { tree?: string } | undefined {
  * @param folder - a folder in the checkout
  * @param before - the first tree
  * @param after - the second one
+ * @param files - the files to look at, from the top of the repository; all when left out
  * @returns the lines added and removed, those of binary files not counted; nothing when git cannot tell
  */
-// TEST:snapshot.test.ts[snapshot]
-export function changedLines(folder: string, before: string, after: string): [number, number] | undefined {
+// TEST:snapshot.test.ts[snapshot, own]
+export function changedLines(folder: string, before: string, after: string, files: string[] = []): [number, number] | undefined {
   try {
     const sum: [number, number] = [0, 0];
-    const counted = git(folder, ["diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", before, after]);
+    const only = files.length ? ["--", ...files.map((file) => `:(top,literal)${file}`)] : [];
+    const counted = git(folder, ["diff", "--numstat", "--no-renames", "--no-ext-diff", "--no-textconv", before, after, ...only]);
     for (const line of counted.split("\n").filter(Boolean)) {
       // git writes "-" for both counts of a binary file.
       const [added, removed] = line.split("\t");
@@ -179,4 +193,84 @@ export function insideSubmodules(folder: string): string[] {
   } catch {
     return [];
   }
+}
+
+/**
+ * Names the commit that is checked out.
+ *
+ * @param folder - a folder in the checkout
+ * @returns the commit; nothing in a repository without one, or when git cannot tell
+ */
+// TEST:snapshot.test.ts[own]
+export function headCommit(folder: string): string | undefined {
+  try {
+    return git(folder, ["rev-parse", "--verify", "--quiet", "HEAD^{commit}"]).trim();
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Tells whether a checkout went from one commit to another without any command of an agent.
+ *
+ * @param folder - a folder in the checkout
+ * @param from - the earlier commit
+ * @param to - the later one
+ * @returns false as well when the log of git does not tell the whole way
+ */
+function movedByOthers(folder: string, from: string, to: string): boolean {
+  try {
+    // The newest first. An entry names the commit that was checked out by it.
+    const log = git(folder, ["reflog", "show", "--format=%H %gs", "HEAD"]).split("\n");
+    const end = log.findIndex((entry) => entry.startsWith(to));
+    const start = log.findIndex((entry, at) => at > end && entry.startsWith(from));
+    return end >= 0 && start > end && log.slice(end, start).every((entry) => !entry.slice(to.length + 1).startsWith(REFLOG_MARK));
+  } catch {
+    return false;
+  }
+}
+
+/**
+ * Names the files that an agent may have changed in a run: those that differ, without what others committed meanwhile. Whatever is not
+ * surely somebody else's stays in the list, so a change of the agent is not lost: what others changed and did not commit, everything
+ * once the agent used a command of git that moves the checkout, and a file that it wrote with a tool of pi. One gap is left: a file that
+ * the agent wrote with a shell command and somebody else committed as it was during the same run counts as theirs.
+ *
+ * @param folder - a folder in the checkout
+ * @param before - the tree and the commit before the run
+ * @param after - the tree after it
+ * @param written - the files that the agent wrote with a tool of pi, as absolute paths
+ * @returns the files, from the top of the repository; nothing when git cannot tell what differs
+ */
+// TEST:snapshot.test.ts[own], worker.test.ts[others]
+export function ownFiles(folder: string, before: { tree: string; commit?: string }, after: string, written: Iterable<string>): string[] | undefined {
+  const all = differences(folder, before.tree, after);
+  if (!all?.length) return all && [];
+  let top: string;
+  try {
+    top = realpathSync(git(folder, ["rev-parse", "--show-toplevel"]).replace(/\n$/, ""));
+  } catch {
+    return all.map(({ path }) => path);
+  }
+  /** The files the agent wrote. A temporary folder of macOS has two names, so the folder is asked for its real one. */
+  const wrote = [...written].map((path) => {
+    try {
+      return join(realpathSync(dirname(path)), basename(path));
+    } catch {
+      return path;
+    }
+  });
+  const now = headCommit(folder);
+  const others = before.commit !== undefined && now !== undefined && now !== before.commit && movedByOthers(folder, before.commit, now);
+  /** What the commits of others made of each file. */
+  const committed = new Map((others ? differences(folder, before.commit!, now!) : undefined)?.map(({ path, after }) => [path, after]));
+  const own = all.filter((each) => {
+    const place = join(top, each.path);
+    if (wrote.some((path) => path === place || path.startsWith(`${place}/`))) return true;
+    if (committed.get(each.path) === each.after) return false;
+    // A submodule differs as soon as another commit is checked out in it. It has a log of its own.
+    if (!each.before.startsWith(SUBMODULE) || !each.after.startsWith(SUBMODULE)) return true;
+    return !movedByOthers(place, each.before.slice(SUBMODULE.length), each.after.slice(SUBMODULE.length));
+  });
+  return own.map(({ path }) => path);
 }

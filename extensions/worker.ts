@@ -6,11 +6,11 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { isAntigravity } from "../src/antigravity.ts";
 import { prepareRequests } from "../src/cache.ts";
 import { FROM_COMMANDER } from "../src/conversation.ts";
-import { agentTools, judge } from "../src/guard.ts";
+import { absolute, agentTools, judge } from "../src/guard.ts";
 import { installedPlugins, judgePlugin, pluginOf } from "../src/plugins.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
 import { purposeIn } from "../src/purpose.ts";
-import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
+import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, headCommit, ownFiles, snapshot } from "../src/snapshot.ts";
 import { type Answer, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder, owesReport } from "../src/tasks.ts";
 import { useVersion } from "../src/version.ts";
 import { neededSoon } from "../src/warm.ts";
@@ -130,6 +130,10 @@ export default function worker(pi: ExtensionAPI): void {
   let settling = false;
   /** The files of the folder as they were before the run on an instruction, until that run is over. */
   let before: { tree?: string } | undefined;
+  /** The commit that was checked out then. */
+  let commit: string | undefined;
+  /** The files that the agent wrote with a tool of pi in that run, as absolute paths. */
+  const written = new Set<string>();
   /** The calls of a planner that were allowed to change files and are not over yet. */
   const changing = new Set<string>();
   /** Ends a wait for an answer without one. */
@@ -221,8 +225,22 @@ export default function worker(pi: ExtensionAPI): void {
   const lookBefore = () => {
     // A planner writes only its plan, which lies outside of the project. What it is allowed to change is noted call by call.
     before = task.role === "planner" ? undefined : snapshot(task.folder);
+    commit = before && headCommit(task.folder);
+    written.clear();
     if (before) folder.note({ kind: "before", ...before, at: Date.now() });
   };
+
+  /**
+   * Finds the files that a run changed. For a debugger what others committed meanwhile is left out: a second debugger would have to
+   * judge it, although the first one changed nothing. For the others it is only told what changed, so there everything counts.
+   *
+   * @param tree - the tree before the run
+   * @param after - the tree after it
+   * @returns the files; nothing when git cannot tell
+   */
+  // TEST:worker.test.ts[trees, others]
+  const filesOf = (tree: string, after: string): string[] | undefined =>
+    task.role === "debugger" ? ownFiles(task.folder, { tree, ...(commit ? { commit } : {}) }, after, written) : changedFiles(task.folder, tree, after);
 
   /**
    * Notes what the run changed.
@@ -234,9 +252,11 @@ export default function worker(pi: ExtensionAPI): void {
     const { tree } = before;
     before = undefined;
     const after = ran ? snapshot(task.folder)?.tree : tree;
-    const files = tree && after ? changedFiles(task.folder, tree, after) : undefined;
-    const lines = files?.length ? changedLines(task.folder, tree!, after!) : undefined;
-    folder.note({ kind: "after", ...(files ? { tree: after!, files } : {}), ...(lines ? { lines } : {}), at: Date.now() });
+    const files = tree && after ? filesOf(tree, after) : undefined;
+    const lines = files?.length ? changedLines(task.folder, tree!, after!, files) : undefined;
+    // Two different trees count as a change. When nothing in between is the agent's, the first one stands for both.
+    const end = task.role === "debugger" && !files?.length ? tree : after;
+    folder.note({ kind: "after", ...(files ? { tree: end!, files } : {}), ...(lines ? { lines } : {}), at: Date.now() });
   };
 
   /**
@@ -335,6 +355,8 @@ export default function worker(pi: ExtensionAPI): void {
 
   // The files of this version stay while the agent runs, whatever version the commander changes to.
   useVersion();
+  // Only for a debugger, because only there it matters who committed: `git checkout -` cannot find the branch before a marked step.
+  if (task.role === "debugger") process.env[REFLOG_VAR] = REFLOG_MARK;
 
   pi.on("session_start", async (event, ctx) => {
     const session = ctx.sessionManager.getSessionFile();
@@ -452,6 +474,7 @@ export default function worker(pi: ExtensionAPI): void {
 
   pi.on("tool_call", async (event, ctx) => {
     const input = event.input as Record<string, unknown>;
+    if (event.toolName === "write" || event.toolName === "edit") written.add(absolute(String(input.path ?? ""), task.folder));
     // The files of the commander for all spaces lie two folders above the one of this task.
     const state = dirname(dirname(folder.path));
     const work = { ...task, state, pi: process.env.PI_CODING_AGENT_DIR };

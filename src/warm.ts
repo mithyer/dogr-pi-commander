@@ -10,6 +10,12 @@ import { type Report, TaskFolder, isFailure } from "./tasks.ts";
 /** How long the commander gets to read a report and to pass it on, in milliseconds: as long as the usual cache lives. */
 const PASS_ON = 5 * 60_000;
 
+/** How long pi goes on repeating the last request without a real one, in milliseconds. */
+const KEPT_UP = 30 * 60_000;
+
+/** Whether the prompt cache of an agent that does not work is still there, as far as plain code can tell. */
+export type CacheState = "probably there" | "gone" | "unknown";
+
 /**
  * Finds what an agent claimed last.
  *
@@ -47,4 +53,24 @@ export function neededSoon(folder: TaskFolder, now = Date.now()): boolean {
   } catch {
     return false;
   }
+}
+
+/**
+ * Tells whether the prompt cache of an agent is probably still there. When it is gone, the next request pays for the whole conversation
+ * at the full price once more, so the commander has to know it when it chooses between this agent and a new one.
+ *
+ * @param folder - the files of its task
+ * @param now - the present time, in milliseconds
+ * @returns the state, or nothing while the agent works
+ */
+// TEST:warm.test.ts[cacheOf]
+export function cacheOf(folder: TaskFolder, now = Date.now()): CacheState | undefined {
+  const { state, rested, context } = factsOfTask(folder);
+  if (state === "working") return undefined;
+  // Nobody refreshes it any more, and the one that is closed for room is the one that rests longest.
+  if (state === "gone") return "gone";
+  // A model that does not tell its use does not tell about its cache either (those of Antigravity).
+  if (context === undefined || rested === undefined) return "unknown";
+  const rests = now - rested;
+  return rests < PASS_ON || (rests < KEPT_UP && neededSoon(folder, now)) ? "probably there" : "gone";
 }

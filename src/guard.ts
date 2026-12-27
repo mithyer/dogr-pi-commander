@@ -304,7 +304,7 @@ function gitData(path: string, folder: string): boolean {
  * @param base - the folder a relative path starts from
  * @returns the absolute path
  */
-function absolute(path: string, base: string): string {
+export function absolute(path: string, base: string): string {
   if (path.startsWith("file://")) return fileURLToPath(path);
   if (path === "~" || path.startsWith("~/")) return join(homedir(), path.slice(1));
   return resolve(base, path);

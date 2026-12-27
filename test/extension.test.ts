@@ -865,9 +865,10 @@ test("reuse: a resting agent of the same role is offered before a new one starts
   await until(() => folder.notes().some((note) => note.kind === "rest"));
   folder.note({ kind: "rest", why: "report", at: Date.now(), context: 1234 });
   const offered = await start("coder", "report");
-  assert.match(offered, /^Not started: 1 coder\(s\) of yours rest in /);
-  assert.match(offered, /"task":"c1","goal":"made-up","restsMinutes":0,"contextTokens":1234/);
-  assert.match(await call("space_status"), /"contextTokens":1234/);
+  assert.match(offered, /^Not started: 1 earlier coder\(s\) of yours know /);
+  assert.match(offered, /"task":"c1","goal":"made-up","restsMinutes":0,"contextTokens":1234,"cache":"probably there"/);
+  assert.match(offered, /say in fresh why\.$/);
+  assert.match(await call("space_status"), /"contextTokens":1234,"cache":"probably there"/);
   // Another role is not offered it.
   assert.match(await start("planner", "report"), /^Started planner p1/);
   // The same agent goes on under a new name.
@@ -875,4 +876,14 @@ test("reuse: a resting agent of the same role is offered before a new one starts
   assert.equal(folder.task().title, "another piece");
   await until(() => folder.notes().filter((note) => note.kind === "report").length === 2);
   assert.match(await start("coder", "report", { fresh: "nothing in common" }), /^Started coder c2/);
+  // A closed one is named, too: its conversation is kept, but its cache is gone.
+  const session = join(r.dir, "one.jsonl");
+  writeFileSync(session, "made-up");
+  folder.note({ ...folder.notes().find((note) => note.kind === "started")!, session });
+  folder.note({ kind: "rest", why: "report", at: Date.now(), context: 1234 });
+  await call("agent_stop", { task: "c1", end: true });
+  const closed = await start("coder", "report");
+  assert.match(closed, /"task":"c1","goal":"another piece","closed":true,"restsMinutes":0,"contextTokens":1234,"cache":"gone"/);
+  assert.match(await call("agent_reopen", { task: "c1", instruction: "report", title: "a third piece" }), /^Opened coder c1 again/);
+  assert.equal(folder.task().title, "a third piece");
 });

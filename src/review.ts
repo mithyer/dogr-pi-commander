@@ -3,6 +3,12 @@
 
 import type { Note, Order, Report, Task } from "./tasks.ts";
 
+/** A name of a file that a line to a model may hold: path characters only, so that none reads like a sentence or needs quotes in a shell. */
+export const PLAIN_NAME = /^[\w@./+-]{1,80}$/;
+
+/** The most files that are named in a command for a debugger. */
+const NAMED_IN_COMMAND = 30;
+
 /** One run of an agent for the commander, in a folder under git. */
 export interface Run {
   /** The tree before it; missing when git could not tell. */
@@ -126,6 +132,19 @@ export function uncheckedOf(author: Work, reviewers: Work[]): Unchecked[] {
     }
   }
   return found.filter(({ key, before, after }) => !passed.has(key) && (!after || before !== after));
+}
+
+/**
+ * Writes the command of git that shows a change. Between its two trees others may have committed something, so the files are named.
+ *
+ * @param change - the change
+ * @returns the command, for all that differs when there are many files or a name would need quotes
+ */
+// TEST:review.test.ts[command], crew.test.ts[review]
+export function commandFor({ before, after, files }: Unchecked): string {
+  const plain = files.length > 0 && files.length <= NAMED_IN_COMMAND && files.every((file) => PLAIN_NAME.test(file));
+  // ":/" makes git read the name from the top of the repository, wherever the agent works.
+  return [`git diff ${before} ${after}`, ...(plain ? ["--", ...files.map((file) => `:/${file}`)] : [])].join(" ");
 }
 
 /**

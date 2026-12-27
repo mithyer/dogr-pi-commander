@@ -9,7 +9,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { keepCache, prepareRequests } from "../src/cache.ts";
 import { holdsSpace } from "../src/claim.ts";
 import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, usualAgentDir } from "../src/conversation.ts";
-import { type AgentFacts, Crew, type News } from "../src/crew.ts";
+import { type AgentFacts, Crew, type Experienced, type News } from "../src/crew.ts";
 import type { Undecided } from "../src/review.ts";
 import { within } from "../src/guard.ts";
 import { RENEWED_VAR, STOP_ALL, takeOver } from "../src/launch.ts";
@@ -20,6 +20,7 @@ import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
 import { purpose, purposeIn } from "../src/purpose.ts";
 import { ASK_PARAMETERS, ASK_USER, checkQuestions } from "../src/questions.ts";
 import { FAILURES, LEAVE, NOT_READ, YES, isAlone } from "../src/unattended.ts";
+import { PLAIN_NAME } from "../src/review.ts";
 import { type Choice, ROLES, type Role, debuggerIncomplete, distinct, isModelName, orderFor, readSettings, settingsFile, settingsText, writeSettings } from "../src/roles.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
 import { differences, snapshot } from "../src/snapshot.ts";
@@ -88,9 +89,6 @@ function messageOf(message: string): string {
 /** The most file names that a line about a change holds. */
 const NAMED_FILES = 8;
 
-/** A name of a file that a line to the model may hold: path characters only, so that none reads like a sentence. */
-const PLAIN_NAME = /^[\w@./+-]{1,80}$/;
-
 /** The longest call of a plugin's tool that is put to the user; a longer one could hide its end. */
 const LONGEST_CALL = 4_000;
 
@@ -142,7 +140,7 @@ const NEWS_TEXT: Record<AgentFacts["state"], string> = {
  * @returns the text, one JSON object per pane, so that a text a program chose cannot look like a line of ours
  */
 // TEST:extension.test.ts[describe]
-export function describe(name: string, panes: PaneFacts[], agents: Experienced[] = []): string {
+export function describe(name: string, panes: PaneFacts[], agents: (AgentFacts & Partial<Experienced>)[] = []): string {
   const lines = panes.map((pane) => {
     const agent = agents.find((each) => each.terminal === pane.terminal);
     // For an agent of ours the worker extension knows the state better than the backend.
@@ -163,21 +161,32 @@ function namedFiles(files: string[]): { plain: string[]; more: number } {
   return { plain, more: files.length - plain.length };
 }
 
-/** An agent with the files it changed so far. */
-type Experienced = AgentFacts & { files?: string[] };
+/**
+ * Stands below the agents that are named instead of starting a new one. The amounts come from recorded sessions and the prices of Claude
+ * 5.6 (`docs/design.md`, section 7).
+ */
+// TEST:extension.test.ts[reuse]
+const REUSE = [
+  "Take one of them when this work goes on with the same matter as its goal: with agent_send, or with agent_reopen when it is closed.",
+  'While its cache is "probably there", work on the same code is reason enough.',
+  "When the cache is gone, its whole conversation (contextTokens) is paid for at the full price once more: then take it for the same matter only, and not for a small piece of work when contextTokens is above 200000.",
+  "Otherwise call agent_start again and say in fresh why.",
+].join(" ");
 
 /**
  * Tells what the model needs to choose between an agent that is already there and a new one.
  *
  * @param agent - the agent
- * @returns how long it rests, how much it reads again with every call, and what it changed, as far as that is known
+ * @returns how long it rests, how much it reads again with every call, whether the cache for that is still there, and what it changed, as
+ *   far as that is known
  */
 // TEST:extension.test.ts[reuse]
-function experience({ rested, context, files = [] }: Experienced): object {
+function experience({ rested, context, cache, files = [] }: AgentFacts & Partial<Experienced>): object {
   const { plain, more } = namedFiles(files);
   return {
     ...(rested ? { restsMinutes: Math.max(0, Math.round((Date.now() - rested) / 60_000)) } : {}),
     ...(context ? { contextTokens: context } : {}),
+    ...(cache ? { cache } : {}),
     ...(files.length ? { changed: plain, ...(more ? { more } : {}) } : {}),
   };
 }
@@ -843,7 +852,7 @@ export default function commander(pi: ExtensionAPI): void {
         if (!branches.has(agent.folder)) branches.set(agent.folder, (await scope.folderFacts(agent.folder).catch(() => undefined))?.branch);
       }
       return [
-        ...[describe(name, panes, crew.list().map((agent) => ({ ...agent, files: crew.filesOf(agent.task) }))), ""],
+        ...[describe(name, panes, crew.list().map((agent) => crew.experienced(agent))), ""],
         ...describeNear(near.map((other) => ({ ...other, branch: branches.get(other.agent.folder) }))),
         ...(made.length ? ["Worktrees you made:", ...made, ""] : []),
         settingsText(readSettings(file), own(ctx)[0]?.model ?? "no model"),
@@ -901,8 +910,8 @@ export default function commander(pi: ExtensionAPI): void {
       fresh: {
         type: "string",
         description:
-          "Only when an agent of this role already rests in that folder: why this work needs a new one. For example, it has nothing to do " +
-          "with what that agent knows, or both have to work at the same time",
+          "Only after a start was refused because you have earlier agents of this role in that folder: why this work needs a new one. For " +
+          "example, it has nothing to do with what they know, their cache is gone and only part of it is related, or both have to work at the same time",
       },
     },
     async (parts, params, ctx) => {
@@ -932,14 +941,13 @@ export default function commander(pi: ExtensionAPI): void {
       const { folder, tree } = placeOf(parts, params, ctx.cwd);
       crew.room(role, folder, limits, checks);
       // Said by plain code, because the model forgets who is there. Who judges a debugger's changes is always somebody new.
-      const free = checked?.role === "debugger" || params.fresh?.trim() ? [] : crew.free(role, folder);
+      const free = checked?.role === "debugger" || params.fresh?.trim() ? [] : crew.free(role, folder, limits, checks);
       if (free.length) {
-        const known = free.map((agent) => JSON.stringify({ task: agent.task, goal: oneLine(agent.title), ...experience({ ...agent, files: crew.filesOf(agent.task) }) }));
-        return [
-          `Not started: ${free.length} ${role}(s) of yours rest in ${folder}, as data:`,
-          ...known,
-          "When one of them worked on the same goal or the same code, give it this work with agent_send. Otherwise call agent_start again and say in fresh why.",
-        ].join("\n");
+        const known = free.map((agent) => {
+          const closed = agent.state === "gone" ? { closed: true } : {};
+          return JSON.stringify({ task: agent.task, goal: oneLine(agent.title), ...closed, ...experience(crew.experienced(agent)) });
+        });
+        return [`Not started: ${free.length} earlier ${role}(s) of yours know ${folder}, as data:`, ...known, REUSE].join("\n");
       }
       const about = purpose(`start a ${role}: ${title}`, params.plan, params.saw);
       const ask = asking(ctx, about);
@@ -1252,9 +1260,14 @@ export default function commander(pi: ExtensionAPI): void {
   tool(
     "agent_reopen",
     "Opens one of your agents again whose pi was closed or crashed. It goes on with its own conversation, under the same task, so it " +
-      "knows what it did. Use it when the rest of its work or a correction needs that; for new work start a new agent. When you did not " +
+      "knows what it did. Use it when the rest of its work, a correction or the next step of the same matter needs that; for anything else start a new agent. When you did not " +
       "close it yourself, the user is asked first. It works on its own afterwards; you are woken when it needs you.",
-    { ...card, task, instruction: { type: "string", description: "What it does now. It is told that it was closed and has to look at what changed" } },
+    {
+      ...card,
+      task,
+      instruction: { type: "string", description: "What it does now. It is told that it was closed and has to look at what changed" },
+      title: { type: "string", description: "A new short name for its tab, only when this is another piece of work than before" },
+    },
     async (parts, params, ctx) => {
       const { scope, crew } = parts;
       const { limits } = readSettings(file);
@@ -1287,7 +1300,11 @@ export default function commander(pi: ExtensionAPI): void {
       if (role !== "planner" && !(await mayShare(scope, folder, ask))) {
         return `Not opened: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
       }
-      const now = await crew.reopen(agent.task, { instruction: params.instruction, models, limits, ...(tree ? { space: tree.space } : {}) });
+      const now = await crew.reopen(agent.task, {
+        ...{ instruction: params.instruction, models, limits },
+        ...(tree ? { space: tree.space } : {}),
+        ...(params.title ? { title: params.title } : {}),
+      });
       wentOn();
       const git = await scope.folderFacts(folder);
       return [

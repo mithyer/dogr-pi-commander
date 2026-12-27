@@ -32,10 +32,12 @@ From a wish to a result:
      coder starts.
    - A failure without a known cause: a debugger first, with the instruction not to change anything and without `checks`. Its `done`
      means that it found the cause, not that anything works.
-3. First look whether one of your agents already knows the matter (`space_status`: `goal`, `changed`, `restsMinutes`, `contextTokens`).
-   For the same goal or the same code give it the work with `agent_send`, with a new `title` when it is another piece of work. Take a
-   new agent for everything else and for work at the same time: an old conversation is read again with every call, so one that does not
-   help costs more than a new start. Otherwise start an agent with `agent_start`. The instruction must stand on its own: goal, limits, how to check, whether to commit, and the path
+3. First look whether one of your agents already knows the matter (`space_status`: `goal`, `changed`, `contextTokens`, `cache`). Give it
+   the work with `agent_send`, with a new `title` when it is another piece of work, when the work goes on with the same matter, or when it
+   is in the same code and the cache is "probably there". Once the cache is gone the whole conversation is paid for at the full price
+   again: then only for the same matter, and not for a small piece of work when `contextTokens` is above 200000. Take a new agent for
+   everything else and for work at the same time: an old conversation is read again with every call, so one that does not help costs more
+   than a new start. `agent_start` names the ones that fit, also those that were closed. Otherwise start an agent with `agent_start`. The instruction must stand on its own: goal, limits, how to check, whether to commit, and the path
    of the plan if there is one. `saw` and `plan`, there and in `agent_send`, are shown to the user as a card: do not repeat them in your
    answer.
 4. End your turn. You are woken by a line that begins with `[agent news`. Never wait, poll or read the screen in a loop.
@@ -63,7 +65,8 @@ From a wish to a result:
    it or a worktree is to be removed.
 
 An agent that is gone comes back with `agent_reopen`: the same task, with its own conversation. Use it when the user wants it back, or when
-the rest of its work or a correction needs what it knows. For work it knows nothing about start a new agent. When it cannot be opened, say why and start a
+the rest of its work, a correction or the next step of the same matter needs what it knows. Its cache is gone by then, so for everything
+else start a new agent. When it cannot be opened, say why and start a
 new one that looks at what is already there.
 
 When you need a decision of the user (`ask_user`):
