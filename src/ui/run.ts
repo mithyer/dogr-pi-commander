@@ -7,8 +7,9 @@ import { type Terminal, formatProgramResume, formatProgramResumeClear, takeProgr
 import { findBridge } from "../antigravity.ts";
 import { conversationsOf, folderOf } from "../conversation.ts";
 import { STOP_ALL } from "../launch.ts";
-import { AskFile } from "../phone.ts";
+import { AskFile, type Move } from "../phone.ts";
 import { installedPlugins, pluginsFor } from "../plugins.ts";
+import { answersText } from "../questions.ts";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
 import { VERSION } from "../version.ts";
 import { ExchangeReader } from "./exchange.ts";
@@ -29,6 +30,9 @@ const LOOK_EVERY = 5000;
 
 /** The time between two looks at what the commander and its agents said to each other, in milliseconds. */
 const READ_EVERY = 1000;
+
+/** The time between two looks for an answer from the phone while one can come, in milliseconds. */
+const REPLY_EVERY = 250;
 
 /** What lets the commander come back as it was, after its terminal restarted or as a newer version. */
 export interface Resume {
@@ -101,10 +105,11 @@ export function asText(text: string): string {
  * @param terminal - where to draw, when it is not the terminal of this process
  * @param resume - given when the commander is to come back after a restart of the terminal
  * @param tasks - the folder with the tasks of the space, to show its agents
- * @param phone - where the open question is written for the phone, and the token of the claim; without it no phone is told
+ * @param phone - where the open question is written for the phone and its answers are taken in, and the token of the claim; without it no
+ *   phone is told
  * @returns the exit status
  */
-// TEST:ui.test.ts[window, agents, phone]
+// TEST:ui.test.ts[window, agents, phone, reply]
 export function runUi(
   program: string,
   args: string[],
@@ -206,13 +211,17 @@ export function runUi(
       child.stdin.end();
       setTimeout(() => child.kill(), END_WITHIN).unref();
     };
-    /** Answers a question and takes it off the window. `alone` tells how long it waited in seconds when the user did not answer it. */
-    const answer = (at: number, question = talk.questions[0], alone?: number) => {
+    /**
+     * Answers a question and takes it off the window. `alone` tells how long it waited in seconds when the user did not answer it, and
+     * `request` which request of a phone did.
+     */
+    const answer = (at: number, question = talk.questions[0], { alone, request }: { alone?: number; request?: string } = {}) => {
       const choice = question?.choices[at];
       if (!question || !choice) return;
-      askFile?.ended(question, { how: alone === undefined ? "computer" : "alone", button: at });
+      const how = request !== undefined ? "phone" : alone === undefined ? "computer" : "alone";
+      askFile?.ended(question, { how, button: at, ...(request === undefined ? {} : { request }) });
       send(choice.reply);
-      talk.answered(question, choice.label, alone);
+      talk.answered(question, choice.label, alone, request !== undefined);
       screen.update();
       tellStatus();
     };
@@ -270,6 +279,31 @@ export function runUi(
       asked = !talk.busy;
       send({ id: "say", type: "prompt", message: asText(text), streamingBehavior: "steer" });
     };
+    /** Takes a text of the user. `note` is a line about it, which pi does not get. */
+    const say = (text: string, note?: string) => {
+      talk.said(text);
+      if (note) talk.note(note, "info");
+      if (talk.shortening) held.push(text);
+      else tell(text);
+      screen.update();
+      // It may have been the answer that the terminal was told about.
+      tellStatus();
+    };
+    /** Does what a phone wants with the question on top, as if it was done here. */
+    // TEST:ui.test.ts[reply]
+    const actFor = (move: Move, request: string) => {
+      if (move.kind === "touch") return screen.touch();
+      screen.restKeys();
+      if (move.kind === "card") return answer(move.button, undefined, { request });
+      const { asked: questions } = talk;
+      askFile?.ended(questions, { how: "phone", request });
+      talk.asked = [];
+      say(answersText(questions, move.answers), "These answers came from the phone.");
+    };
+    /** Looks for answers from the phone. */
+    const takeReplies = () => {
+      if (!ending) askFile?.look(() => screen.asks, actFor);
+    };
     /** Moves the commander to a model. */
     const use = (choice: Choice, quiet = false) => {
       wanted = { ...choice, quiet };
@@ -289,14 +323,7 @@ export function runUi(
           showRenewal({ version: VERSION, step: "waiting" });
           renewWhenIdle();
         },
-        say: (text) => {
-          talk.said(text);
-          if (talk.shortening) held.push(text);
-          else tell(text);
-          screen.update();
-          // It may have been the answer that the terminal was told about.
-          tellStatus();
-        },
+        say: (text) => say(text),
         stop: () => {
           declineAll();
           send({ type: "abort" });
@@ -322,7 +349,7 @@ export function runUi(
           send({ id: "new", type: "new_session" });
           screen.update();
         },
-        answer: (question, at, alone) => answer(at, question, alone),
+        answer: (question, at, alone) => answer(at, question, { alone }),
         turned: () => tellStatus(),
         shown: writeAsks,
         ended: (about, end) => askFile?.ended(about, end),
@@ -454,8 +481,17 @@ export function runUi(
         // The folder cannot be read. The commander needs it, too, and says so.
       }
     };
-    // The question is looked at as well: when it could not be written, that is tried again.
-    const timers = [setInterval(look, LOOK_EVERY), setInterval(readAgents, READ_EVERY), setInterval(writeAsks, LOOK_EVERY)];
+    /** Tidies up what was sent although nothing waits, and writes the question once more when that did not work. */
+    const lookAfterPhone = () => {
+      takeReplies();
+      writeAsks();
+    };
+    const timers = [
+      setInterval(look, LOOK_EVERY),
+      setInterval(readAgents, READ_EVERY),
+      setInterval(lookAfterPhone, LOOK_EVERY),
+      setInterval(() => void (askFile?.awaits && takeReplies()), REPLY_EVERY),
+    ];
     child.on("error", (error) => {
       timers.forEach(clearInterval);
       askFile?.remove();

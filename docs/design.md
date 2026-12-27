@@ -490,8 +490,8 @@ meanwhile is refused after ten minutes. The parts are `src/unattended.ts` (which
 
 ### The open question for the phone (asked, 2026-12-27; the details are proposed)
 
-The owner wants to answer the questions of a commander on the phone, in a form of the app. The first half is built: the window writes what is
-open into `ask.json`, next to the tasks. Nothing reads an answer yet, so a question can only be answered in the terminal.
+The owner wants to answer the questions of a commander on the phone, in a form of the app. `dgrm` does its part: the window writes what is
+open into `ask.json`, next to the tasks, and takes answers in as files (below). Collie and the app do not use that yet.
 
 | Point | Rule |
 |---|---|
@@ -500,13 +500,34 @@ open into `ask.json`, next to the tasks. Nothing reads an answer yet, so a quest
 | Kinds | `card`: a question of plain code or of a plugin, with title, text and buttons; the harmless one is last. `form`: the questions of the commander. `local`: a confirmation of the window itself, without any words, because only whoever began it can answer it. |
 | Ids | Random. The question gets another one when what it asks is another, not when it was covered, put aside or its time began anew. A question inside of a form has one of its own, which it keeps when others come. |
 | `answersAt` | When it is answered without the user, in milliseconds since 1970; missing when nothing is counted. After a key it is up to a second behind. |
-| `closed` | The last eight that were open, the newest last, with `how`: `computer`, `phone` (not yet), `alone` (after the time), `replaced` (a form whose questions changed) or `gone`. A card has the number of the `button` that was pressed. |
-| From the phone (owner's decision of 2026-12-27) | A list says which buttons may be pressed there (`fromPhone`): Yes and No, a commit and a push included, those about changes that are not committed, and those that name a conversation to read. "Always allow" and "Allow this session" only at the computer, and so is whatever nobody put on the list. This keeps from mistakes and is no lock: a paired phone can send keys. |
+| `closed` | The last eight that were open, the newest last, with `how`: `computer`, `phone` (with the number of the `request`), `alone` (after the time), `replaced` (a form whose questions changed) or `gone`. A card has the number of the `button` that was pressed. |
+| From the phone (owner's decision of 2026-12-27) | A list says which buttons may be pressed there (`fromPhone`): Yes and No, a commit and a push included, those about changes that are not committed, and those that name a conversation to read. "Always allow" and "Allow this session" only at the computer, and so is whatever nobody put on the list. A question that a plugin asks by itself is shown there, but answered at the computer alone, "Yes" and "No" included. pi does not say which extension asks, so ours sends an empty status with a key of its own (`OURS`) in the same step right before each question; the same words without it are a plugin's. This keeps from mistakes and is no lock: a paired phone can send keys. |
 | Left behind | The file goes when the window closes. After a crash it stays, with the token of a claim that is gone; the next commander removes it first. |
 | Failures | A file that cannot be written disturbs nothing in the window. The old one is taken away, so that it does not call a question open that is over, and writing is tried again every five seconds. |
 
 Agents cannot touch the file: it lies with those of the commander (section 8). The part is `src/phone.ts`; `src/ui/run.ts` writes once a step is
 over, so no timer and no key ever finds the file behind the window. `test/phone.test.ts` lists every question of plain code with its buttons.
+
+### Answers from the phone (asked, 2026-12-27; the details are proposed)
+
+Collie puts each request as `replies/<request>.json` next to `ask.json`; the number is a UUID in small letters. While the folder is there,
+answers are taken in.
+
+| Point | Rule |
+|---|---|
+| Form | `schema` (`dogr-pi-commander.reply/1`), `at` (milliseconds since 1970), the `token` of the claim, `ask` (the id of the question), and one of `button` (its number), `answers` (`question`, `chosen` and perhaps `own`, once for each question of the form) or `touch: true`, which only starts the time anew. |
+| One step | The window looks four times a second while something is open and for 20 seconds after, else every five seconds to tidy up. It compares a request with what is on top at that moment and carries it out in the same step. The first answer wins, wherever it comes from. |
+| The same as here | An answer goes the way of one from the form or the card, also when the form is aside or under the settings. What was filled in at the computer and not sent is lost, the draft in the box stays. Where the keys were for what is gone now, they rest for half a second: Enter would send the draft, Escape stop the commander. |
+| Own words | One line without control characters, at most 2,000 characters, behind "My answer:" and the question. So they are no command and no line of `dgrm`. |
+| Results | `replies` in `ask.json`, the last 32: `taken`, or `refused` with a `why` (`Why` in `src/reply.ts`). A number counts once. The conversation says that an answer came from the phone; there is no log. |
+| Taking back | Whoever creates `replies/<request>.taken`, which must not exist, has the request: the window to take it in, Collie to take it back. Then the request is deleted, then the mark. Deleting alone does not decide it: tried on APFS on 2026-12-27, a deletion and a renaming of the same file both succeeded in 8 of 1,500 cases. |
+| From outside | At most 64 KB; no link, folder, pipe or file of another user; not older than 15 seconds; 32 files in one look. What is not exactly right is refused and deleted. A file that is still being written may stay for 15 seconds. |
+
+**What remains:** a script of the same user can get around the guard, read the id and the token and write a "Yes", for a push as well. The guard
+is no sandbox (section 8), and within one user nothing prevents this. It is kept small: nothing can be allowed for good or for the session
+this way, an answer counts only while its question is open, and each leaves a line in the conversation.
+
+The parts are `src/reply.ts` (the files) and `AskFile.look` in `src/phone.ts` (whether an answer fits).
 
 ### Git steps of the commander (asked, 2026-12-26)
 

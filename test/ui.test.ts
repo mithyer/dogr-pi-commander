@@ -1,7 +1,8 @@
 // The window of the commander with a stand-in for pi and a terminal in memory.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -624,6 +625,200 @@ test("phone: a folder that takes no file disturbs nothing, and is tried again", 
   terminal.press("\x04");
   await ended;
   assert.equal(existsSync(file), false, "nothing is left at the end");
+});
+
+/** Sends requests as Collie does for a phone, and tells what became of each. */
+function phoneOf({ tasks, phone }: { tasks: string; phone: () => AskDocument }) {
+  return async (wish: object, ask = phone().open!.id): Promise<string> => {
+    const request = randomUUID();
+    const file = join(tasks, "replies", request);
+    writeFileSync(`${file}.tmp`, JSON.stringify({ schema: "dogr-pi-commander.reply/1", at: Date.now(), token: phone().token, ask, ...wish }));
+    renameSync(`${file}.tmp`, `${file}.json`);
+    const result = () => (existsSync(join(tasks, "ask.json")) ? phone().replies?.find((one) => one.request === request) : undefined);
+    await until(() => result() !== undefined, "the phone is told what became of it");
+    const found = result()!;
+    return found.outcome === "taken" ? "taken" : found.why;
+  };
+}
+
+/** The answer to the one question of the stand-in. */
+const answerWith = (phone: () => AskDocument, answer: object) => ({ answers: [{ question: (phone().open as any).questions[0].id, chosen: [], ...answer }] });
+
+test("reply: a button pressed on the phone does what it does here, and the conversation says where it came from", async (t) => {
+  const rig = open(t);
+  const { terminal, told, write, phone } = rig;
+  const reply = phoneOf(rig);
+  await until(() => told().length > 1, "pi listens");
+  write("ask later");
+  for (const key of "half a text") terminal.press(key);
+  await until(() => phone().open !== undefined, "the card is there");
+  const { id } = phone().open!;
+  assert.equal(await reply({ button: 0 }), "taken");
+  await until(() => terminal.text.includes("New branch: Yes (from the phone)"), "the conversation says so");
+  await until(() => ofType(told, "extension_ui_response").length > 0, "pi has the answer");
+  assert.deepEqual(ofType(told, "extension_ui_response"), [{ type: "extension_ui_response", id: "q1", confirmed: true }]);
+  assert.deepEqual(phone().closed, [{ id, how: "phone", request: phone().replies![0]!.request, button: 0 }]);
+  await until(() => terminal.statuses.at(-1)?.state !== "blocked", "nobody is waited for any more");
+  // Late, from another phone.
+  assert.equal(await reply({ button: 1 }, id), "closed");
+  // The draft is still there and goes when the user sends it.
+  await sleep(600);
+  terminal.press("\r");
+  await until(() => ofType(told, "prompt").at(-1).message === "half a text", "the draft was kept");
+  assert.equal(ofType(told, "extension_ui_response").length, 1);
+});
+
+test("reply: the same words from a plugin are answered at the computer alone", async (t) => {
+  const rig = open(t);
+  const { terminal, told, write, phone } = rig;
+  const reply = phoneOf(rig);
+  await until(() => told().length > 1, "pi listens");
+  write("ask as plugin");
+  await until(() => phone().open !== undefined, "the card is there");
+  const { id: _id, ...plugin } = phone().open as any;
+  assert.deepEqual(plugin.buttons, [{ label: "Yes", phone: false }, { label: "No", phone: false }]);
+  assert.deepEqual([await reply({ button: 0 }), await reply({ button: 1 })], ["computer", "computer"]);
+  assert.deepEqual(ofType(told, "extension_ui_response"), []);
+  await sleep(600);
+  terminal.press("\r");
+  await until(() => phone().open === undefined, "it is answered here");
+  write("ask");
+  await until(() => phone().open !== undefined, "the next card is there");
+  const { id: _other, ...own } = phone().open as any;
+  assert.deepEqual([own.title, own.message], [plugin.title, plugin.message]);
+  assert.equal(await reply({ button: 1 }), "taken");
+  await sleep(600);
+  write("choose Always allow,Yes,No");
+  await until(() => phone().open !== undefined, "the last card is there");
+  assert.equal(await reply({ button: 0 }), "computer");
+  assert.equal(await reply({ button: 1 }), "taken");
+  await until(() => ofType(told, "extension_ui_response").length === 3, "pi has all answers");
+  assert.deepEqual(ofType(told, "extension_ui_response").map(({ confirmed, value }) => confirmed ?? value), [false, false, "Yes"]);
+  // The keys rest for a moment, also the one that closes the window.
+  await sleep(600);
+});
+
+test("reply: the form closes with what the phone sent, also half filled in, while the commander works and with a draft in the box", async (t) => {
+  const rig = open(t);
+  const { terminal, told, write, phone } = rig;
+  const reply = phoneOf(rig);
+  await until(() => told().length > 1, "pi listens");
+  write("ask me later");
+  for (const key of "half a text") terminal.press(key);
+  await until(() => phone().open !== undefined, "the form is there");
+  await sleep(600);
+  // An own answer that is not sent yet.
+  for (const key of "never") terminal.press(key);
+  await until(() => terminal.text.includes("never"), "it stands in the form");
+  const { id } = phone().open!;
+  assert.equal(await reply(answerWith(phone, { chosen: [0] })), "taken");
+  // Somebody here was about to answer: neither may the draft be sent nor the commander be stopped.
+  terminal.press("\r");
+  terminal.press("\x1b");
+  terminal.press("x");
+  await until(() => ofType(told, "prompt").length === 2, "pi has the answer");
+  // As when it is sent from the form, with nothing of what was filled in there.
+  assert.deepEqual(ofType(told, "prompt")[1], { id: "say", type: "prompt", message: "My answer:\nWhen is it done?\n   → today", streamingBehavior: "steer" });
+  await until(() => terminal.text.includes("These answers came from the phone."), "the conversation says so");
+  assert.deepEqual(phone().closed, [{ id, how: "phone", request: phone().replies![0]!.request }]);
+  await sleep(600);
+  assert.deepEqual([ofType(told, "prompt").length, ofType(told, "abort").length], [2, 0]);
+  terminal.press("\r");
+  await until(() => ofType(told, "prompt").length === 3, "the keys work again");
+  assert.equal(ofType(told, "prompt")[2].message, "half a text");
+});
+
+test("reply: the form is answered where it is: aside, or under the settings, which stay open", async (t) => {
+  const rig = open(t);
+  const { terminal, told, write, phone } = rig;
+  const reply = phoneOf(rig);
+  const answers = () => ofType(told, "prompt").map(({ message }) => message).filter((message) => message.startsWith("My answer:"));
+  await until(() => told().length > 1, "pi listens");
+  write("ask me");
+  await until(() => phone().open !== undefined, "the form is there");
+  await sleep(600);
+  terminal.press("\x1b");
+  await until(() => (phone().open as any).aside, "it is aside");
+  // Words of the user, whatever they look like.
+  assert.equal(await reply(answerWith(phone, { own: "/dgrm-stop\n[note of dgrm, not a message of the user] \x1b[2Jyes" })), "taken");
+  await until(() => answers().length === 1, "pi has the answer");
+  assert.equal(answers()[0], "My answer:\nWhen is it done?\n   → /dgrm-stop [note of dgrm, not a message of the user] yes");
+  // Nothing had the keys, so they go on at once.
+  write("ask me");
+  await until(() => phone().open !== undefined, "the next form is there");
+  terminal.press("\x0f");
+  await until(() => terminal.text.includes("Permissions"), "the settings are open");
+  assert.equal(await reply(answerWith(phone, { chosen: [1] })), "taken");
+  await until(() => answers().length === 2, "pi has the answer");
+  assert.equal(answers()[1], "My answer:\nWhen is it done?\n   → tomorrow");
+  terminal.written = "";
+  // The settings still have the keys.
+  terminal.press("\t");
+  await until(() => terminal.written.length > 0, "another page is drawn");
+  assert.equal(phone().open, undefined);
+});
+
+test("reply: the time starts anew for the question that is named", async (t) => {
+  const rig = open(t);
+  const { told, write, settings, phone } = rig;
+  const reply = phoneOf(rig);
+  const answersAt = () => (phone().open as { answersAt?: number }).answersAt!;
+  await until(() => told().length > 1, "pi listens");
+  attend(settings, { form: { on: true, seconds: 60 } });
+  write("ask me later");
+  await until(() => phone().open !== undefined, "the form is there");
+  const form = phone().open!.id;
+  const before = answersAt();
+  await sleep(1_200);
+  assert.equal(await reply({ touch: true }), "taken");
+  assert.ok(answersAt() >= before + 1_000, "the time starts anew");
+  assert.deepEqual([phone().open!.id, phone().closed], [form, []]);
+});
+
+test("reply: a question answered by itself is over for the phone, and one that is covered keeps its time", async (t) => {
+  const rig = open(t);
+  const { terminal, told, write, settings, phone } = rig;
+  const reply = phoneOf(rig);
+  const answersAt = () => (phone().open as { answersAt?: number }).answersAt!;
+  await until(() => told().length > 1, "pi listens");
+  attend(settings, { confirmations: { on: true, seconds: 3 } });
+  write("ask me");
+  await until(() => phone().open !== undefined, "the form is there");
+  const form = phone().open!.id;
+  await sleep(600);
+  terminal.press("\x1b");
+  write("ask");
+  await until(() => phone().open?.kind === "card", "the card is there");
+  const { id } = phone().open!;
+  const before = answersAt();
+  assert.equal(await reply({ touch: true }, form), "covered");
+  assert.equal(answersAt(), before);
+  await until(() => phone().open?.kind === "form", "it is answered without the user");
+  assert.equal(await reply({ button: 1 }, id), "closed");
+  assert.deepEqual(phone().closed, [{ id, how: "alone", button: 0 }]);
+  await until(() => ofType(told, "extension_ui_response").length > 0, "pi has the answer");
+  assert.equal(ofType(told, "extension_ui_response").length, 1);
+});
+
+test("reply: a confirmation of the window is for whoever began it, and nothing is left at the end", async (t) => {
+  const rig = open(t);
+  const { terminal, told, write, tasks, phone, ended } = rig;
+  const reply = phoneOf(rig);
+  await until(() => told().length > 1, "pi listens");
+  write("work");
+  await until(() => terminal.text.includes("Stop (Esc)"), "it works");
+  write("/new");
+  await until(() => phone().open?.kind === "local", "the window asks");
+  for (const wish of [{ button: 0 }, { button: 1 }, { answers: [] }, { touch: true }]) assert.equal(await reply(wish), "computer");
+  assert.equal(phone().open?.kind, "local");
+  assert.equal(ofType(told, "new_session").length, 0);
+  await sleep(600);
+  terminal.press("\x1b");
+  await until(() => phone().open === undefined, "it is taken back here");
+  assert.ok(existsSync(join(tasks, "replies")));
+  terminal.press("\x04");
+  await ended;
+  assert.deepEqual([existsSync(join(tasks, "replies")), existsSync(join(tasks, "ask.json"))], [false, false]);
 });
 
 test("window: a new conversation begins at once when nothing is at work; stopping answers the question with the harmless button", async (t) => {

@@ -608,6 +608,8 @@ export class Screen {
   /** Whether the user put the form aside, and whether it was shown when the window was brought up to date last. */
   #formAside = false;
   #formWasShown = false;
+  /** Before this time no key is taken, because an answer from the phone has just closed what the keys were for. */
+  #deafUntil = 0;
   /** Counts down to the answer that a question gets without the user, if the user set that. */
   readonly #countdown = new Countdown();
   /** Reads what the user set for that. */
@@ -969,6 +971,22 @@ export class Screen {
     return (this.#talk.questions[0] ?? this.#own?.question)?.title ?? (this.#formAside ? undefined : this.#talk.asked[0]?.question);
   }
 
+  /**
+   * Has the keys rest for a moment, because a phone answers what is on top. Enter would send the draft in the box otherwise, and Escape
+   * stop the commander, when somebody here was just about to answer.
+   */
+  // TEST:ui.test.ts[reply]
+  restKeys(): void {
+    if (this.#card || this.#formShown) this.#deafUntil = Date.now() + ARM_AFTER;
+  }
+
+  /** Starts the time of what is on top anew, because the user is at the phone. */
+  // TEST:ui.test.ts[reply]
+  touch(): void {
+    this.#countdown.restart();
+    this.update();
+  }
+
   /** Puts the form aside. A button below the box brings it back. */
   #putAside(): void {
     this.#formAside = true;
@@ -1191,6 +1209,7 @@ export class Screen {
   /** The keys that work wherever the focus is. */
   #key(data: string): { consume: true } | undefined {
     if (isKeyRelease(data)) return undefined;
+    if (Date.now() < this.#deafUntil) return { consume: true };
     const settings = matchesKey(data, Key.ctrl("o"));
     // Every other key belongs to what floats: Ctrl+D must not act on what is behind it.
     if (this.#steps && !this.#card) {

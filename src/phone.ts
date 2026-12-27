@@ -1,11 +1,12 @@
 // The question that is open in the window, written into a file for the phone: the bridge behind the phone app (Collie) finds the folder in
-// the claim of the space and shows the question there. Changing the form of the file means changing its readers. What is only added
+// the claim of the space and shows the question there. The answers come back as files (reply.ts) and are judged here. Changing the form of the file means changing its readers. What is only added
 // disturbs nobody; anything else needs another name in SCHEMA.
 
 import { randomUUID } from "node:crypto";
 import { chmodSync, mkdirSync, realpathSync, rmSync } from "node:fs";
 import { join } from "node:path";
-import type { Asked, Option } from "./questions.ts";
+import type { Answer, Asked, Option } from "./questions.ts";
+import { type Filled, MOST_OWN, Replies, type Reply, type Why, ownWords } from "./reply.ts";
 import { replaceFile } from "./tasks.ts";
 import { NO, NOT_READ, VERBS, YES, changeButtons } from "./unattended.ts";
 
@@ -17,6 +18,12 @@ export const ASK_FILE = "ask.json";
 
 /** How many of the questions that are over stay in the file, so that a phone that was away finds out what became of its own. */
 const KEPT = 8;
+
+/** How many results of requests stay in the file. */
+const KEPT_RESULTS = 32;
+
+/** How long after the last question a late answer is still looked for as often as before, in milliseconds. */
+const LATE = 20_000;
 
 /** The buttons that may be pressed from the phone, by what stands on them. */
 const FROM_PHONE = new Set([YES, NO, NOT_READ, ...VERBS.flatMap((verb) => Object.values(changeButtons(verb)))]);
@@ -38,6 +45,8 @@ interface Card {
   title: string;
   message: string;
   choices: { label: string }[];
+  /** Whether our own extension asks. A plugin's question can only be answered at the computer, with the same words on its buttons, too. */
+  ours?: true;
 }
 
 /**
@@ -75,6 +84,42 @@ export interface AskDocument {
   open?: Open;
   /** What was open before, the newest last. */
   closed: ({ id: string } & End)[];
+  /** What became of the requests, the newest last; missing as long as there was none. */
+  replies?: Result[];
+}
+
+/** What became of a request. */
+export type Result = { request: string; outcome: "taken" } | { request: string; outcome: "refused"; why: Why };
+
+/** What a request does to the question on top, after everything about it was found right. */
+export type Move = { kind: "card"; button: number } | { kind: "form"; answers: Answer[] } | { kind: "touch" };
+
+/**
+ * Checks the answers to a form against its questions. Each has to be there once; one that is left open has nothing chosen.
+ *
+ * @param filled - the answers as they were sent
+ * @param asked - the questions
+ * @param idOf - tells the id of a question
+ * @returns the answers in the order of the questions; undefined when they do not fit
+ */
+// TEST:phone.test.ts[unfit, own words]
+function answersFor(filled: Filled[], asked: Asked[], idOf: (asked: Asked) => string): Answer[] | undefined {
+  if (filled.length !== asked.length) return undefined;
+  const answers: Answer[] = [];
+  for (const each of asked) {
+    const mine = filled.filter(({ question }) => question === idOf(each));
+    const [answer] = mine;
+    if (!answer || mine.length > 1) return undefined;
+    const { chosen } = answer;
+    const own = answer.own === undefined ? undefined : ownWords(answer.own);
+    if (own !== undefined && (!own || own.length > MOST_OWN)) return undefined;
+    if (new Set(chosen).size < chosen.length || chosen.some((at) => at >= each.options.length)) return undefined;
+    // Own words take the place of an option, as they do in the window.
+    if (!each.several && chosen.length + (own === undefined ? 0 : 1) > 1) return undefined;
+    const labels = each.options.filter((_option, at) => chosen.includes(at)).map(({ label }) => label);
+    answers.push({ chosen: labels, ...(own === undefined ? {} : { own }) });
+  }
+  return answers;
 }
 
 /**
@@ -136,17 +181,27 @@ export class AskFile {
   #written?: string;
   /** Whether the window is closed. */
   #over = false;
+  readonly #inbox: Replies;
+  readonly #now: () => number;
+  /** What became of the requests. */
+  #results: Result[] = [];
+  /** When a question left the window last. */
+  #lastEnd = -Infinity;
 
   /**
    * Takes away what an earlier commander left behind.
    *
    * @param folder - the folder from {@link askFolder}
    * @param token - the token of the claim
+   * @param now - the clock; only tests give another
    */
-  constructor(folder: string, token: string) {
+  constructor(folder: string, token: string, now = Date.now) {
     this.#file = join(folder, ASK_FILE);
     this.#token = token;
+    this.#now = now;
+    this.#inbox = new Replies(folder, now);
     this.#clear();
+    this.#inbox.open();
   }
 
   /**
@@ -171,10 +226,11 @@ export class AskFile {
       const replaced = Array.isArray(about) && asks.some(({ kind }) => kind === "form");
       this.#closed.push({ id, ...(this.#ends.get(markOf(about)) ?? { how: replaced ? "replaced" : "gone" }) });
       this.#issued = this.#issued.filter((one) => one.id !== id);
+      this.#lastEnd = this.#now();
     }
     this.#closed = this.#closed.slice(-KEPT);
     const [top] = asks;
-    const value: AskDocument = { schema: SCHEMA, token: this.#token, ...(top ? { open: this.#open(top) } : {}), closed: this.#closed };
+    const value: AskDocument = { schema: SCHEMA, token: this.#token, ...(top ? { open: this.#open(top) } : {}), closed: this.#closed, ...(this.#results.length ? { replies: this.#results } : {}) };
     const text = JSON.stringify(value);
     if (text === this.#written) return;
     try {
@@ -186,10 +242,61 @@ export class AskFile {
     }
   }
 
-  /** Takes the file away for good, because the window closes. */
+  /** Whether an answer can come at any moment. Otherwise a rare look is enough, which only tidies up. */
+  get awaits(): boolean {
+    return !this.#over && (this.#issued.length > 0 || this.#now() - this.#lastEnd < LATE);
+  }
+
+  /**
+   * Takes in the requests from the phone. Each is compared with what is open at that moment and carried out in the same step, so nothing
+   * can change in between. What became of it is in the file together with the end of the question.
+   *
+   * @param asks - tells what waits for the user, as for {@link show}
+   * @param act - carries out an answer to what is on top. For an answer it has to call {@link ended} with the number of the request
+   */
+  // TEST:phone.test.ts[reply], ui.test.ts[reply]
+  look(asks: () => Ask[], act: (move: Move, request: string) => void): void {
+    if (this.#over) return;
+    for (const { request, reply } of this.#inbox.take()) {
+      // Sent once more, because the result did not arrive. It stands in the file.
+      if (this.#results.some((one) => one.request === request)) continue;
+      this.show(asks());
+      const move = typeof reply === "string" ? reply : this.#judge(reply, asks()[0]);
+      if (typeof move !== "string") act(move, request);
+      const result: Result = typeof move === "string" ? { request, outcome: "refused", why: move } : { request, outcome: "taken" };
+      this.#results = [...this.#results, result].slice(-KEPT_RESULTS);
+      this.show(asks());
+    }
+  }
+
+  /** Compares a request with what is on top. Gives what is to be done, or why it is refused. */
+  #judge({ token, ask, wish }: Reply, top: Ask | undefined): Move | Why {
+    if (token !== this.#token) return "token";
+    if (!top || this.#idOf(top.about) !== ask) {
+      if (this.#issued.some(({ id }) => id === ask)) return "covered";
+      return this.#closed.some(({ id }) => id === ask) ? "closed" : "unknown";
+    }
+    if (top.kind === "local") return "computer";
+    if ("touch" in wish) return { kind: "touch" };
+    if (top.kind === "form") {
+      const answers = "answers" in wish ? answersFor(wish.answers, top.about, (asked) => this.#questionId(asked)) : undefined;
+      return answers ? { kind: "form", answers } : "unfit";
+    }
+    const may = "button" in wish ? this.#mayPress(top.about)[wish.button] : undefined;
+    if (!("button" in wish) || may === undefined) return "unfit";
+    return may ? { kind: "card", button: wish.button } : "computer";
+  }
+
+  /** Tells for each button of a card whether it may be pressed from the phone. */
+  #mayPress({ choices, ours }: Card): boolean[] {
+    return fromPhone(choices.map(({ label }) => label)).map((may) => may && ours === true);
+  }
+
+  /** Takes the file away for good, because the window closes, and with it whatever was sent. */
   remove(): void {
     this.#over = true;
     this.#clear();
+    this.#inbox.remove();
   }
 
   /** Takes the file away, and half of one that could not be finished. */
@@ -227,9 +334,8 @@ export class AskFile {
     const ends = ask.answersAt === undefined ? {} : { answersAt: ask.answersAt };
     if (ask.kind === "card") {
       const { title, message, choices } = ask.about;
-      const labels = choices.map(({ label }) => label);
-      const may = fromPhone(labels);
-      return { id, kind: "card", ...ends, title, message, buttons: labels.map((label, at) => ({ label, phone: may[at]! })) };
+      const may = this.#mayPress(ask.about);
+      return { id, kind: "card", ...ends, title, message, buttons: choices.map(({ label }, at) => ({ label, phone: may[at]! })) };
     }
     const questions = ask.about.map((asked) => ({
       id: this.#questionId(asked),

@@ -22,7 +22,6 @@ import {
   takeNew,
   withConversation,
 } from "../src/resume.ts";
-import { askFolder } from "../src/phone.ts";
 import { readSettings, settingsFile } from "../src/roles.ts";
 import { pluginsFor } from "../src/plugins.ts";
 import { openScope } from "../src/scope.ts";
@@ -169,7 +168,8 @@ async function main(extra: string[]): Promise<number> {
   const scope = await openScope(process.env);
   const tasks = tasksPlace(process.env, scope.key);
   // Only the window writes its open question. The claim tells where, so the folder has to be there before.
-  const folder = run === runPi ? undefined : askFolder(tasks);
+  // Like the window it needs the package that draws, which may be missing, so it is not loaded before.
+  const folder = run === runPi ? undefined : (await import("../src/phone.ts")).askFolder(tasks);
   const mine: Claim = { terminal: scope.terminal, pid: process.pid, token: randomUUID(), since: Date.now(), ...(folder ? { folder } : {}) };
   // Both must be gone before a claim counts as left behind: a terminal id can be used again, and so can a process id.
   await claimSpace(
