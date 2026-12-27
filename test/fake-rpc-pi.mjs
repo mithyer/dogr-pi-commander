@@ -66,6 +66,10 @@ process.stdin.on("data", (piece) => {
       card();
     } else if (record.type === "prompt" && record.message === "ask after failures") {
       card("Several failures");
+    } else if (record.type === "prompt" && record.message.startsWith("choose ")) {
+      // A question with the buttons that are named, with commas between them.
+      const options = record.message.slice(7).split(",");
+      send({ type: "extension_ui_request", id: "q2", method: "select", title: "made-up: tool\nMay the commander call it?", options });
     } else if (record.type === "prompt" && record.message === "ask later") {
       later(card);
     } else if (record.type === "prompt" && record.message === "ask me") {

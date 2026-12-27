@@ -28,6 +28,7 @@ import {
   wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { Conversation } from "../conversation.ts";
+import type { Ask, End } from "../phone.ts";
 import type { Choice, Settings } from "../roles.ts";
 import { Countdown, agreesAt, clock } from "../unattended.ts";
 import { AgentCards, AgentWindow } from "./agents.ts";
@@ -125,6 +126,10 @@ export interface ScreenActions {
   answer(question: Question, choice: number, alone?: number): void;
   /** The user put the form aside or brought it back, or a question of the window itself came or went: {@link Screen.waitsFor} may be another. */
   turned(): void;
+  /** The window was brought up to date, or the time that is left was looked at: {@link Screen.asks} may be others. */
+  shown(): void;
+  /** A question that pi knows nothing of is about to leave the window: one of the window itself or, as a list, those of the commander. */
+  ended(about: object, end: End): void;
   /** Ends the program. */
   quit(): void;
   /** The settings were opened and want the models of pi. */
@@ -863,6 +868,7 @@ export class Screen {
     this.#tui.setLayoutRoot(keys && !split ? this.#agents : this.#main);
     this.#tui.setFocus(this.#card ?? steps ?? form ?? (floats ? this.#whole! : keys ? this.#cards : this.#editor));
     this.#tui.requestRender();
+    this.#actions.shown();
   }
 
   /**
@@ -898,8 +904,10 @@ export class Screen {
   /** Looks at the time that is left and answers when there is none. */
   #countOn(): void {
     const count = this.#count();
-    if (count?.left === 0) count.go();
-    else if (count) this.#tui.requestRender();
+    if (count?.left === 0) return count.go();
+    if (count) this.#tui.requestRender();
+    // A key may have started the time anew, or the user changed it in the settings.
+    this.#actions.shown();
   }
 
   /** Whether the form is to be seen. The questions of the program and the settings cover it until they are gone. */
@@ -916,7 +924,8 @@ export class Screen {
       this.#form = this.#formFloat = undefined;
     } else {
       if (!this.#form) {
-        const send = (text: string) => {
+        const send = (text: string, alone?: number) => {
+          this.#actions.ended(this.#talk.asked, { how: alone === undefined ? "computer" : "alone" });
           this.#talk.asked = [];
           this.#actions.say(text);
         };
@@ -932,7 +941,25 @@ export class Screen {
   }
 
   /**
-   * The title of the question that the window waits with, if any, in the order in which {@link update} shows them. One of pi or of the
+   * Everything that waits for the user, in the order in which {@link update} shows it: what is on top comes first, and only that is
+   * counted down for. New questions open the form in {@link update}, so this is right only after it.
+   */
+  // TEST:ui.test.ts[phone]
+  get asks(): Ask[] {
+    const { questions, asked } = this.#talk;
+    const asks: Ask[] = [
+      ...questions.map((about) => ({ kind: "card" as const, about })),
+      ...(this.#own ? [{ kind: "local" as const, about: this.#own.question }] : []),
+      ...(asked.length ? [{ kind: "form" as const, about: asked, aside: this.#formAside }] : []),
+    ];
+    const [top] = asks;
+    const { ends } = this.#countdown;
+    if (top && top.kind !== "local" && ends !== undefined) top.answersAt = ends;
+    return asks;
+  }
+
+  /**
+   * The title of the question that the window waits with, if any, in the order of {@link asks}. One of pi or of the
    * window itself always counts: its card has the keys, and a text that came now would answer it. Those of the commander do not while
    * the user has put the form aside: the box is free then, and a text for it must not be held back. What only covers the form for a
    * moment changes nothing. New questions open the form in {@link update}, so this is right only after it.
@@ -1125,6 +1152,7 @@ export class Screen {
   #answer(question: Question, choice: number): void {
     const own = this.#own;
     if (question !== own?.question) return this.#actions.answer(question, choice);
+    this.#actions.ended(question, { how: "computer" });
     this.#own = undefined;
     own.presses[choice]?.();
     this.update();

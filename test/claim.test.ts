@@ -56,6 +56,17 @@ test("spaces: each has a commander of its own in the same document, and what is 
   assert.deepEqual(Object.keys(one.value.spaces), ["three"]);
 });
 
+test("folder: it stands beside what older readers know, and a claim without it stays as it is", async () => {
+  const doc = memory({ schema: "dogr-pi-commander.claims/1", spaces: { two: by("b") } });
+  await claimSpace(doc, { ...by("a"), folder: "/made-up/state/dogr-pi-commander/0123456789abcdef" }, alive);
+  // Dogr Desktop and Collie know this name of the form, and read the terminal alone.
+  assert.equal(doc.value.schema, "dogr-pi-commander.claims/1");
+  assert.deepEqual(doc.value.spaces, { two: by("b"), one: { ...by("a"), folder: "/made-up/state/dogr-pi-commander/0123456789abcdef" } });
+  assert.equal(await holdsSpace(doc, "a"), true);
+  await releaseSpace(doc, "a");
+  assert.deepEqual(doc.value.spaces, { two: by("b") });
+});
+
 test("holdsSpace: nobody holds an unwritten document", async () => {
   assert.equal(await holdsSpace(memory(), "a"), false);
 });

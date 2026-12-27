@@ -22,6 +22,7 @@ import {
   takeNew,
   withConversation,
 } from "../src/resume.ts";
+import { askFolder } from "../src/phone.ts";
 import { readSettings, settingsFile } from "../src/roles.ts";
 import { pluginsFor } from "../src/plugins.ts";
 import { openScope } from "../src/scope.ts";
@@ -166,7 +167,10 @@ async function main(extra: string[]): Promise<number> {
   const run: typeof runUi = process.stdin.isTTY && process.stdout.isTTY ? await ownWindow() : runPi;
 
   const scope = await openScope(process.env);
-  const mine: Claim = { terminal: scope.terminal, pid: process.pid, token: randomUUID(), since: Date.now() };
+  const tasks = tasksPlace(process.env, scope.key);
+  // Only the window writes its open question. The claim tells where, so the folder has to be there before.
+  const folder = run === runPi ? undefined : askFolder(tasks);
+  const mine: Claim = { terminal: scope.terminal, pid: process.pid, token: randomUUID(), since: Date.now(), ...(folder ? { folder } : {}) };
   // Both must be gone before a claim counts as left behind: a terminal id can be used again, and so can a process id.
   await claimSpace(
     scope.claimDoc(),
@@ -220,7 +224,7 @@ async function main(extra: string[]): Promise<number> {
       // and for it the higher price of writing would not pay; these variables do not reach it.
       ...(process.env[RETENTION_VAR] ? {} : { [RETENTION_VAR]: "long", [CHOOSE_VAR]: "1" }),
     };
-    status = await run(program, args, env, undefined, resume, tasksPlace(process.env, scope.key));
+    status = await run(program, args, env, undefined, resume, tasks, folder ? { folder, token: mine.token } : undefined);
   } finally {
     leave();
     await releaseSpace(scope.claimDoc(), mine.token).catch((error: Error) => {

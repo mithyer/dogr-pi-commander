@@ -50,6 +50,7 @@ test("dgrm: claims the space, starts pi locked down, refuses a second one, and g
     assert.equal(pi.args[pi.args.indexOf("--session-dir") + 1], conversationsPlace(r.env, key));
     assert.deepEqual([pi.machine, pi.space], ["local", "sp-home"]);
     assert.equal(holder(r).token, pi.token);
+    assert.equal("folder" in holder(r), false, "without a window no question is written for the phone");
     assert.equal(pi.cache, "long", "its cache outlasts the time it waits for an agent");
 
     const second = await start({ ...r.env, HC_TERMINAL_ID: "t2" }).ended;

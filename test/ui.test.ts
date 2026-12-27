@@ -1,7 +1,7 @@
 // The window of the commander with a stand-in for pi and a terminal in memory.
 
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { basename, join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -10,6 +10,7 @@ import { fileURLToPath } from "node:url";
 import { type ProgramStatus, type Terminal, stripTerminalSequences } from "@earendil-works/pi-tui";
 import { readSettings } from "../src/roles.ts";
 import { STOP_ALL } from "../src/launch.ts";
+import { type AskDocument, askFolder } from "../src/phone.ts";
 import { SettingsWindow } from "../src/ui/settings.ts";
 import { TaskFolder } from "../src/tasks.ts";
 import { type Resume, asText, records, runUi } from "../src/ui/run.ts";
@@ -96,7 +97,7 @@ function open(t: TestContext, resume?: Resume, background?: string, packages: st
   const tasks = join(dir, "tasks");
   // Nor where that person put the line between the two sides.
   const own = { FAKE_DIR: dir, DOGR_COMMANDER_CONFIG: settings, PI_CODING_AGENT_DIR: agent, XDG_STATE_HOME: join(dir, "state") };
-  const ended = runUi(process.execPath, [pi], { ...own, ...more }, terminal, resume, tasks);
+  const ended = runUi(process.execPath, [pi], { ...own, ...more }, terminal, resume, tasks, { folder: askFolder(tasks)!, token: "made-up-token" });
   t.after(async () => {
     // Ctrl+D is not taken in the settings. Escape goes one step back, so leave a list, a form and the settings.
     for (let step = 0; step < 3; step++) terminal.press("\x1b");
@@ -121,7 +122,9 @@ function open(t: TestContext, resume?: Resume, background?: string, packages: st
   const saved = () => JSON.parse(readFileSync(settings, "utf8"));
   /** Where the window keeps the line between the two sides. */
   const view = join(dir, "state", "dogr-pi-commander", "window.json");
-  return { terminal, ended, told, write, saved, settings, tasks, view };
+  /** What is written for the phone now. */
+  const phone = (): AskDocument => JSON.parse(readFileSync(join(tasks, "ask.json"), "utf8"));
+  return { terminal, ended, told, write, saved, settings, tasks, view, phone };
 }
 
 test("window: text goes to pi as text, and what comes back is drawn", async (t) => {
@@ -480,6 +483,147 @@ test("confirmation: /resume blocks once a conversation was taken, not while the 
   terminal.press("\r");
   assert.equal(last()?.state, "working");
   assert.deepEqual(ofType(told, "switch_session"), []);
+});
+
+/** How the questions ended that the phone was told of. */
+const ends = (phone: () => AskDocument) => phone().closed.map(({ how, button }) => (button === undefined ? how : `${how} ${button}`));
+
+test("phone: the form is written with everything in it, also while it is aside or covered", async (t) => {
+  const { terminal, told, write, phone, tasks } = open(t);
+  await until(() => told().length > 1, "pi listens");
+  assert.deepEqual(phone(), { schema: "dogr-pi-commander.ask/1", token: "made-up-token", closed: [] });
+  write("ask me");
+  await until(() => phone().open !== undefined, "the form is written");
+  const form = phone().open as any;
+  const option = (label: string) => ({ label, what: `It is ${label}.`, pros: ["good"], cons: ["bad"] });
+  const options = [option("today"), { ...option("tomorrow"), recommended: "There is time." }];
+  const questions = [{ id: form.questions[0].id, topic: "time", question: "When is it done?", several: false, options }];
+  assert.deepEqual(form, { id: form.id, kind: "form", aside: false, questions });
+  assert.deepEqual([statSync(tasks).mode & 0o777, statSync(join(tasks, "ask.json")).mode & 0o777], [0o700, 0o600]);
+  await sleep(600);
+  terminal.press("\x1b");
+  await until(() => (phone().open as any).aside, "it is aside");
+  assert.deepEqual(phone().open, { ...form, aside: true });
+  // A question of the program covers it, and is what the user would answer now.
+  write("choose Always allow,Yes,No");
+  await until(() => phone().open?.kind === "card", "the card is written");
+  const { id, ...card } = phone().open!;
+  const buttons = [{ label: "Always allow", phone: false }, { label: "Yes", phone: true }, { label: "No", phone: true }];
+  assert.deepEqual(card, { kind: "card", title: "made-up: tool", message: "May the commander call it?", buttons });
+  await sleep(600);
+  terminal.press("\x1b[D");
+  terminal.press("\r");
+  await until(() => phone().open?.kind === "form", "the form is what waits again");
+  assert.deepEqual(phone().open, { ...form, aside: true });
+  assert.deepEqual(phone().closed, [{ id, how: "computer", button: 1 }]);
+  terminal.press("\x07");
+  terminal.press("\r");
+  await until(() => phone().open === undefined, "it is answered");
+  assert.deepEqual(phone().closed.at(-1), { id: form.id, how: "computer" });
+});
+
+test("phone: the form asked again is another one, and with the conversation it is gone", async (t) => {
+  const { told, write, phone, terminal } = open(t);
+  await until(() => told().length > 1, "pi listens");
+  write("ask me");
+  await until(() => phone().open !== undefined, "the form is written");
+  const { id } = phone().open!;
+  await sleep(600);
+  terminal.press("\x1b");
+  write("ask me");
+  await until(() => phone().open!.id !== id, "the new one is written");
+  assert.deepEqual(phone().closed, [{ id, how: "replaced" }]);
+  assert.equal((phone().open as any).aside, false);
+  await sleep(600);
+  terminal.press("\x1b");
+  write("/new");
+  await until(() => phone().open === undefined, "nothing waits any more");
+  assert.deepEqual(ends(phone), ["replaced", "gone"]);
+});
+
+test("phone: of a confirmation of the window only that it is open, also after a card covered it", async (t) => {
+  const { terminal, told, write, tasks, phone } = open(t);
+  await until(() => told().length > 1, "pi listens");
+  agentAtWork(tasks);
+  await until(() => terminal.statuses.at(-1)?.state === "working", "an agent works");
+  write("ask later");
+  write("/stop");
+  await until(() => phone().open !== undefined, "the confirmation is written");
+  const local = phone().open!;
+  assert.deepEqual(local, { id: local.id, kind: "local" });
+  // The card of pi covers it.
+  await until(() => phone().open?.kind === "card", "the card is written");
+  await sleep(600);
+  terminal.press("\r");
+  await until(() => phone().open?.kind === "local", "the confirmation is what waits again");
+  assert.equal(phone().open!.id, local.id);
+  await sleep(600);
+  terminal.press("\r");
+  await until(() => phone().open === undefined, "nothing waits any more");
+  assert.deepEqual(ends(phone), ["computer 1", "computer"]);
+  assert.doesNotMatch(readFileSync(join(tasks, "ask.json"), "utf8"), /Stop|work/);
+});
+
+test("phone: the time of the answer without the user is the one of the window", async (t) => {
+  const { terminal, told, write, settings, phone } = open(t);
+  const answersAt = () => (phone().open as { answersAt?: number } | undefined)?.answersAt;
+  await until(() => told().length > 1, "pi listens");
+  attend(settings, { confirmations: { on: true, seconds: 3 }, form: { on: true, seconds: 60 } });
+  write("ask me");
+  await until(() => answersAt() !== undefined, "the time is written");
+  const first = answersAt()!;
+  assert.ok(Math.abs(first - Date.now() - 60_000) < 1_000, "the time of the settings");
+  await sleep(2_500);
+  assert.equal(answersAt(), first, "it runs, so it stays the same");
+  terminal.press("\x1b[B");
+  await until(() => answersAt()! > first + 2_000, "a key starts the time anew");
+  // Below the settings nobody could read what is about to happen, so nothing is counted.
+  terminal.press("\x0f");
+  await until(() => answersAt() === undefined, "no time while it is covered");
+  assert.equal(phone().open?.kind, "form");
+  terminal.press("\x1b");
+  await until(() => answersAt() !== undefined, "it counts again");
+  await sleep(600);
+  terminal.press("\x1b");
+  await until(() => answersAt() === undefined, "aside it waits");
+  write("ask");
+  await until(() => answersAt() !== undefined, "the card has a time of its own");
+  const card = phone().open!;
+  assert.ok(answersAt()! < Date.now() + 3_100);
+  await until(() => phone().open?.kind === "form", "it is answered without the user");
+  assert.deepEqual(phone().closed, [{ id: card.id, how: "alone", button: 0 }]);
+  attend(settings, { form: { on: true, seconds: 1 } });
+  terminal.press("\x07");
+  await until(() => phone().open === undefined, "the form is sent without the user");
+  assert.deepEqual(ends(phone), ["alone 0", "alone"]);
+});
+
+test("phone: a folder that takes no file disturbs nothing, and is tried again", async (t) => {
+  const { terminal, told, write, tasks, phone, ended } = open(t);
+  const file = join(tasks, "ask.json");
+  await until(() => told().length > 1, "pi listens");
+  rmSync(file);
+  mkdirSync(`${file}.new`);
+  write("ask");
+  await until(() => terminal.text.includes("Switch anyway?"), "the question is drawn");
+  assert.equal(existsSync(file), false);
+  rmSync(`${file}.new`, { recursive: true });
+  // No key and no record: the window tries by itself.
+  await until(() => existsSync(file), "it is written after all");
+  assert.equal(phone().open?.kind, "card");
+  mkdirSync(`${file}.new`);
+  terminal.press("\x1b[D");
+  terminal.press("\r");
+  await until(() => terminal.text.includes("Thank you."), "the answer reaches pi");
+  assert.equal(existsSync(file), false, "what is over is not called open");
+  rmSync(`${file}.new`, { recursive: true });
+  write("ask me");
+  await until(() => existsSync(file) && phone().open?.kind === "form", "the next one is written");
+  await sleep(600);
+  terminal.press("\x1b");
+  terminal.press("\x04");
+  await ended;
+  assert.equal(existsSync(file), false, "nothing is left at the end");
 });
 
 test("window: a new conversation begins at once when nothing is at work; stopping answers the question with the harmless button", async (t) => {

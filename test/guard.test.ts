@@ -483,6 +483,19 @@ test("protected: keys and the files of the commander, which nobody can allow", (
   assert.equal(outcome("write", { path: "/made-up/state/x/p1/plan.md" }, task), "refuse");
 });
 
+test("protected: the open question for the phone and the answers from it, for every role", () => {
+  const place = join(STATE, "0123456789abcdef");
+  const plan = join(STATE, "0123456789abcdef/p1/plan.md");
+  for (const task of [{ ...coder(), state: STATE }, { role: "debugger", folder: WORK, state: STATE }, { role: "planner", folder: WORK, plan, state: STATE }] as Work[]) {
+    for (const path of ["ask.json", "ask.json.new", "replies", "replies/made-up.json"].map((name) => join(place, name))) {
+      for (const tool of ["read", "write", "edit", "grep", "find", "ls"]) assert.equal(outcome(tool, { path }, task), "refuse", `${task.role} ${tool} ${path}`);
+      for (const command of [`cat ${path}`, `echo '{}' > ${path}`, `cp a.txt ${path}`, `mv ${path} a.txt`, `rm ${path}`, `cd ${place} && cat ask.json`]) {
+        assert.equal(outcome("bash", { command }, task), "refuse", `${task.role} ${command}`);
+      }
+    }
+  }
+});
+
 test("read only: a debugger writes in its folder, unless it judges another one's changes or nobody could see its own", (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-guard-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

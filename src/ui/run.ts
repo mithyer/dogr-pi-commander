@@ -7,6 +7,7 @@ import { type Terminal, formatProgramResume, formatProgramResumeClear, takeProgr
 import { findBridge } from "../antigravity.ts";
 import { conversationsOf, folderOf } from "../conversation.ts";
 import { STOP_ALL } from "../launch.ts";
+import { AskFile } from "../phone.ts";
 import { installedPlugins, pluginsFor } from "../plugins.ts";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
 import { VERSION } from "../version.ts";
@@ -100,9 +101,10 @@ export function asText(text: string): string {
  * @param terminal - where to draw, when it is not the terminal of this process
  * @param resume - given when the commander is to come back after a restart of the terminal
  * @param tasks - the folder with the tasks of the space, to show its agents
+ * @param phone - where the open question is written for the phone, and the token of the claim; without it no phone is told
  * @returns the exit status
  */
-// TEST:ui.test.ts[window, agents]
+// TEST:ui.test.ts[window, agents, phone]
 export function runUi(
   program: string,
   args: string[],
@@ -110,12 +112,28 @@ export function runUi(
   terminal?: Terminal,
   resume?: Resume,
   tasks?: string,
+  phone?: { folder: string; token: string },
 ): Promise<number> {
   return new Promise((resolve, reject) => {
     // Taken before pi starts: a program that inherits it could register a command of its own in place of this one.
     const token = resume ? takeProgramResumeToken() : undefined;
     const child = spawn(program, [...args, "--mode", "rpc"], { env: { ...process.env, ...env } });
     const talk = new Talk();
+    const askFile = phone && new AskFile(phone.folder, phone.token);
+    /** Whether the open question is about to be written. */
+    let writing = false;
+    /**
+     * Writes the open question for the phone once this step is over. Within one step questions come and go that nobody could have
+     * answered, as when all are declined. No timer and no key comes in between, so for those the file always holds what the window does.
+     */
+    const writeAsks = () => {
+      if (writing || !askFile) return;
+      writing = true;
+      queueMicrotask(() => {
+        writing = false;
+        askFile.show(screen.asks);
+      });
+    };
     const environment = { ...process.env, ...env };
     const file = settingsFile(environment);
     /** The folders of the user's extensions that this pi was started with. Ours is the last one. */
@@ -184,6 +202,7 @@ export function runUi(
     const quit = () => {
       if (ending) return;
       ending = true;
+      askFile?.remove();
       child.stdin.end();
       setTimeout(() => child.kill(), END_WITHIN).unref();
     };
@@ -191,6 +210,7 @@ export function runUi(
     const answer = (at: number, question = talk.questions[0], alone?: number) => {
       const choice = question?.choices[at];
       if (!question || !choice) return;
+      askFile?.ended(question, { how: alone === undefined ? "computer" : "alone", button: at });
       send(choice.reply);
       talk.answered(question, choice.label, alone);
       screen.update();
@@ -241,6 +261,8 @@ export function runUi(
     };
     /** Gives every question its harmless answer. A run that waits for one cannot end. */
     const declineAll = () => {
+      // Nobody chose that button, so for a phone these questions are just gone.
+      for (const question of talk.questions) askFile?.ended(question, { how: "gone" });
       while (talk.questions.length) answer(talk.questions[0]!.choices.length - 1);
     };
     /** Gives pi a text of the user. While the commander works it steers it; otherwise it starts a run. */
@@ -302,6 +324,8 @@ export function runUi(
         },
         answer: (question, at, alone) => answer(at, question, alone),
         turned: () => tellStatus(),
+        shown: writeAsks,
+        ended: (about, end) => askFile?.ended(about, end),
         // The user ends the commander, so the terminal must not bring it back. After a signal it may: the terminal or the computer
         // ends then, not the wish for a commander.
         quit: () => {
@@ -430,15 +454,18 @@ export function runUi(
         // The folder cannot be read. The commander needs it, too, and says so.
       }
     };
-    const timers = [setInterval(look, LOOK_EVERY), setInterval(readAgents, READ_EVERY)];
+    // The question is looked at as well: when it could not be written, that is tried again.
+    const timers = [setInterval(look, LOOK_EVERY), setInterval(readAgents, READ_EVERY), setInterval(writeAsks, LOOK_EVERY)];
     child.on("error", (error) => {
       timers.forEach(clearInterval);
+      askFile?.remove();
       status.stop();
       close();
       reject(error);
     });
     child.on("close", (code, signal) => {
       timers.forEach(clearInterval);
+      askFile?.remove();
       status.stop();
       close();
       const result = code ?? 128 + (signal ? constants.signals[signal] : 0);

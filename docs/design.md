@@ -488,6 +488,26 @@ form (five minutes). Each has its own time. Once one is on, such a question is a
 While the question after failures waits, the commander stands still, as with any question of plain code: a call that another agent asks about
 meanwhile is refused after ten minutes. The parts are `src/unattended.ts` (which button, and the countdown) and `src/ui/screen.ts` (`#count`).
 
+### The open question for the phone (asked, 2026-12-27; the details are proposed)
+
+The owner wants to answer the questions of a commander on the phone, in a form of the app. The first half is built: the window writes what is
+open into `ask.json`, next to the tasks. Nothing reads an answer yet, so a question can only be answered in the terminal.
+
+| Point | Rule |
+|---|---|
+| Where | `ask.json` in the state folder of the space, for this user alone (folder 0700, file 0600), always replaced in one step. The claim names the folder (`folder`), without links in its path, because the backend can give its terminals another state folder. Without a window there is neither. |
+| What | `schema`, the `token` of the claim, `open` and `closed`. `open` is what the user at the computer would answer now, in the order of the window (`Screen.asks`); it is missing when nothing waits. A form that was put aside stays open and says `aside`. The settings above a form change only that nothing is counted down. |
+| Kinds | `card`: a question of plain code or of a plugin, with title, text and buttons; the harmless one is last. `form`: the questions of the commander. `local`: a confirmation of the window itself, without any words, because only whoever began it can answer it. |
+| Ids | Random. The question gets another one when what it asks is another, not when it was covered, put aside or its time began anew. A question inside of a form has one of its own, which it keeps when others come. |
+| `answersAt` | When it is answered without the user, in milliseconds since 1970; missing when nothing is counted. After a key it is up to a second behind. |
+| `closed` | The last eight that were open, the newest last, with `how`: `computer`, `phone` (not yet), `alone` (after the time), `replaced` (a form whose questions changed) or `gone`. A card has the number of the `button` that was pressed. |
+| From the phone (owner's decision of 2026-12-27) | A list says which buttons may be pressed there (`fromPhone`): Yes and No, a commit and a push included, those about changes that are not committed, and those that name a conversation to read. "Always allow" and "Allow this session" only at the computer, and so is whatever nobody put on the list. This keeps from mistakes and is no lock: a paired phone can send keys. |
+| Left behind | The file goes when the window closes. After a crash it stays, with the token of a claim that is gone; the next commander removes it first. |
+| Failures | A file that cannot be written disturbs nothing in the window. The old one is taken away, so that it does not call a question open that is over, and writing is tried again every five seconds. |
+
+Agents cannot touch the file: it lies with those of the commander (section 8). The part is `src/phone.ts`; `src/ui/run.ts` writes once a step is
+over, so no timer and no key ever finds the file behind the window. `test/phone.test.ts` lists every question of plain code with its buttons.
+
 ### Git steps of the commander (asked, 2026-12-26)
 
 A new agent for every push costs a start and a whole context for one command. The owner chose these steps and that a push is asked
