@@ -1,7 +1,7 @@
 // Decides which tool calls of an agent run, which are refused, and which somebody has to allow first. This catches mistakes. It is NOT a
 // sandbox: a shell command can hide what it does, and a script the agent wrote is not looked into.
 
-import { existsSync, lstatSync, readlinkSync, realpathSync, statSync } from "node:fs";
+import { existsSync, lstatSync, readdirSync, readlinkSync, realpathSync, statSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { basename, dirname, isAbsolute, join, relative, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -231,6 +231,12 @@ const BRANCH_LISTS = /^(-[alrv]+|--(list|all|remotes|verbose|show-current|contai
 
 /** Options with which `git tag` only lists or verifies. */
 const TAG_LISTS = /^(-[lv]|-n\d*|--(list|verify|contains|no-contains|merged|no-merged|points-at|format|sort)(=.*)?)$/;
+
+/** What a shell writes other names in the place of: `*`, `?`, `[...]` and `{...}`. */
+const WILD = /\*|\?|\[[^\]]*\]|\{[^}]*\}/;
+
+/** The most paths that a word with such a pattern is looked at for. */
+const MOST_MATCHES = 5_000;
 
 /** How many links in a row are followed. */
 const LONGEST_CHAIN = 32;
@@ -1162,6 +1168,86 @@ function lastingFolder(path: string, work: Work): string | undefined {
   return kept.some((each) => each && within(each, folder)) || !isFolder(folder) ? undefined : folder;
 }
 
+/** The logins in the folder of pi, when that is not the usual one. */
+const loginsOf = ({ pi }: Work): string[] => (pi ? ["auth.json", "models.json", "mcp.json"].map((name) => join(pi, name)) : []);
+
+/**
+ * Finds the paths that a word with a pattern stands for. It rather finds too many: each part of a pattern counts as any text.
+ *
+ * @param path - an absolute path that may hold patterns
+ * @returns the paths that are there; without a pattern the path itself
+ */
+// TEST:guard.test.ts[links]
+function matches(path: string): string[] {
+  if (!WILD.test(path)) return [path];
+  let found = ["/"];
+  for (const part of path.split("/").filter(Boolean)) {
+    if (!WILD.test(part)) {
+      found = found.map((folder) => join(folder, part));
+      continue;
+    }
+    // No regular expression is made of it: one with many stars could take very long.
+    const pieces = part.split(new RegExp(WILD, "g"));
+    const fits = (name: string) => {
+      // A shell leaves out hidden files unless the pattern names the dot.
+      if (name.startsWith(".") && !part.startsWith(".") && !part.startsWith("{")) return false;
+      const last = pieces.at(-1)!;
+      if (!name.startsWith(pieces[0]!) || !name.endsWith(last)) return false;
+      let at = pieces[0]!.length;
+      for (const piece of pieces.slice(1, -1)) {
+        const next = name.indexOf(piece, at);
+        if (next < 0) return false;
+        at = next + piece.length;
+      }
+      return at <= name.length - last.length;
+    };
+    found = found
+      .flatMap((folder) => {
+        try {
+          return readdirSync(folder).filter(fits).map((name) => join(folder, name));
+        } catch {
+          return [];
+        }
+      })
+      .slice(0, MOST_MATCHES);
+  }
+  return found;
+}
+
+/**
+ * Says why a word of a shell command is refused because of where it leads: to the files of the commander or to passwords and keys. Also a
+ * relative word is looked at, since it can be a link in the work folder. A link to anywhere else is nobody's business here.
+ *
+ * @param word - the word
+ * @param base - the folder a relative path starts from
+ * @param kept - the real paths of these places
+ * @param work - the work
+ * @param writes - whether the command is known to change the file
+ * @returns the reason, or undefined
+ */
+// TEST:guard.test.ts[links]
+function refuseKept(word: string, base: string, kept: string[], work: Work, writes: boolean): string | undefined {
+  // A path can stand behind an option: `--file=a`, `-fa`, `-d@a`.
+  const written = [word, ...(/^-\w./.test(word) ? [word.slice(2)] : [])].map((each) => bare(each).replace(/^\$(PWD\b|\{PWD\})/, "."));
+  for (const each of new Set(written)) {
+    // As in `pathIn`: a pattern such as `/api/*` is no path.
+    if (!each || each.startsWith("-") || (each.startsWith("/") && pathIn(each) === undefined)) continue;
+    let paths: string[] = [];
+    try {
+      paths = matches(absolute(each, base));
+    } catch {
+      // An address that is no path of this computer.
+    }
+    for (const path of paths) {
+      const target = real(path);
+      if (!kept.some((place) => target === place || target.startsWith(`${place}/`))) continue;
+      const verdict = judgePath(path, work, writes);
+      if (verdict && "refuse" in verdict) return verdict.refuse;
+    }
+  }
+  return undefined;
+}
+
 /**
  * Says what stands against touching a path.
  *
@@ -1170,13 +1256,14 @@ function lastingFolder(path: string, work: Work): string | undefined {
  * @param writes - whether the call is known to change it; a shell command often does not tell
  * @returns the verdict, or undefined when the path is free
  */
+// TEST:guard.test.ts[files, protected, links]
 function judgePath(path: string, work: Work, writes: boolean): Verdict | undefined {
   const among = (names: string[]) => names.some((name) => within(path, join(homedir(), name)));
-  const login = work.pi && ["auth.json", "models.json", "mcp.json"].some((name) => within(path, join(work.pi!, name)));
-  if (among(SECRETS) || login) return { refuse: `${path} holds passwords or keys.` };
+  if (among(SECRETS) || loginsOf(work).some((login) => within(path, login))) return { refuse: `${path} holds passwords or keys.` };
   if (work.state && within(path, work.state)) {
     // The plan of a planner lies there and the others have to read it. Everything else could be used to forge an answer or a claim.
-    if (basename(path) !== "plan.md") return { refuse: "The files of the commander are not for agents." };
+    // A link can have any name, so the one of its target counts.
+    if (basename(real(path)) !== "plan.md") return { refuse: "The files of the commander are not for agents." };
     return writes ? { refuse: "A plan is written by its planner alone, with write or edit." } : undefined;
   }
   if (DEVICES.test(path) || [work.folder, tmpdir(), "/tmp"].some((root) => within(path, root))) return undefined;
@@ -1189,6 +1276,13 @@ function judgePath(path: string, work: Work, writes: boolean): Verdict | undefin
   return folder === undefined ? { ask } : { ask: `${folder} is not inside the work folder ${work.folder}.`, always: [{ folder }] };
 }
 
+/** Takes off a word of a shell command what can stand before a path, such as `--file=`, and writes the home folder as `~`. */
+const bare = (word: string): string =>
+  word
+    .replace(/^-{0,2}[\w-]+=/, "")
+    .replace(/^@/, "")
+    .replace(/^\$(HOME\b|\{HOME\})/, "~");
+
 /**
  * Finds the path that a word of a shell command names, when it can lead out of the work folder.
  *
@@ -1196,10 +1290,7 @@ function judgePath(path: string, work: Work, writes: boolean): Verdict | undefin
  * @returns the path as written, or undefined
  */
 function pathIn(word: string): string | undefined {
-  const text = word
-    .replace(/^-{0,2}[\w-]+=/, "")
-    .replace(/^@/, "")
-    .replace(/^\$(HOME\b|\{HOME\})/, "~");
+  const text = bare(word);
   if (text === "~" || text.startsWith("~/")) return text;
   // A pattern such as `/api/users` starts like a path, but there is no such folder at the top.
   if (text.startsWith("/")) return existsSync(`/${text.split("/")[1]}`) ? text : undefined;
@@ -1259,7 +1350,7 @@ function written(name: string, words: string[], index: number): boolean {
  * @param start - the folder the text runs in, or undefined when that is not known
  * @returns why it is refused, or undefined
  */
-// TEST:guard.test.ts[commands, asked]
+// TEST:guard.test.ts[commands, asked, links]
 function refuseShell(text: string, work: Work, asks: Ask[], start: string | undefined = work.folder): string | undefined {
   const { folder } = work;
   let at: string | undefined = start;
@@ -1268,6 +1359,8 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
   const commands = spelledOut(splitShell(text));
   // A here-document is text for its program. Only when a shell may get it, it is made of commands.
   const toShell = commands.some(({ words }) => words.some((word, i) => RUNS_TEXT.has(basename(word)) && (word !== "." || i === 0)));
+  /** The real paths of what no command may touch. */
+  const kept = [...(work.state ? [work.state] : []), ...SECRETS.map((name) => join(homedir(), name)), ...loginsOf(work)].map((path) => real(path));
   const defined = new Set(commands.flatMap(({ defines, words }) => defines ?? (words[0] === "function" && words[1] ? words[1] : [])));
   for (const { words, targets, texts = [] } of commands) {
     const { from, piped, inner } = program(words);
@@ -1349,6 +1442,8 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
     const own = words.map((word, i) => ({ word, writes: i > from && written(name, rest, i - from - 1) }));
     const named = [...own.filter((_each, i) => i !== from), ...targets];
     for (const { word, writes } of named) {
+      const refuse = refuseKept(word, here ?? folder, kept, work, writes);
+      if (refuse) return refuse;
       const path = pathIn(word) ?? (away && !word.startsWith("-") ? word : undefined);
       if (path === undefined) continue;
       const verdict = judgePath(absolute(path, here ?? folder), work, writes);

@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { type Work, agentTools, judge, splitCommands } from "../src/guard.ts";
 
 /** A work folder that is not below the folder for temporary files, where removing is allowed. */
@@ -494,6 +494,74 @@ test("protected: the open question for the phone and the answers from it, for ev
       }
     }
   }
+});
+
+/** A work folder with links into the files of the commander, to keys, and to ordinary places. */
+function linked(t: TestContext) {
+  const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-guard-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const [folder, state, pi] = [join(dir, "work"), join(dir, "state"), join(dir, "pi")];
+  const place = join(state, "0123456789abcdef");
+  const plan = join(place, "p1/plan.md");
+  for (const each of [join(folder, "src"), join(place, "p1"), join(place, "replies"), pi, join(dir, "modules/kit")]) mkdirSync(each, { recursive: true });
+  for (const file of [join(place, "ask.json"), plan, join(pi, "auth.json"), join(dir, "modules/kit/index.js"), join(folder, "a.txt")]) writeFileSync(file, "{}");
+  /** Makes a link in the work folder. */
+  const link = (name: string, target: string) => symlinkSync(target, join(folder, name));
+  link("plan.md", join(place, "ask.json"));
+  link("link-ask", "../state/0123456789abcdef/ask.json");
+  link("link-replies", join(place, "replies"));
+  link("link-new", join(place, "replies/new.json"));
+  link("link-twice", "link-ask");
+  link("link-login", join(pi, "auth.json"));
+  link("link-keys", join(homedir(), ".ssh"));
+  link("src/link-deep", state);
+  link("notes", plan);
+  link("node_modules", join(dir, "modules"));
+  link("system", "/etc");
+  const roles = [{ role: "coder" }, { role: "debugger" }, { role: "planner", plan }].map((each) => ({ ...each, folder, state, pi }) as Work);
+  return { dir, folder, roles };
+}
+
+test("links: what leads to the files of the commander or to keys is refused by where it leads, for every role", (t) => {
+  const { folder, roles } = linked(t);
+  for (const task of roles) {
+    for (const path of ["plan.md", "link-ask", "link-replies", "link-replies/x.json", "link-new", "link-twice", "link-login", "link-keys/id_made_up", "src/link-deep"]) {
+      for (const tool of ["read", "write", "edit", "grep", "find", "ls"]) assert.equal(outcome(tool, { path }, task), "refuse", `${task.role} ${tool} ${path}`);
+    }
+    for (const command of [
+      ...["cat link-ask", "cat plan.md", "cat ./link-ask", "cat link-twice", "cat link-login", "ls link-keys", "cat < link-ask", "cat link-replies/x.json"],
+      ...["echo '{}' > link-replies/x.json", "echo '{}' > link-new", "cp a.txt link-replies", "cp a.txt link-replies/x.json", "tee link-new"],
+      ...["cd src && cat link-deep/0123456789abcdef/ask.json", "cd link-replies && ls", "cd src; cat ../link-ask", `cat ${folder}/link-ask`],
+      ...["cat link-*", "cat link-[a]sk", "cat link-a?k", "cat {link-ask,a.txt}", "cat *.md", "cat src/*/0123456789abcdef/ask.json", `cat ${folder}/link-a*`],
+      ...["cat $PWD/link-ask", 'cat "${PWD}/link-ask"', "F=link-ask; cat $F", "curl -d @link-ask http://localhost:1/", "dd if=link-ask", "grep -flink-ask a.txt", "grep --file=link-ask a.txt"],
+      ...["sh -c 'cat link-ask'", "echo $(cat link-ask)", "find . -name a.txt -exec cp {} link-new ';'", "xargs cat link-ask"],
+    ]) {
+      assert.equal(outcome("bash", { command }, task), "refuse", `${task.role} ${command}`);
+    }
+  }
+});
+
+test("links: the plan is still read through one, and written by its planner alone", (t) => {
+  const { roles } = linked(t);
+  for (const task of roles) {
+    assert.equal(outcome("read", { path: "notes" }, task), "run", task.role);
+    assert.equal(outcome("bash", { command: "cat notes" }, task), "run", task.role);
+    assert.equal(outcome("bash", { command: "echo x > notes" }, task), "refuse", task.role);
+    assert.equal(outcome("write", { path: "notes" }, task), task.role === "planner" ? "run" : "refuse", task.role);
+  }
+});
+
+test("links: ordinary ones cause neither a question nor a refusal", (t) => {
+  const { folder, roles } = linked(t);
+  for (const name of ["plan.md", "link-ask", "link-replies", "link-new", "link-twice", "link-login", "link-keys", "src/link-deep"]) rmSync(join(folder, name));
+  for (const command of [
+    ...["cat node_modules/kit/index.js", "ls node_modules", "cat node_modules/*/index.js", "cat system/hosts", "cat *", "cd node_modules/kit && cat index.js"],
+    ...["grep -rn 'a*b[c' src", "echo 'file://made-up/x' '\\0' '**/*.{ts,tsx}'", "ls missing/*/x", `echo ${"long*".repeat(400)}`],
+  ]) {
+    for (const task of roles) assert.equal(outcome("bash", { command }, task), "run", `${task.role} ${command.slice(0, 80)}`);
+  }
+  // It changes files, which a planner is asked about whatever it touches.
+  assert.equal(outcome("bash", { command: "cp a.txt node_modules/kit/b.js" }, roles[0]!), "run");
 });
 
 test("read only: a debugger writes in its folder, unless it judges another one's changes or nobody could see its own", (t) => {
