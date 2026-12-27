@@ -30,16 +30,21 @@ test("countdown: for one question at a time, and anew when the user is there", (
   const wait = { on: true, seconds: 10 };
   /** Looks some seconds later. */
   const after = (seconds: number, about: object | undefined, set = wait) => ((now += seconds * 1000), countdown.look(about, set));
+  assert.equal(countdown.ends, undefined);
   assert.equal(after(0, one), 10);
+  assert.equal(countdown.ends, 10_000);
   assert.equal(after(4, one), 6);
+  assert.equal(countdown.ends, 10_000, "the end stays where it is while the time runs");
   assert.equal(after(1, two), 10, "another question has its own time");
   assert.equal(after(4, two), 6);
   countdown.restart();
+  assert.equal(countdown.ends, now + 10_000);
   assert.equal(after(4, two), 6);
   assert.equal(after(1, two, { on: true, seconds: 30 }), 30, "the user changed the time");
   assert.equal(after(1, two, { on: false, seconds: 30 }), undefined);
   assert.equal(after(1, two), 10, "switched on again it begins anew");
   assert.equal(after(1, undefined), undefined);
+  assert.equal(countdown.ends, undefined);
   assert.equal(after(1, two), 10);
   // The computer slept for an hour: nobody could have answered.
   assert.equal(after(3600, two), 5);

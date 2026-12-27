@@ -19,7 +19,7 @@ import { installedPlugins, judgePlugin, listCall, pluginOf } from "../src/plugin
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
 import { purpose, purposeIn } from "../src/purpose.ts";
 import { ASK_PARAMETERS, ASK_USER, checkQuestions } from "../src/questions.ts";
-import { FAILURES, LEAVE, NOT_READ, YES, isAlone } from "../src/unattended.ts";
+import { ALWAYS, FAILURES, NO, NOT_READ, SESSION, type VERBS, YES, changeButtons, isAlone } from "../src/unattended.ts";
 import { type Choice, ROLES, type Role, debuggerIncomplete, distinct, isModelName, orderFor, readSettings, settingsFile, settingsText, writeSettings } from "../src/roles.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
 import { differences, snapshot } from "../src/snapshot.ts";
@@ -93,12 +93,6 @@ const PLAIN_NAME = /^[\w@./+-]{1,80}$/;
 
 /** The longest call of a plugin's tool that is put to the user; a longer one could hide its end. */
 const LONGEST_CALL = 4_000;
-
-/** The button that allows a tool of a plugin for good. */
-const ALWAYS = "Always allow";
-
-/** The button that allows a program that runs any code, until the commander restarts or opens another conversation. */
-const SESSION = "Allow this session";
 
 /** How often the logs of the agents are looked at, in milliseconds. This reads small local files and calls no model. */
 const LOOK_EVERY = 1_000;
@@ -421,17 +415,17 @@ export default function commander(pi: ExtensionAPI): void {
    * @param folder - the folder
    * @param ctx - the context of the call
    * @param about - what the question is for
-   * @param verb - what happens next, such as "start"
+   * @param verb - what happens next
    * @returns undefined when it may go on, else why not, for the model
    */
   // TEST:extension.test.ts[uncommitted]
-  const settle = async ({ scope, crew }: Parts, folder: string, ctx: ExtensionContext, about: string, verb: string): Promise<string | undefined> => {
+  const settle = async ({ scope, crew }: Parts, folder: string, ctx: ExtensionContext, about: string, verb: (typeof VERBS)[number]): Promise<string | undefined> => {
     for (;;) {
       const open = uncommitted.open(folder, crew.works(folder));
       if (!open) return undefined;
       const { files, inside } = open;
       const branch = (await scope.folderFacts(folder))?.branch;
-      const [commit, leave, stop] = [`Commit, then ${verb}`, `${LEAVE}${verb}`, `Do not ${verb}`];
+      const { commit, leave, stop } = changeButtons(verb);
       // Without a branch a commit would soon be hard to find.
       const offers = files.length > 0 && branch !== undefined;
       const text = [
@@ -692,7 +686,7 @@ export default function commander(pi: ExtensionAPI): void {
       : `"${SESSION}" lets this commander do this until it restarts or another conversation is opened. Nobody looks at the code then, and code can change files.`;
     const covers = `${lasts}\n${list}${any}`;
     // The window shows the first line as the title. The harmless button is last, and the one beside it allows no more than this call.
-    const answer = await ctx.ui.select(`${title}\n${question}\n\n${covers}\n\n${listCall(input)}`, [button, YES, "No"]);
+    const answer = await ctx.ui.select(`${title}\n${question}\n\n${covers}\n\n${listCall(input)}`, [button, YES, NO]);
     if (answer === SESSION && session) {
       for (const grant of session) {
         if ("program" in grant) passing.programs.push(grant.program);

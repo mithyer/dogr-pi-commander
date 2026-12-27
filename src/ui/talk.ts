@@ -2,7 +2,7 @@
 
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { ASK_USER, type Asked } from "../questions.ts";
-import { YES, duration } from "../unattended.ts";
+import { NO, YES, duration } from "../unattended.ts";
 
 /** How urgent a line is. */
 export type Tone = "info" | "warning" | "error";
@@ -294,7 +294,7 @@ export class Talk {
         method === "confirm"
           ? [
               { label: YES, reply: answer({ confirmed: true }) },
-              { label: "No", reply: answer({ confirmed: false }) },
+              { label: NO, reply: answer({ confirmed: false }) },
             ]
           : (record.options as string[]).map((value) => ({ label: clean(value), reply: answer({ value }) }));
       if (!choices.length) return cancel;

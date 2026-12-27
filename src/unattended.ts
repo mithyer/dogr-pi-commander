@@ -1,11 +1,31 @@
-// What happens to a question when the user is not there: which button lets the work go on, and how long the window waits before it takes it.
-// The user switches this on in the settings; without that every question waits for as long as it takes.
+// The buttons of the questions, and what happens to a question when the user is not there: which button lets the work go on, and how long
+// the window waits before it takes it. The user switches this on in the settings; without that every question waits for as long as it takes.
 
 /** The button that agrees to a question. */
 export const YES = "Yes";
 
+/** The button that refuses it. */
+export const NO = "No";
+
+/** The button that allows a tool of a plugin for good. */
+export const ALWAYS = "Always allow";
+
+/** The button that allows a program that runs any code, until the commander restarts or opens another conversation. */
+export const SESSION = "Allow this session";
+
 /** How the button begins that goes on beside changes which are not committed, and leaves them as they are. */
 export const LEAVE = "Leave them and ";
+
+/** What can happen next to changes that are not committed. */
+export const VERBS = ["start", "switch", "open it"] as const;
+
+/**
+ * Names the buttons of the question about changes that are not committed.
+ *
+ * @param verb - what happens next
+ * @returns the one that commits them before, the one that leaves them, and the one that stops
+ */
+export const changeButtons = (verb: (typeof VERBS)[number]) => ({ commit: `Commit, then ${verb}`, leave: `${LEAVE}${verb}`, stop: `Do not ${verb}` });
 
 /** The button that keeps every conversation of the user unread. The others of that question name one each, the newest first. */
 export const NOT_READ = "Do not read";
@@ -114,6 +134,12 @@ export class Countdown {
     else this.#left -= Math.max(0, Math.min(now - this.#looked, MOST_BETWEEN));
     this.#looked = now;
     return Math.max(0, Math.ceil(this.#left / 1000));
+  }
+
+  /** When the time is over, in milliseconds since 1970; undefined when nothing is counted. It stays the same as long as the time just runs. */
+  // TEST:unattended.test.ts[countdown]
+  get ends(): number | undefined {
+    return this.#about && this.#looked + this.#left;
   }
 
   /** Starts the time anew, because the user is there. */
