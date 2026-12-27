@@ -89,3 +89,14 @@ test("owes: a report is owed from the instruction until it is there, in the conv
   assert.equal(owesReport([started("one"), took(0), stopped, { kind: "ended" }, started("one")], orders), true);
   assert.equal(owesReport([started("one"), took(0), stopped, started("two")], orders), false);
 });
+
+test("kept: the entry after a call takes the place of the one before it, for each folder", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-kept-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const folder = TaskFolder.create(dir, { role: "coder", title: "made-up", folder: "/made-up", models: [{ model: "made-up/fake" }], since: 1 });
+  assert.deepEqual(folder.kept(), []);
+  const one = { call: "1", what: "git restore .", folder: "/made-up", tree: "abc", refs: ["abc refs/heads/main"], at: 1 };
+  const other = { ...one, folder: "/made-up/sub" };
+  for (const kept of [one, other, { ...one, refs: [] }]) folder.keep(kept);
+  assert.deepEqual(folder.kept(), [{ ...one, refs: [] }, other]);
+});

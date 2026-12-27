@@ -10,7 +10,7 @@ import { absolute, agentTools, besideReading, judge } from "../src/guard.ts";
 import { installedPlugins, judgePlugin, pluginOf } from "../src/plugins.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
 import { purposeIn } from "../src/purpose.ts";
-import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, headCommit, ownFiles, snapshot } from "../src/snapshot.ts";
+import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, headCommit, hold, movedSince, ownFiles, snapshot } from "../src/snapshot.ts";
 import { type Answer, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder, owesReport } from "../src/tasks.ts";
 import { useVersion } from "../src/version.ts";
 import { neededSoon } from "../src/warm.ts";
@@ -136,6 +136,8 @@ export default function worker(pi: ExtensionAPI): void {
   const written = new Set<string>();
   /** The calls of a planner that were allowed to change files and are not over yet. */
   const changing = new Set<string>();
+  /** The calls that throw something away and are not over yet. */
+  const losing = new Set<string>();
   /** Ends a wait for an answer without one. */
   let giveUp: (() => void) | undefined;
   /** The size of the conversation after the last run, in tokens; missing when it is not known. */
@@ -272,6 +274,22 @@ export default function worker(pi: ExtensionAPI): void {
       folder.note({ kind: "before", ...before, at: Date.now() });
     }
     changing.add(call);
+  };
+
+  /**
+   * Keeps what the repositories of a call hold before the call throws something away.
+   *
+   * @param call - the id of the call
+   * @param what - its command
+   * @param folders - where git throws something away
+   * @throws Error when not everything could be kept, so that the call must not run
+   */
+  // TEST:worker.test.ts[thrown away]
+  const keepBefore = (call: string, what: string, folders: string[]) => {
+    const held = folders.flatMap((each) => hold(each) ?? []);
+    // Several folders can lie in one repository.
+    for (const each of new Map(held.map((one) => [one.folder, one])).values()) folder.keep({ ...each, call, what, at: Date.now() });
+    losing.add(call);
   };
 
   /** Writes down that the agent came to rest. */
@@ -489,13 +507,22 @@ export default function worker(pi: ExtensionAPI): void {
     // Which parameter of a plugin's tool matters is not known, so all of them are shown.
     const what = plugin ? JSON.stringify(input) : String(input.command ?? input.path ?? ".");
     if (what.length > LONGEST_CALL) return block(`${verdict.ask} The call is too long to be judged; make it shorter.`);
+    /** Lets the call run that somebody allowed, unless it would throw away what could not be kept. */
+    const run = () => {
+      try {
+        if (verdict.loses) keepBefore(event.toolCallId, what, verdict.loses);
+        return undefined;
+      } catch (error) {
+        return block(`${verdict.ask} It was allowed and did not run: ${(error as Error).message.split("\n")[0]}`);
+      }
+    };
     // In a run the user began, the user is at this pane and decides here.
     if (by === "user") {
       const about = purposeIn(ctx.sessionManager?.getBranch() ?? [], "the agent");
       const allow = await ctx.ui.confirm(verdict.ask, about ? `${about}\n\n${what}` : what, { signal: ctx.signal, timeout: ANSWER_WAIT });
       if (allow && verdict.writes) beginChange(event.toolCallId);
       folder.note({ kind: "answered", id: 0, allow, by: "user" });
-      return allow ? undefined : block(`${verdict.ask} The user did not allow it.`);
+      return allow ? run() : block(`${verdict.ask} The user did not allow it.`);
     }
     const id = folder.notes().filter((note) => note.kind === "ask").length + 1;
     const question = { id, tool: event.toolName, what, reason: verdict.ask, ...(verdict.writes ? { writes: true as const } : {}) };
@@ -504,7 +531,7 @@ export default function worker(pi: ExtensionAPI): void {
     // Before the note of the answer, so that there is no moment at which the change to come cannot be seen.
     if (answer?.allow && verdict.writes) beginChange(event.toolCallId);
     folder.note({ kind: "answered", id, allow: answer?.allow ?? false, by: answer ? "commander" : "nobody" });
-    if (answer?.allow) return undefined;
+    if (answer?.allow) return run();
     const why = answer ? `The commander did not allow it${answer.reason ? `: ${answer.reason}` : ""}.` : "Nobody allowed it.";
     return block(`${verdict.ask} ${why}`);
   });
@@ -512,6 +539,8 @@ export default function worker(pi: ExtensionAPI): void {
   // It comes for every call, also for one that something else refused after it was allowed here.
   pi.on("tool_execution_end", async (event) => {
     if (changing.delete(event.toolCallId) && !changing.size) lookAfter();
+    if (!losing.delete(event.toolCallId)) return;
+    for (const kept of folder.kept()) if (kept.call === event.toolCallId) folder.keep({ ...kept, refs: movedSince(kept) });
   });
 
   pi.registerTool({

@@ -119,10 +119,7 @@ test("commands: those that leave the task are refused", () => {
     "X=1 command git push",
     "echo $(git push)",
     "bash -lc 'cd x; git push'",
-    "git reset --hard HEAD~1",
     "git clean -fdx",
-    "git branch -D old",
-    "git stash drop",
     "git worktree remove --force ../x",
     "sudo rm x",
     "rm -rf ..",
@@ -170,16 +167,6 @@ test("commands: those that leave the task are refused", () => {
     "git config --system core.editor x",
     "git send-pack origin main",
     "git -c clean.requireForce=false clean -d",
-    "git stash -q drop",
-    "git stash pop",
-    "git restore .",
-    "git restore --staged --worktree a.txt",
-    "git checkout -- .",
-    "git checkout .",
-    "git checkout -f main",
-    "git checkout -B main HEAD~1",
-    "git switch --discard-changes main",
-    "git switch -C main HEAD~1",
     "git -C ../other commit -m x",
     "git --git-dir=../other/.git add .",
     "git --work-tree ../other checkout main",
@@ -297,16 +284,70 @@ test("git: what destroys commits or leaves the computer is refused", () => {
     "git replace abc1234 def5678",
     "git prune",
     "git gc --prune=now",
-    "git tag -d v1",
-    "git tag -f v1",
     "git symbolic-ref HEAD refs/heads/other",
-    "git branch -C a b",
     "git subtree push --prefix=a origin main",
     "git lfs push origin main",
     "cd /tmp/made-up-scratch && git update-ref -d refs/heads/main",
   ]) {
     assert.equal(outcome("bash", { command }), "refuse", command);
   }
+});
+
+/** The folders of which something has to be kept before a command runs, or why it is refused. */
+const losing = (command: string, work: Work = coder()) => {
+  const verdict = judge("bash", { command }, work);
+  return verdict && ("ask" in verdict ? verdict.loses : verdict.refuse);
+};
+
+test("thrown away: what can be kept before is asked about, and the folder is named", () => {
+  for (const command of [
+    ...["git reset --hard HEAD~1", "git reset --merge HEAD", "git clean -fd", "git restore .", "git restore --staged --worktree a.txt"],
+    ...["git checkout -- .", "git checkout .", "git checkout --ours -- a.txt", "git checkout -f main", "git checkout -B main HEAD~1"],
+    ...["git switch --discard-changes main", "git switch -C main HEAD~1", "git read-tree -u --reset HEAD", "git checkout-index -f -a"],
+    ...["git stash drop", "git stash -q drop", "git stash pop", "git stash clear"],
+    ...["git branch -D old", "git branch -C a b", "git branch -f main HEAD~1", "git tag -d v1", "git tag -f v1"],
+    ...["rtk git restore a.txt", "echo a.txt | xargs git checkout --", "git -c color.ui=never restore a.txt", "bash -c 'git restore a.txt'"],
+  ]) {
+    assert.deepEqual(losing(command), [WORK], command);
+    assert.deepEqual(losing(command, { role: "debugger", folder: WORK }), [WORK], command);
+    assert.equal(outcome("bash", { command }, { role: "planner", folder: WORK, plan: "/made-up/plan.md" }), "refuse", command);
+  }
+  // Behind the brackets the shell is back in the folder before, so both are kept.
+  for (const command of ["cd sub && git reset --hard", "(cd sub; ls); git reset --hard", "git -C sub reset --hard", "bash -c 'cd sub; git reset --hard'"]) {
+    assert.deepEqual([...(losing(command) ?? [])].sort(), [WORK, `${WORK}/sub`], command);
+  }
+  assert.ok(losing("cd /tmp/made-up-scratch && git reset --hard")!.length, "a worktree of the project can lie there");
+  const both = judge("bash", { command: "curl https://example.com; git restore a.txt" }, coder());
+  assert.match((both as { ask: string }).ask, /throws changes away/, "what would be lost is said first");
+  assert.equal(outcome("bash", { command: "GIT_INDEX_FILE=/tmp/made-up-index git read-tree HEAD" }), "ask", "an index of its own loses nothing");
+  for (const command of ["git read-tree HEAD", "git checkout-index -a --prefix=/tmp/made-up/", "git restore --staged a.txt", "git clean -nd", "git stash", "git switch main", "git branch -d old", "git rebase main"]) {
+    assert.equal(losing(command), undefined, command);
+  }
+});
+
+test("thrown away: what cannot be kept before is refused", () => {
+  for (const command of [
+    // Nobody knows where it is.
+    ...["cd $X && git restore a.txt", "cd $X && bash -c 'git restore a.txt'", "git -C ../other reset --hard", "git --git-dir=.git checkout -- a.txt"],
+    ...["GIT_DIR=sub/.git git reset --hard", "export GIT_WORK_TREE=sub; git restore ."],
+    // Files that git ignores, repositories inside of this one, and submodules.
+    ...["git clean -fdx", "git clean -fdX", "git clean -ffd", "git clean -f -d --force", "git clean -fd -e $X", "git -c core.excludesFile=/dev/null clean -fd"],
+    ...["git reset --hard --recurse-submodules", "git -c submodule.recurse=true restore .", "git submodule foreach 'git reset --hard'"],
+    "git reset --hard && git push",
+  ]) {
+    assert.equal(typeof losing(command), "string", command);
+  }
+});
+
+test("short forms: git takes an option that is not written out", () => {
+  for (const command of [
+    ...["git reset --har", "git restore --staged --work a.txt", "git switch --disc main", "git checkout --forc main", "git tag --del v1"],
+    ...["git branch --forc main HEAD~1", "git reset --hard=x"],
+  ]) {
+    assert.deepEqual(losing(command), [WORK], command);
+  }
+  for (const command of ["git branch --del old", "git branch --mo new", "git branch --set-up=origin/main"]) assert.equal(outcome("bash", { command }), "ask", command);
+  for (const command of ["git branch --merged", "git branch --contains abc1234", "git branch --column"]) assert.equal(outcome("bash", { command }), "run", command);
 });
 
 test("git: a debugger looks and does not commit", () => {
@@ -463,8 +504,7 @@ test("git data: neither another spelling nor a link reaches it, in a folder that
   symlinkSync("/etc/made-up-new.txt", join(dir, "work", "dangling"));
   assert.equal(outcome("write", { path: "dangling" }, task), "ask");
   // A file that exists is a change of the work when it is given to checkout.
-  assert.ok(refuse("bash", { command: "git checkout a.txt" }, task));
-  assert.ok(refuse("bash", { command: "git checkout HEAD a.txt" }, task));
+  for (const command of ["git checkout a.txt", "git checkout HEAD a.txt"]) assert.deepEqual(losing(command, task), [task.folder], command);
 });
 
 test("removal: nothing that holds the work folder, also below the folder for temporary files", (t) => {

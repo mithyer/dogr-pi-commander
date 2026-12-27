@@ -178,6 +178,11 @@ export interface Ask {
   session?: Passing[];
   /** Further reasons, when more than one thing has to be allowed. */
   also?: string[];
+  /**
+   * The folders in which git throws something away: changes that are not committed, or where a branch, a tag or a stash points. Whoever
+   * lets the call run has to keep before what they hold, see `hold` in `src/snapshot.ts`.
+   */
+  loses?: string[];
 }
 
 /** Why a tool call does not simply run: it is refused for good, or somebody has to allow it first. */
@@ -227,8 +232,8 @@ const USUAL = new Set(["add", "apply", "branch", "commit", "config", "init", "mv
 /** Git commands that make or move commits, which is not what a debugger is for. */
 const COMMITTING = new Set(["am", "cherry-pick", "commit", "merge", "pull", "rebase", "revert"]);
 
-/** Options with which `git branch` changes a branch that is there. */
-const BRANCH_CHANGES = /^(-u.*|-[a-zA-Z]*[cdm][a-zA-Z]*|--(copy|delete|move|set-upstream-to|unset-upstream|edit-description)(=.*)?)$/;
+/** Options with which `git branch` changes a branch that is there, also in the short forms that git takes, such as `--del`. */
+const BRANCH_CHANGES = /^(-u.*|-[a-zA-Z]*[cdm][a-zA-Z]*|--(cop|d|mo|set-u|un|e)[\w-]*(=.*)?)$/;
 
 /** Options with which `git branch` only lists, also when a name or a commit follows. */
 const BRANCH_LISTS = /^(-[alrv]+|--(list|all|remotes|verbose|show-current|contains|no-contains|merged|no-merged|points-at|format|sort)(=.*)?)$/;
@@ -732,7 +737,7 @@ function askGit(name: string, rest: string[], place: string): string | undefined
     const dash = rest.indexOf("--");
     const paths = dash >= 0 && dash < rest.length - 1;
     const names = (word: string) => word.startsWith("-") || word === "HEAD" || onlyPath(word) || existsSync(resolve(place, word));
-    return !rest.includes("--merge") && (paths || rest.every(names)) ? undefined : "git reset moves the branch away from commits that are there.";
+    return paths || rest.every(names) ? undefined : "git reset moves the branch away from commits that are there.";
   }
   if (name === "commit" && rest.some((word) => word.startsWith("--am"))) return "git commit --amend replaces a commit that is there.";
   if (name === "rebase") return "git rebase rewrites commits that are there.";
@@ -797,9 +802,81 @@ function takeLook(look: Look | undefined, work: Work, asks: Ask[], command?: str
   return undefined;
 }
 
+/** Why something is not thrown away of which nobody knows what it is. */
+const UNCLEAR = "It is not clear what that would be, so it cannot be kept before. Go into the folder first, and leave out settings of git.";
+
+/** Sets a variable that can send git to other files or give it other settings. Those left out only choose a program for texts. */
+const GIT_VARIABLE = /\bGIT_(?!(PAGER|EDITOR|SEQUENCE_EDITOR|TERMINAL_PROMPT)=)\w+=/;
+
 /**
- * Checks a git command. What destroys commits or leaves the computer is refused; what only reads and the usual work of a coder runs;
- * everything else is allowed first, so that a command that nobody thought of does not simply run.
+ * Tells whether a word is an option, also in a short form: git takes `--har` for `--hard`. A form that could be another option counts as
+ * well, so this is only for options that do harm.
+ *
+ * @param word - the word
+ * @param long - the option in full
+ * @returns whether git may take it for that option
+ */
+// TEST:guard.test.ts[short forms]
+function means(word: string, long: string): boolean {
+  const [name = ""] = word.split("=");
+  return name.length > 2 && long.startsWith(name);
+}
+
+/**
+ * Tells whether `git clean` only shows what it would remove.
+ *
+ * @param rest - its words
+ * @returns true for a dry run. The `n` in `-en` is a pattern and no option.
+ */
+function onlyShows(rest: string[]): boolean {
+  return rest.some((word) => word === "--dry-run" || /^-[a-df-zA-Z]*n/.test(word));
+}
+
+/**
+ * Says what a git command throws away that can be kept before.
+ *
+ * @param name - the command
+ * @param rest - its words
+ * @param place - the folder git works in
+ * @returns the reason, or undefined when it throws nothing away
+ */
+// TEST:guard.test.ts[thrown away, short forms]
+function throwsAway(name: string, rest: string[], place: string): string | undefined {
+  const has = (long: string, short: RegExp) => rest.some((word) => means(word, long) || short.test(word));
+  const plain = rest.filter((word) => !word.startsWith("-"));
+  if (name === "reset" && (has("--hard", /^$/) || has("--merge", /^$/))) return "This form of git reset throws changes away.";
+  // Without these options they leave the files alone: the usual way to put a patch together in an index of its own.
+  if ((name === "read-tree" && has("--update", /^-[a-zA-Z]*u/)) || (name === "checkout-index" && has("--force", /^-[a-zA-Z]*f/))) {
+    return `This form of git ${name} throws changes away.`;
+  }
+  if (name === "clean" && !onlyShows(rest)) return "git clean removes files that were never committed.";
+  if (name === "restore") {
+    // The value of `-s` can hold an `S`, too.
+    const index = rest.some((word) => word === "--staged" || /^-[a-rt-zA-Z]*S/.test(word));
+    return index && !has("--worktree", /^-[a-zA-Z]*W/) ? undefined : "git restore throws changes away. Only --staged alone does not.";
+  }
+  if (name === "checkout") {
+    if (has("--force", /^-[a-zA-Z]*[fpB]/) || rest.includes("--") || has("--pathspec-from-file", /^$/)) {
+      return "This form of git checkout throws changes away.";
+    }
+    // A word that can only be a path, or that names a file or folder that exists: its changes are lost.
+    if (!rest.includes("-b") && plain.some((word) => onlyPath(word) || existsSync(resolve(place, word)))) {
+      return "git checkout of a file or folder throws its changes away.";
+    }
+  }
+  if (name === "switch" && (has("--force-create", /^-[a-zA-Z]*[fC]/) || has("--discard-changes", /^$/))) {
+    return "This form of git switch throws changes or commits away.";
+  }
+  if (name === "branch" && has("--force", /^-[a-zA-Z]*[DfMC]/)) return "This removes or moves a branch, whatever only it holds.";
+  if (name === "tag" && (has("--delete", /^-[a-zA-Z]*[df]/) || has("--force", /^$/))) return "This removes or moves a tag.";
+  if (name === "stash" && ["drop", "clear", "pop"].includes(plain[0] ?? "")) return `git stash ${plain[0]} removes a stash.`;
+  return undefined;
+}
+
+/**
+ * Checks a git command. What leaves the computer or cannot be undone is refused; what only reads and the usual work of a coder runs;
+ * everything else is allowed first, so that a command that nobody thought of does not simply run. When it throws something away, the
+ * question names the folder, so that it can be kept before.
  *
  * @param words - its words after `git`
  * @param work - the work
@@ -807,7 +884,7 @@ function takeLook(look: Look | undefined, work: Work, asks: Ask[], command?: str
  * @param asks - takes what somebody has to allow first
  * @returns why it is refused, or undefined
  */
-// TEST:guard.test.ts[git]
+// TEST:guard.test.ts[git, thrown away]
 function refuseGit(words: string[], work: Work, at: string | undefined, asks: Ask[]): string | undefined {
   const { folder } = work;
   let i = 0;
@@ -815,6 +892,8 @@ function refuseGit(words: string[], work: Work, at: string | undefined, asks: As
   let place = at;
   /** The folders named by options; `$` in one of them hides which it is. */
   const named: string[] = [];
+  /** Whether an option may change which files git takes, so that a snapshot without that option would hold others. */
+  let tuned = false;
   // Options before the subcommand; some take a value as the next word.
   while (words[i]?.startsWith("-")) {
     const [option = "", joined] = words[i]!.split(/=(.*)/s);
@@ -826,6 +905,7 @@ function refuseGit(words: string[], work: Work, at: string | undefined, asks: As
     if (work.role === "planner" && setting && value) {
       asks.push({ ask: `The setting ${value} can change what git does.`, writes: true });
     }
+    tuned ||= setting || ["--git-dir", "--work-tree", "--namespace", "--bare"].includes(option);
     if (option === "-C" || option === "--git-dir" || option === "--work-tree") {
       named.push(value);
       if (option === "-C") place = value.includes("$") || place === undefined ? undefined : absolute(value, place);
@@ -852,40 +932,42 @@ function refuseGit(words: string[], work: Work, at: string | undefined, asks: As
   if (prunes || (name === "reflog" && ["delete", "drop", "expire"].includes(sub))) {
     return `git ${name} removes what a lost commit could be brought back with.`;
   }
-  if (name === "tag" && (has("--delete", /^-[a-zA-Z]*[df]/) || has("--force", /^$/))) return "Removing or moving a tag is not part of a task.";
   const config = name === "config" ? refuseConfig(rest) : undefined;
   if (config) return config;
-  if (name === "reset" && has("--hard", /^$/)) return "git reset --hard throws changes away.";
-  if (name === "clean" && !has("--dry-run", /^-[a-zA-Z]*n/)) return "git clean removes files that nobody can bring back.";
-  if (name === "restore" && (!has("--staged", /^-[a-zA-Z]*S/) || has("--worktree", /^-[a-zA-Z]*W/))) {
-    return "git restore throws changes away. Only --staged alone is safe.";
-  }
-  if (name === "checkout") {
-    if (has("--force", /^-[a-zA-Z]*[fpB]/) || (rest.includes("--") && !has("--ours", /^$/) && !has("--theirs", /^$/))) {
-      return "This form of git checkout throws changes away.";
-    }
-    // A word that can only be a path, or that names a file or folder that exists: its changes are lost.
-    const paths = rest.filter((word) => !word.startsWith("-"));
-    if (!rest.includes("-b") && paths.some((word) => onlyPath(word) || existsSync(resolve(place ?? folder, word)))) {
-      return "git checkout of a file or folder throws its changes away.";
+  if (name === "clean" && !onlyShows(rest)) {
+    const ignored = rest.some((word) => /^-[a-df-zA-Z]*[xX]/.test(word));
+    // With `--force` twice it also removes repositories inside of this one.
+    const forced = rest.flatMap((word) => (means(word, "--force") ? ["f"] : (/^-[a-df-zA-Z]+/.exec(word)?.[0].match(/f/g) ?? [])));
+    if (ignored || forced.length > 1 || rest.some((word) => /[$`]/.test(word))) {
+      return "This form of git clean can remove files that are kept nowhere, such as those that git ignores. Name them with rm.";
     }
   }
-  if (name === "switch" && (has("--force", /^-[a-zA-Z]*[fC]/) || has("--discard-changes", /^--force-create/))) {
-    return "This form of git switch throws changes or commits away.";
-  }
-  if (name === "branch" && has("--force", /^-[a-zA-Z]*[DfMC]/)) return "Forced changes of a branch are not part of a task.";
   if (name === "worktree" && sub !== "list") return "Only the commander makes and removes worktrees.";
-  if (name === "stash" && ["drop", "clear", "pop"].includes(sub)) return "A stash may hold work of the user. Use git stash apply.";
   if (name === "submodule" && sub === "foreach") {
     // What stands behind it runs in a shell in each submodule, all of which lie below the folder.
     const text = rest.slice(rest.indexOf(sub) + 1);
     while (/^--(quiet|recursive)$/.test(text[0] ?? "")) text.shift();
-    return refuseShell(text.join(" "), work, asks, place);
+    const inner: Ask[] = [];
+    const refuse = refuseShell(text.join(" "), work, inner, place);
+    const lost = inner.find(({ loses }) => loses);
+    if (refuse || lost) return refuse ?? `${lost!.ask} From here it cannot be kept before: do it in each submodule by itself.`;
+    asks.push(...inner);
+    return undefined;
   }
   if (REMOTE.has(name) || (name === "remote" && ["prune", "show", "update"].includes(sub))) asks.push({ ask: `git ${name} goes over the network.` });
   // In a repository of its own below the folder for temporary files an agent may do what is not refused above.
   const scratch = (value: string) => !value.includes("$") && inScratch(absolute(value, at ?? folder), folder);
   const own = place !== undefined && inScratch(place, folder) && named.every(scratch);
+  const lost = throwsAway(name, rest, place ?? folder);
+  if (lost) {
+    // Not free in such a repository either: its data can be those of the project, as in a worktree.
+    if (work.role === "planner") return lost;
+    // Only what is kept before may be thrown away, and a snapshot holds one repository without what lies in its submodules.
+    if (place === undefined || tuned) return `${lost} ${UNCLEAR}`;
+    if (rest.some((word) => means(word, "--recurse-submodules"))) return `${lost} What lies in submodules cannot be kept before: do it in each of them by itself.`;
+    asks.push({ ask: lost, loses: [place] });
+    return undefined;
+  }
   if (work.role === "planner") {
     // Without the folder the text would stay where it is, in the project.
     return own && work.plan && existsSync(place!) ? undefined : takeLook(gitLook(name, rest), work, asks);
@@ -1455,9 +1537,14 @@ function written(name: string, words: string[], index: number): boolean {
  * @returns why it is refused, or undefined
  */
 // TEST:guard.test.ts[commands, asked, links]
-function refuseShell(text: string, work: Work, asks: Ask[], start: string | undefined = work.folder): string | undefined {
+function refuseShell(text: string, work: Work, asks: Ask[], start: string | undefined): string | undefined {
   const { folder } = work;
   let at: string | undefined = start;
+  /**
+   * The folders of the work that the text went through. Behind brackets, as in `(cd a; ls); git reset --hard`, a shell is back where it
+   * was before, which is not followed here. So what is thrown away is kept in each of them.
+   */
+  const visited = new Set<string>();
   /** The folders that `pushd` remembered. */
   const stack: (string | undefined)[] = [];
   const commands = spelledOut(splitShell(text));
@@ -1468,6 +1555,7 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
   const kept = keptPaths(work);
   const defined = new Set(commands.flatMap(({ defines, words }) => defines ?? (words[0] === "function" && words[1] ? words[1] : [])));
   for (const { words, targets, patterns, texts = [] } of commands) {
+    if (at !== undefined && within(at, folder)) visited.add(at);
     const { from, piped, inner } = program(words);
     const name = basename(words[from] ?? "");
     const rest = words.slice(from + 1);
@@ -1556,6 +1644,7 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
       if (verdict) asks.push(verdict);
     }
   }
+  for (const each of asks) if (each.loses) each.loses = [...new Set([...each.loses, ...visited])];
   return undefined;
 }
 
@@ -1568,7 +1657,10 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
  */
 export function refusedCommand(text: string, work: Work): string | undefined {
   // The text may be of another language, in which `a > b` writes no file. So what only a planner may not do is asked about instead.
-  return refuseShell(text, work.role === "planner" ? { ...work, role: "coder" } : work, []);
+  const asks: Ask[] = [];
+  const refuse = refuseShell(text, work.role === "planner" ? { ...work, role: "coder" } : work, asks, work.folder);
+  // Nobody asks about it here, so nothing would be kept before.
+  return refuse ?? asks.find(({ loses }) => loses)?.ask;
 }
 
 /**
@@ -1578,25 +1670,27 @@ export function refusedCommand(text: string, work: Work): string | undefined {
  * @returns a refusal, else one question with every reason. The user can allow it for good only when that is possible for each part, and
  *   until the commander restarts when each part can be allowed in one of the two ways.
  */
-// TEST:guard.test.ts[for good]
+// TEST:guard.test.ts[for good, thrown away]
 export function together(verdicts: (Verdict | undefined)[]): Verdict | undefined {
   const refused = verdicts.find((each) => each && "refuse" in each);
   if (refused) return refused;
   const asks = verdicts.filter((each): each is Ask => each !== undefined);
-  // Who decides has to hear of a change before anything else.
-  const first = asks.find(({ writes }) => writes) ?? asks[0];
+  // Who decides has to hear of a change before anything else, and of what would be lost.
+  const first = asks.find(({ writes }) => writes) ?? asks.find(({ loses }) => loses) ?? asks[0];
   if (!first) return undefined;
   const also = [...new Set(asks.flatMap(({ ask, also = [] }) => [ask, ...also]))].filter((reason) => reason !== first.ask);
   /** Leaves out what is named twice. */
   const once = <T>(grants: T[]): T[] => [...new Map(grants.map((grant) => [JSON.stringify(grant), grant])).values()];
   const always = asks.every((each) => each.always) ? once(asks.flatMap((each) => each.always!)) : [];
   const passing = !always.length && asks.every((each) => each.always || each.session);
+  const loses = [...new Set(asks.flatMap((each) => each.loses ?? []))];
   return {
     ask: first.ask,
     ...(first.writes ? { writes: true } : {}),
     ...(always.length ? { always } : {}),
     ...(passing ? { session: once(asks.flatMap((each): Passing[] => each.always ?? each.session!)) } : {}),
     ...(also.length ? { also } : {}),
+    ...(loses.length ? { loses } : {}),
   };
 }
 
@@ -1608,9 +1702,11 @@ export function together(verdicts: (Verdict | undefined)[]): Verdict | undefined
  * @param start - the folder it runs in, when it is not the work folder
  * @returns why it is refused or has to be allowed first, or undefined when it may run
  */
-export function judgeShell(text: string, work: Work, start?: string): Verdict | undefined {
+export function judgeShell(text: string, work: Work, start = work.folder): Verdict | undefined {
   const asks: Ask[] = [];
   const refuse = refuseShell(text, work, asks, start);
+  const lost = asks.find(({ loses }) => loses);
+  if (!refuse && lost && GIT_VARIABLE.test(text)) return { refuse: `${lost.ask} ${UNCLEAR}` };
   return refuse ? { refuse } : together(asks);
 }
 

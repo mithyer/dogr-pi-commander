@@ -1,10 +1,10 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readdirSync, realpathSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, differences, headCommit, headTree, insideSubmodules, ownFiles, snapshot } from "../src/snapshot.ts";
+import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, differences, headCommit, headTree, hold, insideSubmodules, movedSince, ownFiles, snapshot } from "../src/snapshot.ts";
 import { repository } from "./fixture.ts";
 
 test("snapshot: a change of the same size in the second of the last git command is seen", (t) => {
@@ -146,4 +146,54 @@ test("own: a submodule that somebody else moved is not the agent's, committed or
   assert.deepEqual(during(() => (move(), git("commit", "-qam", "pointer"))), []);
   assert.deepEqual(during(() => move({ [REFLOG_VAR]: REFLOG_MARK })), ["sub"]);
   assert.deepEqual(during(() => move(), [join(folder, "sub", "x.txt")]), ["sub"], "the agent wrote inside of it");
+});
+
+test("hold: files, branches, tags and stashes can be brought back, also old ones after git tidied up", (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-tree-test-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  assert.equal(hold(dir), undefined, "under no git");
+  const { folder, git } = repository(dir);
+  /** Makes everything in the store of git three weeks old. */
+  const age = () => {
+    const then = new Date(Date.now() - 21 * 86_400_000);
+    for (const path of readdirSync(join(folder, ".git/objects"), { recursive: true, withFileTypes: true })) {
+      if (path.isFile()) utimesSync(join(path.parentPath, path.name), then, then);
+    }
+  };
+  git("tag", "-a", "-m", "made up", "v1");
+  git("branch", "stays");
+  writeFileSync(join(folder, "a.txt"), "stashed\n");
+  git("stash", "--quiet");
+  git("switch", "--quiet", "-c", "old");
+  writeFileSync(join(folder, "a.txt"), "of the branch\n");
+  git("commit", "--quiet", "-am", "second");
+  git("switch", "--quiet", "-");
+  const [stash, old, tag] = ["refs/stash", "old", "v1"].map((name) => git("rev-parse", name));
+  age();
+  writeFileSync(join(folder, "a.txt"), "mine\n");
+  mkdirSync(join(folder, "sub"));
+  writeFileSync(join(folder, "sub/new.txt"), "new\n");
+
+  const held = hold(join(folder, "sub"))!;
+  assert.deepEqual([held.folder, held.commit], [realpathSync(folder), headCommit(folder)]);
+  assert.deepEqual(movedSince(held), []);
+  git("reset", "--quiet", "--hard");
+  git("clean", "--quiet", "-fd");
+  git("stash", "drop", "--quiet");
+  git("branch", "-D", "old");
+  git("tag", "-d", "v1");
+  const moved = movedSince(held);
+  assert.deepEqual(moved.map((ref) => ref.split(" ")[0]).sort(), [stash, old, tag].sort());
+  assert.ok(moved.includes(`${old} refs/heads/old`) && moved.some((ref) => ref.startsWith(`${stash} stash: `)));
+  git("reflog", "expire", "--expire=now", "--all");
+  git("gc", "--quiet", "--prune=2.weeks.ago");
+  assert.equal(git("show", `${held.tree}:a.txt`), "mine");
+  assert.equal(git("show", `${held.tree}:sub/new.txt`), "new");
+  assert.equal(git("show", `${stash}:a.txt`), "stashed");
+  assert.equal(git("show", `${old}:a.txt`), "of the branch");
+  assert.equal(git("cat-file", "-t", tag!), "tag");
+  assert.equal(git("tag"), "", "nobody sees what keeps them");
+
+  git("config", "submodule.recurse", "true");
+  assert.throws(() => hold(folder), /submodule\.recurse/);
 });

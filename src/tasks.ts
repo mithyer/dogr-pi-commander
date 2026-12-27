@@ -13,6 +13,7 @@ import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Env } from "./backend.ts";
 import type { Choice, Role } from "./roles.ts";
+import type { Held } from "./snapshot.ts";
 
 /** The variable that tells the worker extension the folder of its task. */
 export const TASK_VAR = "DOGR_COMMANDER_TASK";
@@ -85,6 +86,16 @@ export interface Answer {
   allow: boolean;
   /** Why not, for the agent. */
   reason?: string;
+}
+
+/** What was kept before a tool call that throws something away. */
+export interface Kept extends Held {
+  /** The id of the call. */
+  call: string;
+  /** The command, as the model wrote it. It is data. */
+  what: string;
+  /** When, in milliseconds. */
+  at: number;
 }
 
 /** What an agent hands over at the end of its work. All of it is a claim of the agent. */
@@ -459,6 +470,18 @@ export class TaskFolder {
   /** @param answer - what the commander decided */
   answer(answer: Answer): void {
     this.#append("answers.jsonl", answer);
+  }
+
+  /** @returns what was kept before calls that threw something away, the oldest first */
+  // TEST:tasks.test.ts[kept]
+  kept(): Kept[] {
+    // Written before the call and once more after it. The later entry says which branches, tags and stashes really changed.
+    return [...new Map(readLog<Kept>(join(this.path, "kept.jsonl")).map((kept) => [`${kept.call} ${kept.folder}`, kept])).values()];
+  }
+
+  /** @param kept - what is kept; it takes the place of an earlier entry for the same call and folder */
+  keep(kept: Kept): void {
+    this.#append("kept.jsonl", kept);
   }
 
   /** @returns every note so far */

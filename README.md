@@ -93,9 +93,10 @@ that understands the Program Status Protocol (OSC 7501), such as those of Dogr D
 Then say what you want. A small change goes to one coder; for a larger one a planner writes a plan first and you agree to it before a
 coder starts. Each agent opens in a new tab. Before a coder or a debugger starts next to uncommitted changes, you choose
 once whether to commit them first or to leave them; next to a working agent of yours the task gets a worktree. Every question begins
-with what the step is for. A `git push` of an agent, other risky commands and git commands that remove commits are refused, and nobody can allow
+with what the step is for. A `git push` of an agent, other risky commands and git commands that rewrite the history are refused, and nobody can allow
 reaching for keys and logins. Git commands beyond the usual work, such as amend, rebase, reset, switching or merging branches, wait
-for the commander.
+for the commander. So does what throws changes, a branch, a tag or a stash away; the files, except those that git ignores, and the commits
+are kept before in the store of git, for about two weeks.
 Reading or writing outside the folder and using the network wait until the commander allows the call;
 it asks you when it cannot tell. That catches mistakes; it is **not a sandbox**, because a shell command or a script can hide what
 it does.

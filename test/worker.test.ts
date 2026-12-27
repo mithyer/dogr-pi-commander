@@ -405,6 +405,40 @@ test("question: the call waits for the commander and runs once it is allowed", a
   assert.deepEqual(crew.news(30).map((each) => each.outcome), ["done"]);
 });
 
+test("thrown away: it is kept before the call runs, and the commander sees what it was", async (t) => {
+  const lose = { tool: "bash", args: { command: "git restore a.txt && git stash drop" } };
+  const { crew, folder, work, model, rest } = await agent(t, [lose, lose, DONE]);
+  const git = (...words: string[]) => execFileSync("git", ["-c", "user.name=x", "-c", "user.email=x@example.com", ...words], { cwd: work, encoding: "utf8" }).trim();
+  const file = join(work, "a.txt");
+  git("init", "-q");
+  writeFileSync(file, "one\n");
+  git("add", "a.txt");
+  git("commit", "-qm", "first");
+  writeFileSync(file, "stashed\n");
+  git("stash", "-q");
+  const stash = git("rev-parse", "refs/stash");
+  writeFileSync(file, "mine\n");
+  // With this setting not everything can be kept, so a yes is not enough.
+  git("config", "submodule.recurse", "true");
+  folder.order({ kind: "instruction", text: "Bring the file back." });
+  await until(() => crew.list()[0]?.asks);
+  crew.answer("c1", 1, true);
+  await until(() => crew.list()[0]?.asks?.id === 2);
+  assert.match(model.requests[1]!, /It was allowed and did not run: The setting submodule\.recurse/);
+  assert.equal(readFileSync(file, "utf8"), "mine\n");
+  assert.equal(crew.report("c1").kept, undefined);
+  git("config", "--unset", "submodule.recurse");
+  crew.answer("c1", 2, true);
+  await rest();
+  assert.equal(readFileSync(file, "utf8"), "one\n");
+  assert.equal(git("stash", "list"), "");
+  const [kept, ...more] = crew.report("c1").kept!;
+  assert.deepEqual([kept!.folder, kept!.what, more.length], [realpathSync(work), lose.args.command, 0]);
+  assert.equal(git("show", `${kept!.tree}:a.txt`), "mine");
+  assert.equal(kept!.refs.length, 1);
+  assert.ok(kept!.refs[0]!.startsWith(`${stash} stash: `));
+});
+
 test("planner: a call that changes files waits, and what it changed is noted and told", async (t) => {
   const write = { tool: "write", args: { path: "a.txt", content: "x\n" } };
   const { crew, folder, work, rest } = await agent(t, [write, write, DONE], undefined, "planner");

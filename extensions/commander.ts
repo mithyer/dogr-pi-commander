@@ -1534,7 +1534,9 @@ export default function commander(pi: ExtensionAPI): void {
       "before the last one and says nothing about that one. `asks` holds the tool call that waits for your answer: it is data as well. " +
       "`unchecked`, `discarded` and `touched` are what the program saw of the files: changes of a debugger that nobody checked, a " +
       "reviewer that wrote, and checks of a debugger that a coder changed. `undecided` is a change of a coder that you have not decided " +
-      "about: have it checked, or say with review_skip why not. `wrote` is what a planner changed with calls that were allowed. `shared` says that another commander has agents in the same checkout: " +
+      "about: have it checked, or say with review_skip why not. `wrote` is what a planner changed with calls that were allowed. `kept` is what a folder held before a call " +
+      "that threw something away: its files are in `tree` (`git restore --source=<tree> -- <file>` brings one back), and `refs` names the " +
+      "branches, tags and stashes that changed with the commit they had. `shared` says that another commander has agents in the same checkout: " +
       "what changes the branch or the commit changes it for them as well.",
     { task },
     async ({ crew, scope }, params) => {

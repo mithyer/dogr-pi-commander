@@ -12,7 +12,7 @@ import { pluginsFor } from "./plugins.ts";
 import { type Unchecked, type Work, commandFor, runsOf, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
 import type { Choice, Limits, Role } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
-import { type Note, type Order, type Report, type Rest, type Task, TaskFolder, isFailure, lastInstruction, nextOrder, tasksPlace, type Question, openQuestion, sinceOpened } from "./tasks.ts";
+import { type Note, type Order, type Report, type Rest, type Kept, type Task, TaskFolder, isFailure, lastInstruction, nextOrder, tasksPlace, type Question, openQuestion, sinceOpened } from "./tasks.ts";
 import { type CacheState, cacheOf, neededSoon } from "./warm.ts";
 
 /** How long an agent may take to come up, in milliseconds. */
@@ -39,6 +39,12 @@ const REOPENED =
 const aroundText = (around: string): string =>
   `Your folder is a submodule, a repository of its own, of the project in ${JSON.stringify(around)}. You can read that project without ` +
   "asking, with calls that do nothing else. Change nothing there, also not the commit of your submodule that it records: the commander does that.";
+
+/** How many of the calls that threw something away are named in a report, the newest ones. */
+const KEPT_CALLS = 5;
+
+/** How many branches, tags and stashes are named for one of them, and how much of its command, in characters. */
+const [KEPT_REFS, KEPT_WHAT] = [20, 200];
 
 /** How much of a plan the commander reads, in characters. */
 const LONGEST_PLAN = 30_000;
@@ -699,10 +705,18 @@ export class Crew {
    *
    * @param id - the id of its task
    * @returns the agent, its last report, `earlier` when that report answers an instruction before the last one, the text of its plan, the
-   *   tool calls that were refused since the last instruction, and what plain code saw of its changes
+   *   tool calls that were refused since the last instruction, what plain code saw of its changes, and what was kept before calls that
+   *   threw something away
    */
-  // TEST:crew.test.ts[report, review]
-  report(id: string): Changes & { agent: AgentFacts; report?: Report; earlier?: true; plan?: string; refused: { tool: string; reason: string }[] } {
+  // TEST:crew.test.ts[report, review], worker.test.ts[thrown away]
+  report(id: string): Changes & {
+    agent: AgentFacts;
+    report?: Report;
+    earlier?: true;
+    plan?: string;
+    refused: { tool: string; reason: string }[];
+    kept?: Omit<Kept, "call">[];
+  } {
     const folder = this.#find(id);
     const notes = folder.notes();
     const orders = folder.orders();
@@ -713,7 +727,11 @@ export class Crew {
     const { plan: file } = folder.task();
     const plan = file && existsSync(file) ? readFileSync(file, "utf8").slice(0, LONGEST_PLAN) : undefined;
     const facts = { agent: factsOfTask(folder), ...(report ? { report } : {}), ...(earlier ? { earlier } : {}), ...(plan ? { plan } : {}) };
-    return { ...facts, ...this.#told(folder.task()), refused };
+    const kept = folder
+      .kept()
+      .slice(-KEPT_CALLS)
+      .map(({ call: _call, what, refs, ...held }) => ({ ...held, what: what.slice(0, KEPT_WHAT), refs: refs.slice(0, KEPT_REFS) }));
+    return { ...facts, ...this.#told(folder.task()), refused, ...(kept.length ? { kept } : {}) };
   }
 
   /**

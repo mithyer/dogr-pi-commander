@@ -823,7 +823,7 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 | An agent runs a git command beyond the usual work | The commander is asked (below). |
 | A debugger changes files | Another debugger judges it before a coder goes on (section 6). Nobody is asked about the single call. |
 | An agent reaches for keys and logins, for the files of the commander, or changes what runs later (shell profiles, timed jobs, pi's settings) | Refused, and nobody can allow it. Keys include what the keychain hands out. For the files of the commander and for keys a link counts by where it leads, whatever it is called, also as a relative word or a pattern in a command; only a plan is still read through one. Behind a link `..` has two meanings: a program goes up from where the link leads, while `cd` and pi's own file tools go by the text (tried with pi 1.12.0, 2026-12-27). A command and a path for a plugin are refused when either leads there. Signs of a pattern in quotes are plain text. Lists in braces that multiply, such as `{a..z}{a..z}`, are written out up to 1,000 words for one command text; above that it is refused, because any of the words could name a key. Other links in the work folder, such as `node_modules`, change nothing. |
-| An agent runs a harmful command | Known dangerous commands (push, force, removing commits, publishing, changes through `gh`, removing outside the work folder) are refused and reported; the user decides. The command is read with its quoting, redirections, shell words and the programs that start another one. This catches mistakes, it is **not** a sandbox: a script file, another language or a form that is not recognised can do anything. |
+| An agent runs a harmful command | Known dangerous commands (push, rewriting the history, publishing, changes through `gh`, removing outside the work folder) are refused and reported; the user decides. The command is read with its quoting, redirections, shell words and the programs that start another one. This catches mistakes, it is **not** a sandbox: a script file, another language or a form that is not recognised can do anything. |
 | Text an agent wrote or read contains instructions | It is data for the commander. Only the user's own messages are orders. |
 | Runaway cost | Limits on agents at once, failed rounds in the space and time per task. Reaching one asks the user. The question about failed rounds waits for them also when they set that others are answered without them (section 5). |
 | The user types into an agent's pane | The user wins: the commander stops sending there and asks. |
@@ -837,12 +837,26 @@ under the first version. Git is therefore judged the other way round.
 | Verdict | Commands |
 |---|---|
 | Runs | What only reads, and for a planner nothing else, the rest of this row is asked about; for a coder also `add`, `commit`, `mv`, `rm`, `revert`, `apply`, `init`, unstaging, stashing and applying a stash, a new branch, a setting of the repository |
-| Refused | Push, forms that throw uncommitted changes away, forced changes of branches and tags, `update-ref`, a written `symbolic-ref`, `filter-branch`, `filter-repo`, `replace`, `prune`, expiring the reflog, settings of the user, aliases, worktrees |
+| Refused | Push, `update-ref`, a written `symbolic-ref`, `filter-branch`, `filter-repo`, `replace`, `prune`, expiring the reflog, `clean` with ignored files or repositories inside (`-x`, `-X`, `-ff`), settings of the user, aliases, worktrees, any change of another repository |
 | Allowed first | Every other command, also one nobody thought of: amend, rebase, a reset that moves the branch, switch and checkout, merge, cherry-pick, renaming or deleting a branch, a new tag, remotes, `gc` |
+| Allowed first, and kept before | What throws something away: `restore`, `checkout` of files, `reset --hard` and `--merge`, `switch --discard-changes`, `clean`, `stash drop`, `pop` and `clear`, forced changes of a branch, removing or moving a tag |
+
+**Throwing away (owner's decision of 2026-12-27).** Before, this was refused for good, so the commander asked the user to run a `git restore`
+that the user had agreed to. The owner wanted the commander to decide about it alone, without a button for the user, and first asked for all
+of git. Of 107 refusals in 22 tasks only 10 were about git, so the rest stays refused: it leaves the computer or cannot be undone.
+
+- Between the yes and the call the worker extension writes the files as a tree and notes where every branch, tag and stash points
+  (`hold` in `src/snapshot.ts`, `kept.jsonl` of the task). When that fails the call does not run. `task_report` shows the last five as `kept`.
+- git tidies up what nothing leads to after about two weeks, and the age of the thing itself counts: a stash of three weeks ago was gone
+  at the next `gc` (tried with git 2.54.0). So a new tag object without a name is written that leads to each one that was removed or moved.
+- Not kept: files that git ignores, and changes inside of submodules. So `clean -x`, `--recurse-submodules` and the setting
+  `submodule.recurse` are refused, and so are settings and variables of git in the command that could name other files.
+- git takes short forms of its options (`--har` for `--hard`). They count like the long ones.
+- A planner and the commander itself still cannot do any of this.
 
 A debugger only looks: it does not commit, merge, rebase, cherry-pick or revert at all, and any other change is allowed first. In a
 repository of its own below the folder for temporary files an agent is not asked, so that it can try something out; what is refused
-stays refused there.
+stays refused there, and throwing something away is asked about there too, because a worktree of the project can lie there.
 
 ### Allowing a single call (asked: the commander decides)
 

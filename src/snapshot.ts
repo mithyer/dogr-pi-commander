@@ -31,17 +31,18 @@ const LARGEST = 16 * 1024 * 1024;
  * @param folder - where it runs
  * @param words - its arguments
  * @param env - the environment, when it is not the usual one
+ * @param input - what it reads, if anything
  * @returns what it printed
  * @throws Error when git fails
  */
-function git(folder: string, words: string[], env = process.env): string {
+function git(folder: string, words: string[], env = process.env, input?: string): string {
   return execFileSync("git", ["--no-optional-locks", "-c", "core.fsmonitor=false", ...words], {
     cwd: folder,
     env,
     encoding: "utf8",
     timeout: LIMIT,
     maxBuffer: LARGEST,
-    stdio: ["ignore", "pipe", "pipe"],
+    ...(input === undefined ? { stdio: ["ignore", "pipe", "pipe"] } : { input, stdio: "pipe" }),
   });
 }
 
@@ -295,4 +296,81 @@ export function ownFiles(folder: string, before: { tree: string; commit?: string
     return !movedByOthers(place, each.before.slice(SUBMODULE.length), each.after.slice(SUBMODULE.length));
   });
   return own.map(({ path }) => path);
+}
+
+/**
+ * What a repository held before a command that throws something away. All of it stays in the store of git until git tidies up, which by
+ * default leaves alone what is younger than two weeks and everything that such a thing leads to.
+ */
+export interface Held {
+  /** The top folder of the checkout. */
+  folder: string;
+  /** The files as a tree, those that are not committed included. */
+  tree: string;
+  /** The commit that was checked out; missing in a repository without one. */
+  commit?: string;
+  /** Where every branch, tag and stash pointed, as `<commit> <name>`; once the command is over only those that point there no more. */
+  refs: string[];
+}
+
+/**
+ * Lists the branches, tags and stashes of a repository.
+ *
+ * @param folder - a folder in the checkout
+ * @returns each as `<commit> <name>`. A stash has its message as the name, because its number changes when another one goes.
+ * @throws Error when git fails
+ */
+function refsOf(folder: string): string[] {
+  const refs = git(folder, ["for-each-ref", "--format=%(objectname) %(refname)"]).split("\n");
+  const stashes = git(folder, ["-c", "log.showSignature=false", "stash", "list", "--format=%H stash: %gs"]).split("\n");
+  return [...refs.filter((line) => !line.endsWith(" refs/stash")), ...stashes].filter(Boolean);
+}
+
+/**
+ * Keeps what a repository holds, so that it can be brought back after a command that throws something away. Files that git ignores are
+ * not part of it, and of a submodule only the commit is.
+ *
+ * @param folder - a folder in the checkout
+ * @returns what it holds; nothing when the folder is under no git, where git cannot throw anything away either
+ * @throws Error when not all of it could be kept, so that the command must not run
+ */
+// TEST:snapshot.test.ts[hold], worker.test.ts[thrown away]
+export function hold(folder: string): Held | undefined {
+  const shot = snapshot(folder);
+  if (!shot) return undefined;
+  if (!shot.tree) throw new Error("git could not keep before what is there now.");
+  if (git(folder, ["config", "--type=bool", "--default", "false", "--get", "submodule.recurse"]).trim() === "true") {
+    throw new Error("The setting submodule.recurse lets git change submodules too, and what lies in them cannot be kept before.");
+  }
+  const top = git(folder, ["rev-parse", "--show-toplevel"]).replace(/\n$/, "");
+  const commit = headCommit(folder);
+  return { folder: top, tree: shot.tree, ...(commit ? { commit } : {}), refs: refsOf(folder) };
+}
+
+/**
+ * Tells which branches, tags and stashes are not where they were, and has git leave alone for the next two weeks what they led to. A
+ * stash of last month would be gone the next time git tidies up, because its own age counts. A new object that leads to it keeps it.
+ *
+ * @param held - what the repository held
+ * @returns their old entries; all of them when git cannot tell
+ */
+// TEST:snapshot.test.ts[hold]
+export function movedSince({ folder, refs }: Held): string[] {
+  let moved: string[];
+  try {
+    const now = new Set(refsOf(folder));
+    moved = refs.filter((ref) => !now.has(ref));
+  } catch {
+    return refs;
+  }
+  for (const [id = ""] of moved.map((ref) => ref.split(" "))) {
+    try {
+      const type = git(folder, ["cat-file", "-t", id]).trim();
+      // A tag object without a name in the repository: nobody sees it in a list, and no push takes it along.
+      git(folder, ["mktag"], process.env, `object ${id}\ntype ${type}\ntag dgrm-kept\ntagger dgrm <dgrm@localhost> ${Math.floor(Date.now() / 1000)} +0000\n\n`);
+    } catch {
+      // The entry still names the commit, and mostly git keeps it long enough.
+    }
+  }
+  return moved;
 }
