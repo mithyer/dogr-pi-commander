@@ -554,7 +554,8 @@ test("commands: /stop asks before it stops the agents, and names them", async (t
   const { terminal, told, write, tasks } = open(t);
   await until(() => told().length > 1, "pi listens");
   write("work");
-  await until(() => ofType(told, "prompt").length === 1, "the commander works");
+  // Not what pi was told: until the window has read that the run began, nothing is at work for it.
+  await until(() => terminal.text.includes("Stop (Esc)"), "the commander works");
   // Alone it is stopped as with Escape.
   write("/stop");
   await until(() => ofType(told, "abort").length === 1, "it is stopped at once");
