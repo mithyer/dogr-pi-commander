@@ -152,8 +152,8 @@ export default function worker(pi: ExtensionAPI): void {
   let repeats: Repeat[] = [];
   /** The calls that throw something away and are not over yet. */
   const losing = new Set<string>();
-  /** Ends a wait for an answer without one. */
-  let giveUp: (() => void) | undefined;
+  /** What ends each wait for an answer without one. Several calls can wait at once, when a script of the agent makes them. */
+  const waiting = new Set<() => void>();
   /** The size of the conversation after the last run, in tokens; missing when it is not known. */
   let context: number | undefined;
   /** The name of the task as the session has it. */
@@ -172,7 +172,7 @@ export default function worker(pi: ExtensionAPI): void {
       const done = (answer?: Answer) => {
         clearInterval(look);
         signal?.removeEventListener("abort", stop);
-        giveUp = undefined;
+        waiting.delete(stop);
         resolve(answer);
       };
       const stop = () => done();
@@ -182,7 +182,7 @@ export default function worker(pi: ExtensionAPI): void {
         else if (answer || Date.now() > end) done(answer);
       }, LOOK_EVERY);
       signal?.addEventListener("abort", stop);
-      giveUp = stop;
+      waiting.add(stop);
     });
 
   /**
@@ -396,7 +396,7 @@ export default function worker(pi: ExtensionAPI): void {
         coming = order.models ?? coming;
       } else if (order.kind === "end") {
         // pi closes only when the run is over, and a run that waits for an answer is not.
-        giveUp?.();
+        for (const giveUp of [...waiting]) giveUp();
         ctx.shutdown();
         return;
       } else if (order.kind === "stop") {

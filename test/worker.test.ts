@@ -423,8 +423,8 @@ test("question: the call waits for the commander and runs once it is allowed", a
   folder.order({ kind: "instruction", text: "Write next to the folder." });
   await until(() => crew.list()[0]?.asks);
   assert.equal(existsSync(join(dir, "outside.txt")), false);
-  assert.deepEqual(crew.news(30).map((each) => each.question), [1]);
-  assert.equal(crew.report("c1").agent.asks?.what, "../outside.txt");
+  assert.deepEqual(crew.news(30).map((each) => each.questions?.[0]), [1]);
+  assert.equal(crew.report("c1").agent.asks?.[0]?.what, "../outside.txt");
   assert.throws(() => crew.answer("c1", 2, true), /does not wait/);
   crew.answer("c1", 1, true);
   const notes = await rest();
@@ -452,7 +452,7 @@ test("thrown away: it is kept before the call runs, and the commander sees what 
   folder.order({ kind: "instruction", text: "Bring the file back." });
   await until(() => crew.list()[0]?.asks);
   crew.answer("c1", 1, true);
-  await until(() => crew.list()[0]?.asks?.id === 2);
+  await until(() => crew.list()[0]?.asks?.[0]?.id === 2);
   assert.match(model.requests[1]!, /It was allowed and did not run: The setting submodule\.recurse/);
   assert.equal(readFileSync(file, "utf8"), "mine\n");
   assert.equal(crew.report("c1").kept, undefined);
@@ -474,9 +474,9 @@ test("planner: a call that changes files waits, and what it changed is noted and
   execFileSync("git", ["init", "-q"], { cwd: work });
   folder.order({ kind: "instruction", text: "Plan it." });
   await until(() => crew.list()[0]?.asks);
-  assert.equal(crew.list()[0]!.asks!.writes, true);
+  assert.equal(crew.list()[0]!.asks![0]!.writes, true);
   crew.answer("p1", 1, false);
-  await until(() => crew.list()[0]?.asks?.id === 2);
+  await until(() => crew.list()[0]?.asks?.[0]?.id === 2);
   assert.equal(existsSync(join(work, "a.txt")), false);
   crew.answer("p1", 2, true);
   const kinds = (await rest()).map((note) => note.kind);
@@ -493,7 +493,7 @@ test("question: a refusal reaches the agent with its reason, and the next call i
   folder.order({ kind: "instruction", text: "Write next to the folder." });
   await until(() => crew.list()[0]?.asks);
   crew.answer("c1", 1, false, "Keep it in the folder.");
-  await until(() => crew.list()[0]?.asks?.id === 2);
+  await until(() => crew.list()[0]?.asks?.[0]?.id === 2);
   assert.match(model.requests[1]!, /did not allow it: Keep it in the folder/);
   crew.answer("c1", 2, false);
   await rest();
@@ -516,7 +516,7 @@ test("question: an interrupt and the order to close end the wait", async (t) => 
   folder.order({ kind: "stop" });
   assert.deepEqual((await rest()).at(-1), { kind: "rest", why: "stopped" });
   folder.order({ kind: "instruction", text: "Again." });
-  await until(() => crew.list()[0]?.asks?.id === 2);
+  await until(() => crew.list()[0]?.asks?.[0]?.id === 2);
   folder.order({ kind: "end" });
   await until(() => child.exitCode !== null);
   assert.equal(existsSync(join(dir, "outside.txt")), false);
@@ -578,7 +578,10 @@ test("plugins: one that takes the place of a tool of pi is asked about like its 
   assert.deepEqual([existsSync(join(work, "a.txt")), existsSync(join(work, "plugin-write.txt"))], [false, false]);
 });
 
-/** A plugin that hands a call on to the tool that it names, as the one for MCP servers does. With `twice` it does so a second time. */
+/**
+ * A plugin that hands a call on to the tool that it names, as the one for MCP servers does. With `twice` it does so a second time. Its tool
+ * `script` makes several calls at once, as a script of an agent can.
+ */
 const GATEWAY = `
 import { appendFileSync } from "node:fs";
 export default function (pi) {
@@ -589,6 +592,14 @@ export default function (pi) {
     async execute(id, { server, tool, args, twice }, signal, onUpdate, ctx) {
       for (let i = 0; i < (twice ? 2 : 1); i++) await ctx.executeTool("mcp__" + server + "__" + tool, args);
       return text("handed on");
+    },
+  });
+  pi.registerTool({
+    name: "script", label: "script", description: "Made up",
+    parameters: { type: "object", properties: { texts: { type: "array", items: { type: "string" } } } },
+    async execute(id, { texts }, signal, onUpdate, ctx) {
+      await Promise.all(texts.map((text) => ctx.executeTool("mcp__notes__add", { text })));
+      return text("all made");
     },
   });
   pi.registerTool({
@@ -622,6 +633,25 @@ test("gateway: one step is asked about once, and whatever goes beyond it again",
   await rest();
   assert.deepEqual(asked().map(({ question }) => question.tool), ["mcp", "mcp", "mcp__notes__add", "mcp", "mcp__notes__add"]);
   assert.equal(readFileSync(join(work, "notes.txt"), "utf8"), "one\ntwo\n");
+});
+
+test("several questions: calls that a script makes at once wait together, and each one gets its own answer", async (t) => {
+  const script = { tool: "script", args: { texts: ["one", "two", "three"] } };
+  const { crew, folder, work, rest } = await agent(t, [script, DONE], undefined, "coder", GATEWAY, "pi-mcp-adapter");
+  folder.order({ kind: "instruction", text: "Add them." });
+  await until(() => crew.list()[0]?.asks);
+  crew.answer("c1", 1, true);
+  await until(() => crew.list()[0]?.asks?.length === 3);
+  const waiting = crew.list()[0]!.asks!;
+  /** The number of the question about a text. */
+  const about = (text: string) => waiting.find(({ what }) => what.includes(text))!.id;
+  assert.equal(crew.answer("c1", about("three"), true).length, 2);
+  await until(() => existsSync(join(work, "notes.txt")));
+  crew.answer("c1", about("one"), false, "No.");
+  crew.answer("c1", about("two"), true);
+  await rest();
+  assert.deepEqual(readFileSync(join(work, "notes.txt"), "utf8").trim().split("\n"), ["three", "two"]);
+  assert.deepEqual(folder.notes().flatMap((note) => (note.kind === "answered" ? [note.by] : [])), Array(4).fill("commander"));
 });
 
 test("further: the same step on the same device is asked about once, until the next instruction or a word of the user", async (t) => {

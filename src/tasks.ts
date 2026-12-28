@@ -271,17 +271,16 @@ export function owesReport(notes: Note[], orders: Order[]): boolean {
 }
 
 /**
- * Finds the tool call of an agent that waits for an answer. Only the last question can: an agent asks one at a time.
+ * Finds the tool calls of an agent that wait for an answer. There can be several: a tool that runs a script can call others at once.
  *
  * @param notes - its notes
- * @returns the question, or nothing when none is open
+ * @returns the questions, the oldest first; none when the agent came to rest or began anew since it asked
  */
-// TEST:crew.test.ts[question]
-export function openQuestion(notes: Note[]): Question | undefined {
-  const at = notes.findLastIndex((note) => note.kind === "ask");
-  const asked = notes[at] as Extract<Note, { kind: "ask" }> | undefined;
-  const over = notes.slice(at + 1).some((note) => note.kind === "answered" || note.kind === "rest" || note.kind === "started" || note.kind === "reopened");
-  return asked && !over ? asked.question : undefined;
+// TEST:crew.test.ts[question, several questions]
+export function openQuestions(notes: Note[]): Question[] {
+  const now = notes.slice(notes.findLastIndex(({ kind }) => kind === "rest" || kind === "started" || kind === "reopened") + 1);
+  const answered = new Set(now.flatMap((note) => (note.kind === "answered" ? [note.id] : [])));
+  return now.flatMap((note) => (note.kind === "ask" && !answered.has(note.question.id) ? [note.question] : []));
 }
 
 /**

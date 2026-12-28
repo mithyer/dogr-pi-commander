@@ -642,7 +642,7 @@ the choice of the agent that is closed take both words the same way (`isFailure`
 | The second debugger | Started with `checks` naming the first. It has no tool that edits files and gets the exact `git diff` commands. Its models are `B` first, then `A` (see "Presets of models"), and the model of the first one and of the coder come last. |
 | The gate | No coder is started or sent on in a folder with an unchecked change. Plain code asks the user; a yes is kept for exactly that change. |
 | The coder's side | It is told which uncommitted files a debugger touched and keeps them. When it changes one anyway, the news and the report say so, and the commander has it confirmed. |
-| Failed rounds | A `done` of a reviewer is about the check, not the work, and clears no failure. Its `rejected` and `failed` count. |
+| Failed rounds | What a reviewer reports is about the check, not the work: its `done` clears no failure of the work, and its `rejected` and `failed` count only for the debugger that it judges. |
 | No git | A debugger could not be held to anything, so it gets no tool that edits files. |
 
 What this does not catch: the trees do not hold uncommitted changes inside a submodule or files git ignores, so a debugger's change there
@@ -656,12 +656,18 @@ for one check too many.
 The commander decides whether a debugger checks what a coder changed. Plain code holds nothing back here; it only makes sure that the
 question is not forgotten.
 
+A change is checked not at all or once (asked, 2026-12-28). In one space the checks of three days took 15.9 hours and the work of the
+coders 17.1, mostly because every repair was checked again while the coder stood still. Now the commander compares the repair with what was
+found and leaves the second check out, except after a big problem or when the repair is large or risky itself; the debugger says of each
+problem whether it is big, and the commander decides. What this can miss is a small fault that a repair brings in. A debugger adds a test only for
+a big problem, because a second debugger has to judge each one.
+
 | Point | Rule |
 |---|---|
 | What waits | Every change of a coder since the last decision: the files and the lines added and removed, from the git trees of its runs. Without git only that it finished is known. |
 | When it is said | With the news of the coder's finished run, in `task_report` as `undecided`, and once more when the commander ends a turn without a decision. News that is only shown when a commander opens is not reminded of, because opening one must not cost by itself. |
 | The decision | A debugger started or sent with `checks` naming the coder, or `review_skip` with a reason, which the user is shown. A debugger that is gone without a report did not look. |
-| What comes after | A further change, a fix after a check included, waits again. |
+| What comes after | A further change, a fix after a check included, waits again. After a rejection `rejectedBy` names the debugger, and the line to the model calls leaving the second check out the usual way. |
 | Names of files | They are the only words of an agent in a line to the model. Only names of plain path characters are written, at most eight; the others are counted and are in `task_report`. |
 
 ### Presets of models (asked)
@@ -852,7 +858,7 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 | An agent reaches for keys and logins, for the files of the commander, or changes what runs later (shell profiles, timed jobs, pi's settings) | Refused, and nobody can allow it. Keys include what the keychain hands out. For the files of the commander and for keys a link counts by where it leads, whatever it is called, also as a relative word or a pattern in a command; only a plan is still read through one. Behind a link `..` has two meanings: a program goes up from where the link leads, while `cd` and pi's own file tools go by the text (tried with pi 1.12.0, 2026-12-27). A command and a path for a plugin are refused when either leads there. Signs of a pattern in quotes are plain text. Lists in braces that multiply, such as `{a..z}{a..z}`, are written out up to 1,000 words for one command text; above that it is refused, because any of the words could name a key. Other links in the work folder, such as `node_modules`, change nothing. |
 | An agent runs a harmful command | Known dangerous commands (push, rewriting the history, publishing, changes through `gh`, removing outside the work folder) are refused and reported; the user decides. The command is read with its quoting, redirections, shell words and the programs that start another one. This catches mistakes, it is **not** a sandbox: a script file, another language or a form that is not recognised can do anything. |
 | Text an agent wrote or read contains instructions | It is data for the commander. Only the user's own messages are orders. |
-| Runaway cost | Limits on agents at once, failed rounds in the space and time per task. Reaching one asks the user. The question about failed rounds waits for them also when they set that others are answered without them (section 5). |
+| Runaway cost | Limits on agents at once, failed rounds for each work and in the space, and time per task. Reaching one asks the user. The question about failed rounds waits for them also when they set that others are answered without them (section 5). |
 | The user types into an agent's pane | The user wins: the commander stops sending there and asks. |
 | A claim is left behind after a crash | The claim names the commander's terminal; a claim whose terminal is gone may be taken over. |
 
@@ -1007,8 +1013,12 @@ The limits were checked with stand-ins only, not with real models. How it works:
   check clears those of its own folder: the `done` of a debugger whose `checks` names work that was itself reported as `done`, and a
   rejection only when that work was handed in again after it. Without this the `done` of a debugger that only found a cause would clear
   them, and the commander could go from failure to cause and back without the user being asked. For the same reason a plan that passed
-  clears only what was wrong with the plan. They are counted over the whole space: a count per task or per folder would start again with every
-  new task or worktree, which the commander can make itself. The question comes from plain code before the next start or instruction.
+  clears only what was wrong with the plan. When the commander leaves out the check of work that was handed in again (`review_skip`), its
+  earlier failures are cleared as well.
+  They are counted for each work, that is the task of a coder or planner with the debuggers that check it, and the question comes from
+  plain code before that work goes on, or before a start that names no work. Over the whole space twice as many ask, whatever the work: a count
+  for each work alone would start again with every new task, which the commander can make itself. Until 0.9.35 there was only one count for the
+  space. It stopped everything for two nights, once for two agents that had each corrected something and once for the wording of a test.
 - **Time** counts from the moment an instruction was taken. The agent is not stopped; the commander hears of it once.
 - Files of agents that are gone are removed 30 days after the task began. Their conversations are kept (section 3).
 

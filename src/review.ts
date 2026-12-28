@@ -65,6 +65,8 @@ export interface Undecided {
   removed: number;
   /** Set when not all of what was changed is known. */
   unknown?: true;
+  /** The id of the debugger that rejected the work of the coder before this change, which is then mostly the repair. */
+  rejectedBy?: string;
 }
 
 /**

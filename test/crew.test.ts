@@ -63,9 +63,9 @@ test("question: a waiting call is told once, shown as the agent wrote it, and an
   const question = { id: 1, tool: "bash", what: "curl example.com", reason: "network" };
   folder.note({ kind: "busy", by: "commander" });
   folder.note({ kind: "ask", question, at: 1 });
-  assert.deepEqual((await next(crew)).question, 1);
+  assert.deepEqual((await next(crew)).questions, [1]);
   assert.deepEqual(crew.news(30), []);
-  assert.deepEqual(crew.report("c1").agent.asks, question);
+  assert.deepEqual(crew.report("c1").agent.asks, [question]);
   assert.throws(() => crew.answer("c1", 2, true), /does not wait/);
   crew.answer("c1", 1, false, "no");
   assert.deepEqual(folder.answers(), [{ id: 1, allow: false, reason: "no" }]);
@@ -80,6 +80,30 @@ test("question: a waiting call is told once, shown as the agent wrote it, and an
     folder.note({ kind: "answered", id, allow, by: "commander" });
   }
   assert.deepEqual(folder.answers().slice(1), [{ id: 2, allow: true, further: true }, { id: 3, allow: false }, { id: 4, allow: true }]);
+});
+
+test("several questions: calls that wait at once are all told, and each one is answered by its number", async (t) => {
+  const r = crewRig(t);
+  const { scope, crew } = await crewOf(r);
+  await crew.start(wanted(r, "work"));
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  const ask = (id: number) => folder.note({ kind: "ask", question: { id, tool: "tap", what: `made up ${id}`, reason: "plugin" }, at: 1 });
+  folder.note({ kind: "busy", by: "commander" });
+  ask(1);
+  ask(2);
+  assert.deepEqual((await next(crew)).questions, [1, 2]);
+  ask(3);
+  assert.deepEqual((await next(crew)).questions, [3], "only what is new is told");
+  assert.deepEqual(crew.list()[0]!.asks?.map(({ id }) => id), [1, 2, 3]);
+  // The last one first: the others must not be lost with it.
+  assert.deepEqual(crew.answer("c1", 3, true), [1, 2]);
+  folder.note({ kind: "answered", id: 3, allow: true, by: "commander" });
+  assert.deepEqual(crew.news(30), []);
+  assert.deepEqual(crew.answer("c1", 1, true), [2]);
+  assert.deepEqual(crew.answer("c1", 2, false, "no"), []);
+  folder.note({ kind: "rest", why: "report", at: 2 });
+  assert.equal(crew.list()[0]!.asks, undefined, "nothing waits once the agent came to rest");
+  assert.throws(() => crew.answer("c1", 2, true), /does not wait/);
 });
 
 test("planner writes: only while nobody else changes the folder, and nobody begins there until it is over", async (t) => {
@@ -145,14 +169,14 @@ test("rounds: failed reports count until a check passes or the user speaks", asy
   const r = crewRig(t);
   const { crew } = await crewOf(r);
   await crew.start(wanted(r, "failed report"));
-  await until(() => crew.failedRounds(0) === 1);
+  await until(() => crew.failedRounds(0).all === 1);
   await crew.start({ ...wanted(r, "failed report", "debugger"), checks: "c1" });
-  await until(() => crew.failedRounds(0) === 2);
-  assert.equal(crew.failedRounds(Date.now()), 0);
+  await until(() => crew.failedRounds(0).all === 2);
+  assert.equal(crew.failedRounds(Date.now()).all, 0);
   await crew.send("c1", "report");
   await until(() => crew.list().find((agent) => agent.task === "c1")?.state === "report");
   await crew.send("d1", "report");
-  await until(() => crew.failedRounds(0) === 0);
+  await until(() => crew.failedRounds(0).all === 0);
 });
 
 test("plan: a debugger that checks one is told where it is, also when it looks again", async (t) => {
@@ -180,7 +204,7 @@ test("rounds: a plan that passes clears what was wrong with the plan, and no fai
     const folder = TaskFolder.create(place, { ...task, ...(checks ? { checks } : {}) });
     return (outcome: "done" | "rejected" | "failed") => {
       folder.note({ kind: "report", report: { outcome, summary: "made up" }, at: ++now });
-      return crew.failedRounds(0);
+      return crew.failedRounds(0).all;
     };
   };
   const [coder, planner, checker] = [add("coder"), add("planner"), add("debugger", "p1")];
@@ -205,7 +229,7 @@ test("rounds: a cause that was found clears nothing, and a rejection stays until
   /** Has a task hand in a report, later than everything before it. */
   const says = (folder: TaskFolder, outcome: "done" | "rejected" | "failed") => {
     folder.note({ kind: "report", report: { outcome, summary: "made up" }, at: ++now });
-    return crew.failedRounds(0);
+    return crew.failedRounds(0).all;
   };
   const coder = add("coder");
   assert.equal(says(coder, "failed"), 1);
@@ -221,7 +245,45 @@ test("rounds: a cause that was found clears nothing, and a rejection stays until
   // Work from before the user's last word can be checked after it.
   assert.equal(says(checker, "failed"), 1);
   assert.equal(says(checker, "done"), 0);
-  assert.equal(crew.failedRounds(now - 2), 0);
+  assert.equal(crew.failedRounds(now - 2).all, 0);
+});
+
+test("rounds: they are counted for each work, and what is only about an added check does not count for the work", async (t) => {
+  const r = crewRig(t);
+  const { scope, crew } = await crewOf(r);
+  const place = tasksPlace(r.env, scope.key);
+  const add = (role: Role, checks?: string, reviewer?: true) =>
+    TaskFolder.create(place, {
+      ...{ role, title: "made-up", folder: r.dir, models: [{ model: "made-up/fake" }], since: 1 },
+      ...(checks ? { checks } : {}),
+      ...(reviewer ? { reviewer } : {}),
+    });
+  // Real times, because leaving out a check takes the clock.
+  let now = Date.now() - 1000;
+  const says = (folder: TaskFolder, outcome: "done" | "rejected" | "failed") => {
+    folder.note({ kind: "report", report: { outcome, summary: "made up" }, at: ++now });
+    return crew.failedRounds(0);
+  };
+  const [one, two] = [add("coder"), add("coder")];
+  const [first, second] = [add("debugger", "c1"), add("debugger", "c2")];
+  says(one, "done");
+  says(two, "done");
+  says(first, "rejected");
+  assert.deepEqual(says(second, "rejected"), { work: 1, task: "c1", all: 2 });
+  assert.deepEqual(says(second, "rejected"), { work: 2, task: "c2", all: 3 });
+  assert.deepEqual(crew.failedRounds(0, "c1"), { work: 1, task: "c1", all: 3 });
+  assert.deepEqual(crew.failedRounds(0, "c9"), { work: 0, all: 3 });
+  const reviewer = add("debugger", "d1", true);
+  says(reviewer, "rejected");
+  says(reviewer, "rejected");
+  assert.deepEqual(says(reviewer, "failed"), { work: 3, task: "d1", all: 3 }, "two debuggers can go round in circles, too");
+  assert.deepEqual(says(reviewer, "done"), { work: 2, task: "c2", all: 3 });
+  // The commander judges the repair itself, once it was handed in.
+  two.save({ ...two.task(), skipped: ++now });
+  assert.equal(crew.failedRounds(0, "c2").work, 2);
+  says(two, "done");
+  two.save({ ...two.task(), skipped: ++now });
+  assert.deepEqual(crew.failedRounds(0), { work: 1, task: "c1", all: 1 });
 });
 
 test("rounds: a check that passes clears the failures of its own folder only", async (t) => {
@@ -231,12 +293,12 @@ test("rounds: a check that passes clears the failures of its own folder only", a
   mkdirSync(other);
   await crew.start(wanted(r, "failed report"));
   await crew.start({ ...wanted(r, "failed report"), folder: other });
-  await until(() => crew.failedRounds(0) === 2);
+  await until(() => crew.failedRounds(0).all === 2);
   await crew.send("c2", "report");
   await until(() => crew.list().find((agent) => agent.task === "c2")?.state === "report");
   await crew.start({ ...wanted(r, "report", "debugger"), folder: other, checks: "c2" });
   await until(() => crew.list().find((agent) => agent.task === "d1")?.state === "report");
-  assert.equal(crew.failedRounds(0), 1, "the failure in the first folder is still open");
+  assert.equal(crew.failedRounds(0).all, 1, "the failure in the first folder is still open");
 });
 
 test("late: told once per instruction, and the end is still news", async (t) => {
@@ -418,7 +480,7 @@ test("rounds: an agent that stops without a report counts as failed", async (t) 
   const { crew } = await crewOf(r);
   await crew.start(wanted(r, "silent"));
   await next(crew);
-  assert.equal(crew.failedRounds(0), 1);
+  assert.equal(crew.failedRounds(0).all, 1);
 });
 
 test("review: a debugger's change waits for a second one, and a coder is told to leave the checks alone", async (t) => {
@@ -459,7 +521,7 @@ test("review: a debugger's change waits for a second one, and a coder is told to
   ran("d2", () => {}, "done");
   assert.deepEqual(crew.unchecked(folder), []);
   // The yes of a reviewer is about the check, not about the work: the failure of the debugger stays.
-  assert.equal(crew.failedRounds(0), 1);
+  assert.equal(crew.failedRounds(0).all, 1);
 
   await crew.start({ ...wanted(r, "work"), folder, git });
   const told = task("c1").orders()[0]!.text!;
@@ -556,6 +618,16 @@ test("decide: a coder's change waits until a check is left out or a debugger is 
   assert.equal(waiting(), undefined, "a report counts although its agent is gone");
   await ran("c.ts");
   assert.deepEqual(waiting(), ["c.ts"]);
+  assert.equal(crew.undecided("c1")!.rejectedBy, undefined);
+
+  // The repair of what a debugger found is told as such, and what comes after a decision is not.
+  await later();
+  task("d2").note({ kind: "report", report: { outcome: "rejected", summary: "made up" }, at: Date.now() });
+  await ran("d.ts");
+  assert.equal(crew.undecided("c1")!.rejectedBy, "d2");
+  crew.skip("c1");
+  await ran("e.ts");
+  assert.deepEqual([waiting(), crew.undecided("c1")!.rejectedBy], [["e.ts"], undefined]);
 });
 
 /** Gives an agent of the stand-in a conversation, as the real worker extension notes it. */

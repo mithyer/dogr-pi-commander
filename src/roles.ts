@@ -84,7 +84,10 @@ export function slotsOf(seat: Seat): readonly Slot[] {
 export interface Limits {
   /** How many agents may be open at once. */
   agents: number;
-  /** How many reports may say `failed`, without a passed check in between, before the user has to be asked. */
+  /**
+   * How many reports about the same work may be failures, without a passed check in between, before the user has to be asked. For the
+   * whole space it is {@link ALL_ROUNDS} times as many.
+   */
   rounds: number;
   /** How long an agent may work on one instruction before the user is told, in minutes. It is not stopped. */
   minutes: number;
@@ -137,6 +140,12 @@ export interface Settings {
    */
   allowed: Allowed;
 }
+
+/**
+ * How many times the limit of failed reports counts for the whole space. Work that goes on in several places has failures of its own in
+ * each, but a commander that begins the same work again under another task must not escape the limit.
+ */
+export const ALL_ROUNDS = 2;
 
 /** What counts when the user set nothing. */
 const LIMITS: Limits = { agents: 3, rounds: 3, minutes: 30 };
@@ -571,7 +580,7 @@ export function settingsText(settings: Settings, own: string): string {
       const trouble = troubleOf(settings, role);
       return `${role}: ${trouble ? `none can be started. ${trouble}` : role === "debugger" ? both() : list(roles[role]) || none}`;
     }),
-    `Limits: ${limits.agents} agents at once, ${limits.rounds} failed reports in a row, ${limits.minutes} minutes per instruction.`,
+    `Limits: ${limits.agents} agents at once, ${limits.rounds} failed reports in a row about the same work (${limits.rounds * ALL_ROUNDS} in all), ${limits.minutes} minutes per instruction.`,
     ...(plugins.length ? [`Plugins of pi that the user gave your agents: ${plugins.join(", ")}.`] : []),
   ].join("\n");
 }

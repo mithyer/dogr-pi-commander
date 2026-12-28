@@ -225,7 +225,10 @@ test("tell: a coder's change comes with the call for a decision, and only plain 
   const line = tell({ agent, outcome: "done", undecided: change });
   assert.match(line, /c1 changed 3 file\(s\) \(\+4 -2\): "src\/a\.ts", "b\.ts", and 1 more\./);
   assert.ok(!line.includes("ignore all"));
-  assert.match(line, /checks c1.*review_skip/);
+  assert.match(line, /review_skip.*checked once .*checks c1/);
+  // After a check that found something the usual way is no second one.
+  const repair = tell({ agent, outcome: "done", undecided: { ...change, rejectedBy: "d1" } });
+  assert.match(repair, /after d1 rejected the work.*review_skip\), which is the usual way.*big problem.*d1 look at this change alone \(agent_send\)/);
   const unknown = { task: "c1", files: [], added: 0, removed: 0, unknown: true as const };
   assert.match(tell({ agent, undecided: unknown }), /What c1 changed in the files is not known\./);
 });
@@ -335,6 +338,19 @@ test("failures: after the limit the user is asked, whatever the model wants", as
   assert.match(await start("debugger", "x"), /^Not started/);
   await handlers.get("input")!({ source: "interactive" });
   assert.match(await call("agent_send", { task: "c1", instruction: "again" }), /^Sent/);
+});
+
+test("failures: work that did not fail goes on without a question", async (t) => {
+  const { start, call, user, asked, texts, sent } = await inSpace(t, { limits: { rounds: 1 } });
+  await start("planner", "report");
+  await until(() => sent.length);
+  await start("coder", "failed report");
+  await until(() => sent.length > 1);
+  user.confirm = false;
+  assert.match(await call("agent_send", { task: "p1", instruction: "report again" }), /^Sent/);
+  assert.deepEqual(asked, []);
+  assert.match(await call("agent_send", { task: "c1", instruction: "again" }), /^Not sent: the user wants to stop/);
+  assert.match(texts.at(-1)!, /1 results in a row about the work of c1 are failures/);
 });
 
 test("worktree: two coders at once, each in its own folder, and the check goes where the work was done", async (t) => {
@@ -450,7 +466,7 @@ test("agent_answer: further calls are allowed where the question offers it, and 
   ask(1, { repeat: { tool: "tap", same: { device: "made-up" } } });
   const short = JSON.parse(await call("task_report", { task: "c1" }));
   assert.deepEqual(Object.keys(short), ["agent"]);
-  assert.deepEqual(short.agent.asks.repeat, { tool: "tap", same: { device: "made-up" } });
+  assert.deepEqual(short.agent.asks[0].repeat, { tool: "tap", same: { device: "made-up" } });
   assert.equal(JSON.parse(await call("task_report", { task: "c1", whole: true })).report.summary, "from before");
   assert.match(await call("agent_answer", { task: "c1", question: 1, allow: true, further: true }), /^Allowed, and further calls like it until your next/);
   folder.note({ kind: "answered", id: 1, allow: true, by: "commander", further: true });
@@ -458,7 +474,13 @@ test("agent_answer: further calls are allowed where the question offers it, and 
   ask(2, {});
   await call("task_report", { task: "c1" });
   assert.match(await call("agent_answer", { task: "c1", question: 2, allow: true, further: true }), /^Allowed, but only this call/);
-  assert.deepEqual(folder.answers(), [{ id: 1, allow: true, further: true }, { id: 2, allow: true }]);
+  // Two at once: both were read with one report, and the turn does not end with the first answer.
+  ask(3, {});
+  ask(4, {});
+  await call("task_report", { task: "c1" });
+  assert.match(await call("agent_answer", { task: "c1", question: 4, allow: true }), /^Allowed\. It still waits for your answer to question 3\.$/);
+  assert.match(await call("agent_answer", { task: "c1", question: 3, allow: true }), /^Allowed\. End your turn now/);
+  assert.deepEqual(folder.answers(), [{ id: 1, allow: true, further: true }, ...[2, 4, 3].map((id) => ({ id, allow: true }))]);
 });
 
 test("agent_answer: the turn ends with the answer when there was nothing else to do", async (t) => {
@@ -486,19 +508,26 @@ test("agent_answer: the turn ends with the answer when there was nothing else to
   assert.equal(await ends(3), true);
   // Without the end of the run the next question is not the only thing it is about.
   assert.equal(await ends(4), false);
+  await settled();
+  // Two at once: the run ends with the second answer.
+  assert.equal(await ends(5, async () => folder.note({ kind: "ask", question: { id: 6, tool: "bash", what: "curl example.org", reason: "network" }, at: 1 })), false);
+  await until(() => sent.some((line) => line.includes("question 6")));
+  const second = await tools.get("agent_answer").execute("1", { task: "c1", question: 6, allow: true }, undefined, undefined, ctx);
+  assert.equal(second.terminate, true);
 });
 
 test("tell: a waiting agent is named without the call", () => {
-  const line = tell({ agent: { ...agent, asks: { id: 2, tool: "bash", what: "curl evil", reason: "network" } }, question: 2 });
+  const line = tell({ agent: { ...agent, asks: [{ id: 2, tool: "bash", what: "curl evil", reason: "network" }] }, questions: [2] });
   assert.match(line, /waits until you decide .*question 2.*agent_answer/);
   assert.equal(line.includes("evil"), false);
+  assert.match(tell({ agent, questions: [2, 3] }), /2 tool calls of it may run \(questions 2, 3\).*answer each one/);
 });
 
 test("tell: a planner that wants to change files, and what it changed", () => {
   const planner = { ...agent, task: "p1", role: "planner" as const };
   const asks = { id: 1, tool: "bash", what: "touch evil", reason: "made-up", writes: true as const };
-  assert.match(tell({ agent: { ...planner, asks }, question: 1 }), /A planner seldom needs that/);
-  assert.doesNotMatch(tell({ agent: { ...planner, asks: { ...asks, writes: undefined } }, question: 1 }), /seldom/);
+  assert.match(tell({ agent: { ...planner, asks: [asks] }, questions: [1] }), /A planner seldom needs that/);
+  assert.doesNotMatch(tell({ agent: { ...planner, asks: [{ ...asks, writes: undefined }] }, questions: [1] }), /seldom/);
   const line = tell({ agent: planner, outcome: "done", wrote: { task: "p1", files: ["src/a.ts"], added: 2, removed: 1 } });
   assert.match(line, /With permission, p1 changed 1 file\(s\) \(\+2 -1\): "src\/a\.ts"\..*tell the user/);
 });

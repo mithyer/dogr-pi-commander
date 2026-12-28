@@ -12,7 +12,7 @@ import { pluginsFor } from "./plugins.ts";
 import { type Unchecked, type Work, commandFor, runsOf, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
 import type { Choice, Limits, Role } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
-import { type Note, type Order, type Report, type Rest, type Kept, type Task, TaskFolder, isFailure, lastInstruction, nextOrder, tasksPlace, type Question, openQuestion, sinceOpened } from "./tasks.ts";
+import { type Note, type Order, type Report, type Rest, type Kept, type Task, TaskFolder, isFailure, lastInstruction, nextOrder, tasksPlace, type Question, openQuestions, sinceOpened } from "./tasks.ts";
 import { type CacheState, cacheOf, neededSoon } from "./warm.ts";
 
 /** How long an agent may take to come up, in milliseconds. */
@@ -104,8 +104,8 @@ export interface AgentFacts {
   context?: number;
   /** Whether the user typed into its pane since the last instruction. */
   userTyped: boolean;
-  /** The tool call that waits for the commander, when one does. */
-  asks?: Question;
+  /** The tool calls that wait for the commander, the oldest first; missing when none does. */
+  asks?: Question[];
 }
 
 /** Something the commander's model has to know. */
@@ -116,8 +116,8 @@ export interface News {
   outcome?: Report["outcome"];
   /** Set when it still works but has reached the time limit: the limit in minutes. */
   late?: number;
-  /** Set when it waits for an answer: the number of the question. */
-  question?: number;
+  /** Set when it waits for answers: the numbers of the questions that are new. */
+  questions?: number[];
   /** Set when it is a debugger whose changes no other debugger has passed. */
   unchecked?: boolean;
   /** Set when it is a reviewer that changed files itself. */
@@ -144,6 +144,16 @@ export interface Changes {
   wrote?: Undecided;
 }
 
+/** How much of the work failed since the user last said something. */
+export interface Failures {
+  /** The failures of one work in a row: of the one that was asked about, else of the one with the most. */
+  work: number;
+  /** The task of that work; missing when nothing failed. */
+  task?: string;
+  /** Those of the whole space. */
+  all: number;
+}
+
 /**
  * Tells whether a planner changes files at this moment, or is about to: from the answer that allows a call to the end of that call.
  *
@@ -156,8 +166,8 @@ function changesNow(folder: TaskFolder): boolean {
   const notes = sinceOpened(folder.notes());
   const last = (kind: Note["kind"]) => notes.findLastIndex((note) => note.kind === kind);
   if (last("before") > last("after")) return true;
-  const open = openQuestion(notes);
-  return open?.writes === true && folder.answers().some(({ id, allow }) => id === open.id && allow);
+  const allowed = folder.answers().flatMap(({ id, allow }) => (allow ? [id] : []));
+  return openQuestions(notes).some(({ id, writes }) => writes && allowed.includes(id));
 }
 
 /** How much later than a note a process may seem to have started and still be its writer, in milliseconds: the clock may move. */
@@ -660,18 +670,23 @@ export class Crew {
    * @param allow - whether this one call may run
    * @param reason - why not, for the agent
    * @param further - whether further calls like it may run as well until the next instruction; it counts only where the question offers that
+   * @returns the numbers of its other questions that wait for an answer still
    * @throws Error when the agent is gone or does not wait for this question, or when it is a planner that would change files beside
    *   another agent
    */
-  // TEST:crew.test.ts[question]
-  answer(id: string, question: number, allow: boolean, reason?: string, further = false): void {
+  // TEST:crew.test.ts[question, several questions]
+  answer(id: string, question: number, allow: boolean, reason?: string, further = false): number[] {
     const folder = this.#here(id);
-    const open = openQuestion(folder.notes());
-    if (open?.id !== question) {
+    const waiting = openQuestions(folder.notes());
+    const open = waiting.find(({ id }) => id === question);
+    if (!open) {
       throw new Error(`${id} does not wait for an answer to question ${question}. Look with task_report.`);
     }
     if (allow && open.writes) this.oneWriter(folder.task().folder, id);
     folder.answer({ id: question, allow, ...(reason ? { reason } : {}), ...(allow && further && open.repeat ? { further: true } : {}) });
+    // The agent notes an answer a moment later than it is given.
+    const given = new Set(folder.answers().map((answer) => answer.id));
+    return waiting.flatMap((each) => (given.has(each.id) ? [] : [each.id]));
   }
 
   /**
@@ -805,8 +820,8 @@ export class Crew {
     if (fresh.length === 0 && !gone) return [];
     folder.markSeen({ ...seen, notes: notes.length, gone });
     if (gone) keepSessionsOf(folder);
-    const { asks } = agent;
-    if (asks && fresh.some((note) => note.kind === "ask" && note.question.id === asks.id)) return [{ agent, question: asks.id }];
+    const questions = (agent.asks ?? []).flatMap(({ id }) => (fresh.some((note) => note.kind === "ask" && note.question.id === id) ? [id] : []));
+    if (questions.length) return [{ agent, questions }];
     const restAt = notes.findLastIndex((note) => note.kind === "rest" && note.why !== "user");
     const rest = restAt >= seen.notes ? (notes[restAt] as Extract<Note, { kind: "rest" }>) : undefined;
     // With more work of the commander under way the agent comes to rest again. That the user took over in the meantime is no such
@@ -830,30 +845,37 @@ export class Crew {
 
   /**
    * Counts the reports that say `failed` or `rejected`, and the runs that ended without a report, that no check has cleared. A check
-   * that passed clears the earlier ones of its own folder. The count runs over the whole space, so that a new task or a new worktree
-   * does not start it again.
+   * that passed clears the earlier ones of its own folder. They are counted for each work, which is the task of a coder or planner with
+   * the debuggers that check it: two agents that each had to correct something are not one that goes round in circles. The count over
+   * the whole space is there because a new task or a new worktree would start the other one again.
+   *
+   * What a reviewer finds is about a check that a debugger added and not about the work. It counts for that debugger alone, and not in
+   * the space.
    *
    * A debugger says `done` also when it found the cause of a failure, and that mends nothing. So its `done` clears only when the work
    * it checks was reported as done, and a rejection only when that work was handed in again after it. Otherwise a commander could go
    * from a failure to its cause and back for ever without the user being asked. A plan that passes mends nothing either, so it clears only
-   * the failures of its planner and those of the debuggers that looked at it.
+   * the failures of its planner and those of the debuggers that looked at it. A coder's work that was handed in again and that the
+   * commander then left unchecked has its earlier failures cleared as well: the commander judged the repair, and the user saw the reason.
    *
    * @param since - the time from which on they count, in milliseconds: when the user last said something
-   * @returns the number
+   * @param about - the task whose work is to go on; without it the work with the most failures counts
+   * @returns the numbers
    */
   // TEST:crew.test.ts[rounds]
-  failedRounds(since: number): number {
+  failedRounds(since: number, about?: string): Failures {
     const reports = TaskFolder.all(this.#place)
       .flatMap((task) => {
-        const { id, role, folder, reviewer, checks } = task.task();
-        // A reviewer passes a check, not the work: its yes clears nothing, its no counts.
-        const checked = role === "debugger" && !reviewer ? checks : undefined;
-        return task.notes().flatMap((note) => {
-          if (note.kind === "report") return [{ id, role, checked, folder, at: note.at, outcome: note.report.outcome }];
+        const { id, role, folder, reviewer, checks, skipped } = task.task();
+        const checked = role === "debugger" ? checks : undefined;
+        const from = { id, role, checked, work: checked ?? id, reviewer: reviewer === true, folder };
+        const said = task.notes().flatMap((note) => {
+          if (note.kind === "report") return [{ ...from, at: note.at, outcome: note.report.outcome }];
           // Stopping without a report, although it was asked for one, is no result: the task counts as failed.
-          if (note.kind === "rest" && note.why === "silent") return [{ id, role, checked, folder, at: note.at ?? 0, outcome: "failed" as const }];
+          if (note.kind === "rest" && note.why === "silent") return [{ ...from, at: note.at ?? 0, outcome: "failed" as const }];
           return [];
         });
+        return [...said, ...(skipped === undefined ? [] : [{ ...from, at: skipped, outcome: "skipped" as const }])];
       })
       .sort((a, b) => a.at - b.at);
     /** The last report of each task so far, also from before `since`: work that was done then can be checked now. */
@@ -861,19 +883,26 @@ export class Crew {
     /** The failures of each folder that are still open. */
     const open = new Map<string, typeof reports>();
     for (const report of reports) {
-      const { id, checked, folder, at, outcome } = report;
-      last.set(id, report);
+      const { id, checked, folder, at, outcome, reviewer } = report;
+      if (outcome !== "skipped") last.set(id, report);
       if (at <= since) continue;
       const failures = open.get(folder) ?? [];
-      const work = checked === undefined ? undefined : last.get(checked);
-      if (isFailure(outcome)) open.set(folder, [...failures, report]);
+      const work = outcome === "skipped" ? last.get(id) : checked === undefined ? undefined : last.get(checked);
+      if (outcome === "skipped") {
+        if (work?.outcome === "done") open.set(folder, failures.filter((each) => each.work !== id || each.at > work.at));
+      } else if (isFailure(outcome)) open.set(folder, [...failures, report]);
+      else if (outcome === "done" && reviewer) open.set(folder, failures.filter((each) => !each.reviewer || each.work !== checked));
       else if (outcome === "done" && work?.outcome === "done") {
         /** Whether a failure is one that this check can clear. */
         const about = (each: (typeof reports)[number]) => work.role !== "planner" || each.id === work.id || each.checked === work.id;
         open.set(folder, failures.filter((each) => !about(each) || (each.outcome === "rejected" && each.at > work.at)));
       }
     }
-    return [...open.values()].reduce((sum, failures) => sum + failures.length, 0);
+    const failures = [...open.values()].flat();
+    const counts = new Map<string, number>();
+    for (const { work } of failures) counts.set(work, (counts.get(work) ?? 0) + 1);
+    const [task, work] = about === undefined ? ([...counts].sort((a, b) => b[1] - a[1])[0] ?? []) : [about, counts.get(about)];
+    return { work: work ?? 0, ...(work ? { task: task! } : {}), all: failures.filter(({ reviewer }) => !reviewer).length };
   }
 
   /**
@@ -943,9 +972,13 @@ export class Crew {
       .notes()
       .flatMap((note) => (note.kind === "rest" && (note.why === "report" || note.why === "silent") ? [note.at ?? 0] : []));
     let decided = task.skipped ?? 0;
+    /** What a debugger said last about this work. */
+    let said: { by: string; at: number; outcome: Report["outcome"] } | undefined;
     for (const other of TaskFolder.all(this.#place)) {
-      const { role, checks } = other.task();
+      const { id, role, checks } = other.task();
       if (role !== "debugger" || checks !== task.id) continue;
+      const report = other.notes().findLast((note) => note.kind === "report");
+      if (report && report.at > (said?.at ?? 0)) said = { by: id, at: report.at, outcome: report.report.outcome };
       // A debugger that is there counts from when it was asked. One that is gone counts only for what it reported on: else nobody
       // looked, and the change waits again.
       const times =
@@ -954,7 +987,10 @@ export class Crew {
           : other.orders().flatMap((order) => (order.kind === "instruction" ? [order.at ?? 0] : []));
       decided = Math.max(decided, ...times);
     }
-    return undecidedOf(author, finished, decided);
+    const change = undecidedOf(author, finished, decided);
+    // After a decision to leave the check out the coder went on to something else.
+    const repairs = said?.outcome === "rejected" && said.at > (task.skipped ?? 0);
+    return change && repairs ? { ...change, rejectedBy: said!.by } : change;
   }
 
   /** Finds what plain code saw of the changes of a task that somebody has to act on. */
@@ -1065,7 +1101,7 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
   const justTook = lastInstruction(notes, orders) > lastAt("rest");
   const working = waits(notes, orders) || !rest || lastAt("busy") > lastAt("rest") || justTook;
   const state = gone ? "gone" : working ? "working" : rest.why;
-  const asks = openQuestion(notes);
+  const asks = openQuestions(notes);
   return {
     task: task.id,
     role: task.role,
@@ -1085,7 +1121,7 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
     ...(rest?.context ? { context: rest.context } : {}),
     // Only a new instruction makes the pane the commander's again; an interrupt does not.
     userTyped: lastAt("user") > lastInstruction(notes, orders),
-    ...(state === "working" && asks ? { asks } : {}),
+    ...(state === "working" && asks.length ? { asks } : {}),
   };
 }
 

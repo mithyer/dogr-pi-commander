@@ -18,7 +18,7 @@ function exchange(task: string, state: AgentFacts["state"], turns: Turn[] = [], 
 const plain = (lines: string[]) => lines.map(stripTerminalSequences);
 
 test("state: a question comes before everything, and a closed agent keeps its result", () => {
-  const asks = { id: 1, tool: "bash", what: "x", reason: "made-up" };
+  const asks = [{ id: 1, tool: "bash", what: "x", reason: "made-up" }];
   assert.equal(stateOf(exchange("c1", "working", [], { asks })).word, "asks");
   assert.equal(stateOf(exchange("c1", "working", [REPORT])).word, "working");
   assert.deepEqual(stateOf(exchange("c1", "report", [REPORT])), { word: "done", hue: "green" });
@@ -182,7 +182,7 @@ test("window: the cross closes it, and the arrows lead to the other agents", () 
 
 test("blink: the state of an agent at work is pale every other second, no other one does", (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: 0 });
-  const asks = { id: 1, tool: "bash", what: "x", reason: "made-up" };
+  const asks = [{ id: 1, tool: "bash", what: "x", reason: "made-up" }];
   const cards = new AgentCards(() => {}, () => 20);
   const drawn = () => cards.render(60).join("\n");
   const look = () => {
