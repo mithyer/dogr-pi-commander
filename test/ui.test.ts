@@ -362,7 +362,7 @@ test("form: covered by the settings it still blocks", async (t) => {
   await sleep(600);
   const before = terminal.statuses.length;
   terminal.press("\x0f");
-  await until(() => terminal.text.includes("Templates"), "the settings are open");
+  await until(() => terminal.text.includes("With their thinking level"), "the settings are open");
   // Longer than the window waits before it reads the agents again, which tells the terminal, too.
   await sleep(1_200);
   terminal.press("\x1b");
@@ -911,7 +911,7 @@ test("settings: a click beside the window closes it", async (t) => {
   const { terminal, told, write } = open(t);
   await until(() => told().length > 1, "pi listens");
   terminal.press("\x0f");
-  await until(() => terminal.text.includes("Templates"), "the settings are open");
+  await until(() => terminal.text.includes("With their thinking level"), "the settings are open");
   terminal.written = "";
   for (const end of ["M", "m"]) terminal.press(`\x1b[<0;1;1${end}`);
   await until(() => terminal.text.includes("/ for commands"), "the window below is drawn again");
@@ -928,7 +928,7 @@ test("window: only what has the keys shows a cursor", async (t) => {
   await until(() => cursor.test(terminal.written), "the box has the cursor");
   terminal.written = "";
   terminal.press("\x0f");
-  await until(() => terminal.text.includes("Templates"), "the settings are open");
+  await until(() => terminal.text.includes("With their thinking level"), "the settings are open");
   assert.ok(terminal.text.includes("/ for commands"));
   assert.doesNotMatch(terminal.written, cursor);
   terminal.written = "";
@@ -971,9 +971,9 @@ test("commands: /resume goes back to an earlier conversation, and the model that
   writeFileSync(earlier, [{ type: "session", version: 3, id: "e", cwd: folder }, { type: "message", id: "m", parentId: null, message: { role: "user", content: "Add an export" } }].map((line) => `${JSON.stringify(line)}\n`).join(""));
   const { terminal, told, write } = open(t, { ...ALONE, conversations: folder });
   await until(() => told().some((record) => record.type === "get_messages"), "the history is asked for");
-  // As in the test of the settings: the first template becomes the one of the commander.
+  // As in the test of the settings: the first model becomes the one of the commander.
   terminal.press("\x0f");
-  for (const key of ["\x1b[B", "\x1b[B", "\r", "\x1b[B", "\r"]) terminal.press(key);
+  for (const key of ["\x1b[B", "\r", "\x1b[B", "\r"]) terminal.press(key);
   await until(() => ofType(told, "set_model").length === 1, "the commander has another model");
   terminal.press("\x1b");
   write("/resume");
@@ -996,13 +996,13 @@ test("commands: what is said while /compact runs is held back until it is done",
   await until(() => terminal.text.includes("Heard hello."), "the text got there");
 });
 
-test("window: the settings give the commander a template, and pi moves to it at once", async (t) => {
+test("window: the settings give the commander a model, and pi moves to it at once", async (t) => {
   const { terminal, told, write, saved } = open(t);
   await until(() => told().some((record) => record.type === "get_messages"), "the history is asked for");
   terminal.press("\x0f");
   await until(() => told().some((record) => record.type === "get_available_models"), "the models are asked for");
-  // The template, "New template", then the places of the commander; in the list the first template follows "none".
-  for (const key of ["\x1b[B", "\x1b[B", "\r", "\x1b[B", "\r"]) terminal.press(key);
+  // The presets, then the place of the commander; in the list the first model follows "none".
+  for (const key of ["\x1b[B", "\r", "\x1b[B", "\r"]) terminal.press(key);
   await until(() => told().some((record) => record.type === "set_thinking_level"), "the commander is moved");
   assert.deepEqual(saved().roles.commander, { main: "m1" });
   const [model, level] = told().filter((record) => record.type?.startsWith("set_"));
@@ -1013,26 +1013,46 @@ test("window: the settings give the commander a template, and pi moves to it at 
   await until(() => told().some((record) => record.type === "prompt" && record.message === "hello"), "the text goes to pi");
 });
 
+test("preset: /preset switches this space, moves the commander at once and says so", async (t) => {
+  const { terminal, told, write, settings } = open(t);
+  await until(() => told().some((record) => record.type === "get_messages"), "the history is asked for");
+  write("/preset");
+  await until(() => terminal.text.includes("There is only one preset."), "it says why nothing opens");
+  terminal.press("\x03");
+  const file = JSON.parse(readFileSync(settings, "utf8"));
+  const presets = [{ id: "p1", name: "Daily" }, { id: "p2", name: "Cheap", roles: { commander: { main: "m1" } } }];
+  writeFileSync(settings, JSON.stringify({ ...file, presets }));
+  write("/preset");
+  await until(() => terminal.text.includes("Preset of this space"), "the list is open");
+  for (const key of ["\x1b[B", "\r"]) terminal.press(key);
+  await until(() => terminal.text.includes('This space uses the preset "Cheap" now.'), "the conversation says so");
+  await until(() => ofType(told, "set_model").length === 1, "the commander has its model");
+  assert.equal(ofType(told, "set_model")[0].modelId, "strong");
+  // The list closed, and the box takes text again.
+  write("hello");
+  await until(() => ofType(told, "prompt").length === 1, "the text goes to pi");
+});
+
 test("window: a click on a button of the settings reaches the button under the pointer", async (t) => {
   const { terminal, told, settings } = open(t);
   await until(() => told().some((record) => record.type === "get_messages"), "the history is asked for");
   terminal.press("\x0f");
-  await until(() => terminal.text.includes("New template"), "the page is drawn");
+  await until(() => terminal.text.includes("With their thinking level"), "the page is drawn");
   // Where the button stands, taken from second settings over the same file, as large as the floating window: 76 columns and 25 lines of
   // the 80 and 30 of this terminal, in the middle.
   const nothing = () => {};
   const probe = new SettingsWindow(
-    { read: () => readSettings(settings), write: () => readSettings(settings), antigravity: () => false, plugins: () => [], outdated: () => false, places: () => [] },
-    { use: nothing, restart: nothing, renewal: () => undefined, renew: nothing, close: nothing, height: () => 25 },
+    { read: () => readSettings(settings), write: () => readSettings(settings), choose: nothing, antigravity: () => false, plugins: () => [], outdated: () => false, places: () => [] },
+    { use: nothing, switched: nothing, restart: nothing, renewal: () => undefined, renew: nothing, close: nothing, height: () => 25 },
   );
   probe.open();
   const lines = probe.render(76).map(stripTerminalSequences);
-  const row = lines.findIndex((line) => line.includes("+ New template"));
-  const column = lines[row]!.indexOf("+ New template");
+  const row = lines.findIndex((line) => line.includes("Models  ") && line.includes("+ New"));
+  const column = lines[row]!.indexOf("+ New");
   assert.ok(row > 0);
   // A press and a release of the left button, as a terminal reports them (counted from 1).
   for (const end of ["M", "m"]) terminal.press(`\x1b[<0;${column + 3};${row + 3}${end}`);
-  await until(() => terminal.text.includes("Thinking"), "the form of a new template is open");
+  await until(() => terminal.text.includes("Thinking"), "the form of a new model is open");
 });
 
 test("window: the conversation is remembered and the terminal told how to come back, until the user quits", async (t) => {
@@ -1153,8 +1173,8 @@ test("window: the commander starts again for its plugins, once its work is done"
   for (const key of ["\x0f", "\t", "\t"]) terminal.press(key);
   await until(() => terminal.text.includes("Plugins of your pi"), "the page is open");
   assert.ok(!terminal.text.includes("Restart the commander"));
-  // The keys are on the plugin, where the switch of the commander is the first one.
-  terminal.press("\r");
+  // The keys are on the plugin, where the switch of the commander is the second one.
+  for (const key of ["\x1b[C", "\r"]) terminal.press(key);
   await until(() => terminal.text.includes("[ Restart the commander to apply this ]"), "the restart is offered");
   assert.deepEqual(readSettings(settings).plugins, { "npm:made-up": { commander: true } });
   for (const key of ["\x1b[A", "\r"]) terminal.press(key);

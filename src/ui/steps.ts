@@ -25,19 +25,21 @@ export interface Button {
   label: string;
   /** `armed` names what waited for a second press before this one. */
   press: (armed?: string) => void;
-  /** Drawn without brackets: a row of a list. */
+  /** Drawn without a block or brackets: a row of a list or a cell of a table. Such buttons may stand right below each other. */
   plain?: boolean;
-  /** Its color; grey when none is given. */
+  /** Its color; without one a block is grey and a plain one has the color of the text. */
   hue?: Hue;
 }
 
 /**
- * A line with buttons: a text before them, and perhaps an explanation below, which moves into view with the line. Without a button the
- * keys pass over it; it keeps the count of the rows when its button comes and goes.
+ * A line with buttons: a text before and one behind them, and perhaps an explanation below, which moves into view with the line. Without a
+ * button the keys pass over it; it keeps the count of the rows when its button comes and goes.
  */
 interface Line {
   lead?: string;
   buttons: Button[];
+  /** Is cut when there is no room for all of it. */
+  tail?: string;
   below?: string;
 }
 
@@ -67,8 +69,10 @@ export interface View {
 export interface Option {
   label: string;
   value: string;
-  /** Stands behind the label in grey. The search does not look at it. */
+  /** Stands before the label in grey. The search does not look at it. */
   note?: string;
+  /** Stands behind the label in grey. The search does not look at it. */
+  tail?: string;
 }
 
 export const grey = ink("grey");
@@ -186,8 +190,9 @@ export abstract class Steps implements Component, Focusable {
           ...filter.render(width),
           "",
           ...(found.length ? [] : [grey("  Nothing is called that.")]),
-          ...found.map(({ label, value, note }) => ({
+          ...found.map(({ label, value, note, tail }) => ({
             lead: `  ${note ? `${grey(note)}  ` : ""}`,
+            ...(tail ? { tail: grey(`  ${tail}`) } : {}),
             buttons: [{ label, plain: true, press: () => { this.back(); take(value); } }],
           })),
         ];
@@ -224,7 +229,8 @@ export abstract class Steps implements Component, Focusable {
       let column = visibleWidth(line);
       row.buttons.forEach((button, at) => {
         const on = selected && at === view.button;
-        const whole = button.plain ? (on ? inverse(button.label) : button.label) : buttonText(button.label, button.hue, on);
+        const plain = () => (on ? inverse(button.label) : button.hue ? ink(button.hue)(button.label) : button.label);
+        const whole = button.plain ? plain() : buttonText(button.label, button.hue, on);
         // What does not fit goes on in the next line.
         if (column + (at ? 1 : 0) + visibleWidth(whole) > inner && column > 4) {
           lines.push(truncateToWidth(line, inner));
@@ -241,7 +247,7 @@ export abstract class Steps implements Component, Focusable {
         line += text;
         column += size;
       });
-      lines.push(truncateToWidth(line, inner));
+      lines.push(truncateToWidth(line + (row.tail ?? ""), inner, row.tail ? "…" : undefined));
       if (selected) end = focus;
       if (row.below) {
         write(row.below);
@@ -292,6 +298,8 @@ export abstract class Steps implements Component, Focusable {
       // Up at the tabs the keys are on the one that is open.
       if (view.tabs && view.row === 0) view.button = view.tabs.at;
       else if (view.tabs && before === 0) view.button = 0;
+      // The next key can come before the window is drawn again, and a row may have fewer buttons than the one before.
+      else view.button = Math.max(0, Math.min(view.button, buttons[view.row]!.buttons.length - 1));
     };
     this.#settle(view, buttons);
     const across = buttons[view.row]?.buttons.length ?? 0;

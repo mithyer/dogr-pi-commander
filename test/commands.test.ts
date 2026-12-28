@@ -19,7 +19,7 @@ test("typed: only a command alone is one; paths and sentences go to the commande
 test("list: the commands are offered while the first word is typed, and nowhere else", async () => {
   const list = new CommandList();
   const labels = async (...lines: string[]) => (await list.getSuggestions(lines, 0, lines[0]!.length))?.items.map(({ label }) => label);
-  assert.deepEqual(await labels("/"), ["/new", "/resume", "/compact", "/setting", "/stop"]);
+  assert.deepEqual(await labels("/"), ["/new", "/resume", "/compact", "/preset", "/setting", "/stop"]);
   // Enter takes the first one, so the harmless one comes before the one that ends work.
   assert.deepEqual(await labels("/s"), ["/setting", "/stop"]);
   for (const lines of [[""], ["see /"], ["/tmp/"], ["/new "], ["/", "more"]]) assert.equal(await labels(...lines), undefined, lines.join("|"));

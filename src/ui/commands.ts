@@ -7,6 +7,7 @@ export const COMMANDS = {
   new: "Start a new conversation",
   resume: "Go back to an earlier conversation of this space",
   compact: "Shorten the older part of this conversation",
+  preset: "Switch the models of this space",
   // Before "stop": it is what Enter takes after "/s".
   setting: "Models, limits, plugins and about",
   stop: "Interrupt the commander and all of its agents",
@@ -16,7 +17,7 @@ export const COMMANDS = {
 export type Command = keyof typeof COMMANDS;
 
 /** Other names that people try. They work, but the list does not show them. */
-const ALIASES: Record<string, Command> = { settings: "setting" };
+const ALIASES: Record<string, Command> = { settings: "setting", presets: "preset" };
 
 /** What a text of the box is, when it is not one for the commander. */
 export type Typed = { command: Command } | { problem: string };

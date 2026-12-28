@@ -82,6 +82,7 @@ A slash in the empty box lists the commands. They belong to the window: pi and t
 | `/new` | Starts a new conversation. |
 | `/resume` | Goes back to an earlier conversation of this space. The agents stay as they are now. |
 | `/compact` | Shortens the older part of the conversation, so that the model has room again. |
+| `/preset` | Switches this space to another preset of models. |
 | `/setting` | Opens the settings in a floating window: models, limits, plugins and about. Ctrl+O does the same. |
 | `/stop` | Interrupts the commander and all of its agents. Nothing goes on until you write again. |
 
@@ -142,14 +143,20 @@ check out, you are shown why.
 
 ### Models and limits
 
-Type `/setting` (or press Ctrl+O) in the commander's window. On the page **Models**, first make a **template**: a model and, if you like,
-a thinking level. It gets a name from those two, which you can change, and it stays until you delete it. Then give templates to the places
-of each role:
+Type `/setting` (or press Ctrl+O) in the commander's window. On the page **Models**, first add the models you want to use, below the
+table: a model and, if you like, a thinking level. It gets a name from those two, which you can change. Then click a place in the table to
+put one of them there:
 
 | Role | Main | Backup |
 |---|---|---|
 | Commander, planner, coder | one | one, optional |
 | Debugger | two, `A` and `B`, with different models | one each, optional |
+
+A **preset** is such a table under a name, for example one for every day and a cheaper one. Make as many as you like with `+ New` or
+`Duplicate`, and switch with a click above the table or with `/preset`. Every space has its own choice; the presets themselves are the same
+for the whole computer, so a change to one counts in every space that uses it. The commander goes to its new model at once. An agent that is
+open goes to its new model with its next instruction, which then reads its whole conversation once without a cache. An agent for which a
+model was named when it started keeps that one.
 
 When a model fails, the next one goes on in the same session. `A` checks first and `B` judges what a debugger changed; each falls
 back to the other. A debugger also gets another model than the author of the work it checks, if there is one. A role with nothing set
@@ -160,9 +167,8 @@ When none of the commander's own models answers, it tries all of them again afte
 you. After the commander went on with another of its models, your next message goes to the model from before again. `dgrm` starts with
 its first model, also when it goes on with a conversation, unless you name a model or pick a session with `--session` or `--continue`.
 
-The limits are on the same page, each with a `[ ? ]` that explains it. Only your clicks and keys change these settings: the commander
-has no tool for it. All commanders of a computer share them. An agent takes them when it starts; the commander itself moves to its new
-first model at once.
+The limits are on the page **Limits**, each with a `?` that explains it. Only your clicks and keys change these settings: the commander
+has no tool for it. All commanders of a computer share them, except for the choice of a preset.
 
 They are kept in `~/.config/dogr-pi-commander/settings.json`, which you can also edit, for example when `dgrm` runs without a terminal:
 
@@ -179,9 +185,16 @@ They are kept in `~/.config/dogr-pi-commander/settings.json`, which you can also
     "coder": { "main": "m2", "backup": "m3" },
     "debugger": { "main": "m3", "main2": "m1" }
   },
+  "presets": [
+    { "id": "p1", "name": "Daily" },
+    { "id": "p2", "name": "Cheap", "roles": { "commander": { "main": "m2" }, "coder": { "main": "m2" } } }
+  ],
   "limits": { "agents": 3, "rounds": 3, "minutes": 30 }
 }
 ```
+
+The places of the first preset stand in `roles`, where they were before there were presets; the others have theirs beside their name.
+`presets` can be left out.
 
 | Limit | Meaning | What happens |
 |---|---|---|
@@ -242,7 +255,7 @@ In the settings file it is `"unattended": {"confirmations": {"on": true, "second
 ### Models of Antigravity
 
 When your pi has the extension [pi-antigravity-bridge](https://www.npmjs.com/package/@estebanforge/pi-antigravity-bridge), the page
-**Plugins** has a switch for it, off at first. Switched on, its models can be used in templates, for the commander and for every role.
+**Plugins** has a switch for it, off at first. Switched on, its models can be used in presets, for the commander and for every role.
 The switch counts for agents that start from then on, and for the commander after a restart. In the settings file it is
 `"antigravity": true`.
 

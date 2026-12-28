@@ -223,6 +223,8 @@ export interface StartWanted {
   space?: string;
   /** The models of the role, the one to use first. */
   models: Choice[];
+  /** What the user had set, from which `models` was made; left out when the user named a model for this task. */
+  set?: Choice[];
   /** The limits of the user. */
   limits: Limits;
   /** The id of the task whose work it checks. */
@@ -239,6 +241,8 @@ export interface ReopenWanted {
   space?: string;
   /** The models of its task that can be used now, in their order; at least one. */
   models: Choice[];
+  /** What the user has set by now, when `models` was made from it. */
+  set?: Choice[];
   /** The limits of the user. */
   limits: Limits;
   /** A new name for its task, when this is another piece of work. */
@@ -353,7 +357,7 @@ export class Crew {
    */
   // TEST:crew.test.ts[start, limit, one writer, planner, broken start]
   async start(wanted: StartWanted): Promise<AgentFacts & { closed?: string }> {
-    const { role, title, folder, around, models, limits, checks, git } = wanted;
+    const { role, title, folder, around, models, set, limits, checks, git } = wanted;
     this.room(role, folder, limits, checks);
     const author = checks ? this.#find(checks).task() : undefined;
     // A debugger that is asked about another one's changes judges them and writes nothing. Without git nobody can see what a
@@ -368,6 +372,8 @@ export class Crew {
     const closed = await this.#makeRoom(limits, checks);
     const kept = TaskFolder.create(this.#place, {
       ...{ role, title, folder, models, since: Date.now() },
+      ...(set ? { set } : {}),
+      ...(bridge ? { bridge: true as const } : {}),
       ...(around ? { around } : {}),
       ...(author ? { checks: author.id } : {}),
       ...(reviewer ? { reviewer } : {}),
@@ -410,10 +416,10 @@ export class Crew {
    * Names the models of a task.
    *
    * @param id - its id
-   * @returns the models in their order
+   * @returns the models in their order, what the user had set when they were chosen, and whether its pi can use those of Antigravity
    */
-  modelsOf(id: string): Choice[] {
-    return this.#find(id).task().models;
+  modelsOf(id: string): Pick<Task, "models" | "set" | "bridge"> {
+    return this.#find(id).task();
   }
 
   /**
@@ -428,7 +434,7 @@ export class Crew {
   async reopen(id: string, wanted: ReopenWanted): Promise<AgentFacts & { closed?: string }> {
     this.canReopen(id, wanted.limits);
     const kept = this.#find(id);
-    const { terminal: _, ...before } = kept.task();
+    const { terminal: _, bridge: __, began: ___, ...before } = kept.task();
     const task = { ...before, title: wanted.title ?? before.title };
     // Everything that can fail comes before the first change.
     const bridge = bridgeFor(wanted.models, this.#parts.env);
@@ -438,7 +444,7 @@ export class Crew {
     this.#starting.add(id);
     try {
       const session = kept.bringBackSession();
-      kept.save({ ...task, models: wanted.models });
+      kept.save({ ...task, models: wanted.models, ...(wanted.set ? { set: wanted.set } : {}), ...(bridge ? { bridge: true as const } : {}) });
       kept.note({ kind: "reopened", orders: kept.orders().length, at: Date.now() });
       kept.markSeen({ notes: kept.notes().length, gone: false });
       return { ...(await this.#bringUp(kept, { ...task, ...wanted }, brief, plugins, bridge, session)), ...(closed ? { closed } : {}) };
@@ -624,14 +630,19 @@ export class Crew {
    * @param id - the id of its task
    * @param instruction - the text
    * @param title - a new name for its task, when this is another piece of work
+   * @param others - the models it uses from this instruction on and what the user set for them, when that is not what it has
    */
-  // TEST:crew.test.ts[news, one writer, review], extension.test.ts[reuse]
-  async send(id: string, instruction: string, title?: string): Promise<void> {
+  // TEST:crew.test.ts[news, one writer, review], extension.test.ts[reuse, presets]
+  async send(id: string, instruction: string, title?: string, others?: { models: Choice[]; set: Choice[] }): Promise<void> {
     this.canSend(id);
     const folder = this.#here(id);
     if (title) folder.save({ ...folder.task(), title });
     const brief = await this.#brief(folder.task(), instruction);
-    folder.order({ kind: "instruction", at: Date.now(), ...brief });
+    if (others) {
+      const task = folder.task();
+      folder.save({ ...task, ...others, began: task.began ?? task.models[0]!.model });
+    }
+    folder.order({ kind: "instruction", at: Date.now(), ...brief, ...(others ? { models: others.models } : {}) });
   }
 
   /**
@@ -1045,7 +1056,7 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
     terminal: task.terminal ?? "",
     folder: task.folder,
     // An agent that was opened again began with the first model once more.
-    model: (now[nowAt("model")] as Extract<Note, { kind: "model" }> | undefined)?.model ?? task.models[0]!.model,
+    model: (now[nowAt("model")] as Extract<Note, { kind: "model" }> | undefined)?.model ?? task.began ?? task.models[0]!.model,
     failedModels,
     ...(task.plan ? { plan: task.plan } : {}),
     ...(task.checks ? { checks: task.checks } : {}),

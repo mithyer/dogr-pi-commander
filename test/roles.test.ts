@@ -19,11 +19,13 @@ test("place: in the configuration folder of the user", () => {
 });
 
 const NONE = { commander: [], planner: [], coder: [], debugger: [] };
+const EMPTY = { commander: {}, planner: {}, coder: {}, debugger: {} };
 
 test("read: what is missing is filled in, and a mistake is named", (t) => {
   const file = place(t);
   assert.deepEqual(readSettings(file), {
-    ...{ templates: [], slots: { commander: {}, planner: {}, coder: {}, debugger: {} }, roles: NONE, second: [] },
+    ...{ templates: [], slots: EMPTY, roles: NONE, second: [] },
+    ...{ presets: [{ id: "p1", name: "Default", slots: EMPTY, trouble: {} }], preset: "p1" },
     limits: { agents: 3, rounds: 3, minutes: 30 },
     unattended: { confirmations: { on: false, seconds: 60 }, form: { on: false, seconds: 300 } },
     antigravity: false,
@@ -189,7 +191,7 @@ test("incomplete: the debugger needs two different models or none", (t) => {
   assert.equal(debuggerIncomplete(readSettings(file)), false);
   writeSettings(file, { roles: { debugger: { main: "m1" } } });
   assert.equal(debuggerIncomplete(readSettings(file)), true);
-  assert.match(settingsText(readSettings(file), "own/model"), /debugger: not complete/);
+  assert.match(settingsText(readSettings(file), "own/model"), /debugger: none can be started/);
   assert.throws(() => writeSettings(file, { roles: { debugger: { main2: "m1" } } }), /two different models/);
   // Another level of the same model is no second opinion.
   assert.throws(() => writeSettings(file, { roles: { debugger: { main2: "m3" } } }), /two different models/);

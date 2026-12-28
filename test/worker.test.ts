@@ -44,7 +44,7 @@ async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ mo
   const state = { XDG_STATE_HOME: dir };
   const folder = TaskFolder.create(tasksPlace(state, "x"), { role, title: "made-up task", folder: work, models, since: 1 });
   if (role === "planner") folder.save({ ...folder.task(), plan: join(folder.path, "plan.md") });
-  const crew = new Crew({ key: "x" } as SpaceScope, { pi: "/made-up/pi", extension: "/made-up/worker.ts", prompts: "/made-up", env: state });
+  const crew = new Crew({ key: "x", uncommitted: async () => [] as string[] } as unknown as SpaceScope, { pi: "/made-up/pi", extension: "/made-up/worker.ts", prompts: "/made-up", env: state });
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
   /** Starts pi for the task; with the file of a conversation it goes on with that one. */
   const open = (session?: string): ChildProcess => {
@@ -230,6 +230,31 @@ test("error: a failing model is reported with its reason", async (t) => {
   const last = (await rest()).at(-1) as any;
   assert.equal(last.why, "error");
   assert.match(last.error, /made-up refusal|400/);
+});
+
+test("preset: other models of the user count from the next run on, and one that pi cannot use changes nothing", async (t) => {
+  const wait = { tool: "bash", args: { command: "sleep 2" } };
+  const { crew, folder, model, rest } = await agent(t, [DONE, wait, DONE, DONE, DONE, DONE]);
+  const names = () => model.requests.map((request) => JSON.parse(request).model);
+  const others = [{ model: "local/missing" }, { model: "local/second" }];
+  folder.order({ kind: "instruction", text: "One." });
+  await rest();
+  folder.order({ kind: "instruction", text: "Two." });
+  await until(() => model.requests.length === 2);
+  // It is steered into the run that goes on, which ends with the model it has.
+  await crew.send("c1", "Three.", undefined, { models: others, set: others });
+  assert.equal(folder.task().began, "local/fake");
+  await rest(2);
+  assert.deepEqual(names(), ["fake", "fake", "fake"]);
+  assert.equal(crew.list()[0]!.model, "local/fake");
+  folder.order({ kind: "instruction", text: "Four." });
+  await rest(3);
+  assert.equal(names()[3], "second");
+  assert.deepEqual(folder.notes().filter((note) => note.kind === "model"), [{ kind: "model", model: "local/second", after: "local/fake", back: true, chosen: true }]);
+  assert.equal(crew.list()[0]!.model, "local/second");
+  folder.order({ kind: "instruction", text: "Five.", models: [{ model: "local/missing" }] });
+  await rest(4);
+  assert.equal(names()[4], "second", "it stays with what it has");
 });
 
 test("next model: after a failure the next usable one goes on in the same session", async (t) => {

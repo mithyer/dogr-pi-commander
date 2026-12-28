@@ -22,6 +22,7 @@ import {
   takeNew,
   withConversation,
 } from "../src/resume.ts";
+import { PRESET_VAR, chosenPreset, presetFile } from "../src/preset.ts";
 import { readSettings, settingsFile } from "../src/roles.ts";
 import { pluginsFor } from "../src/plugins.ts";
 import { openScope } from "../src/scope.ts";
@@ -45,9 +46,9 @@ Starts the commander of the space this terminal is in. A space has at most one. 
 space; --new begins another one. Without a model, --session or --continue among the options it takes the first model that was set for
 the commander.
 
-In a terminal it shows a window of its own: the conversation, buttons and a box for plain text. There are no commands in it. The
-models and the limits are set behind its "Models" button, and which plugins of your pi come along behind "Plugins". When a
-newer version is out or installed, a red button there goes on with it.
+In a terminal it shows a window of its own: the conversation, buttons and a box for plain text. A slash in the empty box lists its
+commands: /setting has the models, the limits and the plugins of your pi that come along, and /preset switches to another
+combination of models. When a newer version is out or installed, a red button there goes on with it.
 
 update installs the newest version when there is one. A commander that runs is not touched and offers the restart itself.
 --version prints the version. --check says whether everything is there to start, and starts nothing.
@@ -151,14 +152,11 @@ async function main(extra: string[]): Promise<number> {
   // Without the extension the commander starts all the same: the switch is in the settings of its window.
   const bridge = settings.antigravity && failure === undefined ? findBridge(process.env) : undefined;
   const plugins = failure === undefined ? pluginsFor("commander", process.env).map(({ folder }) => folder) : [];
-  const preferred = settings.roles.commander.find((choice) => bridge || !isAntigravity(choice));
   const { fresh, options } = takeNew(extra);
-  // The preferred model is added before the last conversation: going on with that one does not mean to keep its model.
-  const chosen = withPreferred(options, preferred);
   const build = (sessions: string, more: string[]) =>
     piArguments(at("../extensions/commander.ts"), at("../prompts/commander.md"), sessions, more, bridge, plugins);
   // Options that are not allowed are refused here, before anything is claimed. Where the conversations go depends on the space.
-  build("", chosen);
+  build("", options);
 
   // Everything that can be refused is checked before the claim, so that a refusal leaves nothing behind.
   const program = supportedPi();
@@ -167,6 +165,11 @@ async function main(extra: string[]): Promise<number> {
 
   const scope = await openScope(process.env);
   const tasks = tasksPlace(process.env, scope.key);
+  // Which preset of models counts depends on the space.
+  const preset = presetFile(tasks);
+  const { roles } = readSettings(settingsFile(process.env), chosenPreset(preset));
+  // The preferred model is added before the last conversation: going on with that one does not mean to keep its model.
+  const chosen = withPreferred(options, roles.commander.find((choice) => bridge || !isAntigravity(choice)));
   // Only the window writes its open question. The claim tells where, so the folder has to be there before.
   // Like the window it needs the package that draws, which may be missing, so it is not loaded before.
   const folder = run === runPi ? undefined : (await import("../src/phone.ts")).askFolder(tasks);
@@ -220,6 +223,7 @@ async function main(extra: string[]): Promise<number> {
     const env = {
       ...handOver(scope.home, mine.token),
       ...bridge?.env,
+      [PRESET_VAR]: preset,
       ...(left?.renewed ? { [RENEWED_VAR]: "1" } : {}),
       // The commander waits for its agents and for the user, mostly longer than the five minutes that are usual. An hour is the safe
       // choice; its extension takes five minutes where pi can refresh the cache (see `keepCache`). An agent works without such breaks,

@@ -214,8 +214,8 @@ In a terminal, `dgrm` therefore runs pi with `--mode rpc` as its child and draws
 | Keys and buttons | Below the box stand only the buttons that something can be done with right now. Escape stops the run; Ctrl+O opens the settings; Ctrl+T goes to the agents and back, and Shift with the arrows moves the line there; Ctrl+C closes at the second press and Ctrl+D on an empty box. |
 | Pictures | One that the user names in a message goes with it, so that the commander sees it (asked, 2026-12-28): it has no tool that opens a file, and it guessed from the path and from what a program could read in the picture. The window reads the file and pi makes it smaller. Only what the user wrote counts, in the box or in their own words in a form: a question is written by the model, which could have a picture sent that nobody allowed it to read. The conversation says that a picture went along, or why it did not (10 with a text, 20 MB each, PNG, JPEG, GIF or WebP). |
 | Files and folders | One that a text names and that exists opens with a click while Command is held (asked, 2026-12-28; the key is that of the terminal). The window marks it as a link (OSC 8), because a terminal that looks for paths itself sees only the screen: it missed those that go on in the next line, stand right beside Chinese, have more words behind them, or are a file name or a folder alone. A path that is not absolute starts in the folder of the commander, that of an agent's text in the folder of the agent. What is shown is what opens: a link in Markdown to a file shows its path. A file that comes later is no link until its text is drawn anew. Without a terminal that knows links nothing is marked. |
-| Commands | Asked on 2026-12-25 in place of the buttons for a new conversation, the models and the plugins. A slash in the empty box lists them. `/new`, `/resume`, `/compact`, `/setting` and `/stop`; see below. |
-| Settings | A floating window (asked, 2026-12-25) with the pages Models (templates and the places of each role), Limits (a `?` beside each opens its explanation), Plugins (the switches of section 3) and About (the version and where things are kept). It keeps its size on every page. No line appears above a switch after it was pressed, so that the next click or key hits what the user sees. Its cross, Escape or a click beside it closes it, as with the window of an agent (asked, 2026-12-26); within a form or a list Escape goes one step back. When a form is half filled in, the first click beside the window only warns. The list of `/resume` is the same kind of window. |
+| Commands | Asked on 2026-12-25 in place of the buttons for a new conversation, the models and the plugins. A slash in the empty box lists them. `/new`, `/resume`, `/compact`, `/preset`, `/setting` and `/stop`; see below. |
+| Settings | A floating window (asked, 2026-12-25) with the pages Models (presets, the places of each role and the models), Limits (a `?` beside each opens its explanation), Plugins (the switches of section 3) and About (the version and where things are kept). It keeps its size on every page. No line appears above a switch after it was pressed, so that the next click or key hits what the user sees. Its cross, Escape or a click beside it closes it, as with the window of an agent (asked, 2026-12-26); within a form or a list Escape goes one step back. When a form is half filled in, the first click beside the window only warns. The list of `/resume` is the same kind of window. |
 
 The window takes the mouse and the alternate screen, so the pane has no scrollback of its own; the window scrolls.
 
@@ -227,6 +227,7 @@ what was typed.
 | `/new` | A new conversation. Agents belong to the space, so they go on and the commander still directs them. |
 | `/resume` | Lists the newest 50 earlier conversations of this space, with a search. The model gets a note that agents, branches and files may have changed since; the model chosen in this window stays. |
 | `/compact` | pi shortens the older part. What the user says meanwhile is held back until it is done. |
+| `/preset` | A list of the presets of models, to switch this space to another one; see "Presets of models". With only one it says so. |
 | `/setting` | The settings; `/settings` works, too. |
 | `/stop` | Interrupts the commander and all agents at work. News of agents then wakes nobody until the user writes, or the work would go on by itself. |
 
@@ -623,7 +624,7 @@ the choice of the agent that is closed take both words the same way (`isFailure`
 | What others changed meanwhile | What somebody else committed during the run of a debugger does not count as its change (added in 0.9.23, `ownFiles` in `src/snapshot.ts`). Before, five of ten checks in one space had a second debugger judge commits of the user. The commands of an agent carry a mark that git writes into its log (`GIT_REFLOG_ACTION`), because the name in a commit is the same for everybody. One marked step on the way, a log that does not tell the way, or a file the debugger wrote with a tool of pi, and the change counts as its own. |
 | What needs a check | Every change of a debugger that no other debugger passed. A reviewer passes it by reporting `done` in a run that left the files as they were. A change that was taken back again is nothing. |
 | What is not known | A run that was cut off, or one git could not read, counts as unchecked. |
-| The second debugger | Started with `checks` naming the first. It has no tool that edits files and gets the exact `git diff` commands. Its models are `B` first, then `A` (see "Model templates and places"), and the model of the first one and of the coder come last. |
+| The second debugger | Started with `checks` naming the first. It has no tool that edits files and gets the exact `git diff` commands. Its models are `B` first, then `A` (see "Presets of models"), and the model of the first one and of the coder come last. |
 | The gate | No coder is started or sent on in a folder with an unchecked change. Plain code asks the user; a yes is kept for exactly that change. |
 | The coder's side | It is told which uncommitted files a debugger touched and keeps them. When it changes one anyway, the news and the report say so, and the commander has it confirmed. |
 | Failed rounds | A `done` of a reviewer is about the check, not the work, and clears no failure. Its `rejected` and `failed` count. |
@@ -648,17 +649,22 @@ question is not forgotten.
 | What comes after | A further change, a fix after a check included, waits again. |
 | Names of files | They are the only words of an agent in a line to the model. Only names of plain path characters are written, at most eight; the others are counted and are in `task_report`. |
 
-### Model templates and places (asked)
+### Presets of models (asked)
 
-The user first keeps **templates**, then gives them to the places of each role (owner's requirement of 2026-12-24). The settings are
+The user first keeps **templates**, which the window simply calls models, then gives them to the places of each role (owner's requirement of
+2026-12-24). A **preset** is a name with such places, so that the user can switch between whole combinations (asked on 2026-12-28). The settings are
 `~/.config/dogr-pi-commander/settings.json`, one file per computer, because the models differ between computers.
 
 | Point | Rule |
 |---|---|
-| Template | A provider and model, and optionally a thinking level and a name. It stays until the user removes it; one that a role uses cannot be removed. |
+| Template | A provider and model, and optionally a thinking level and a name. It stays until the user removes it; one that a role uses in any preset cannot be removed. |
 | Name | Without one of its own it is made from the model and the level, and follows them. The provider is added when two would read the same. Roles refer to a template by an id, so a new name breaks nothing. |
 | Places | The commander, the planner and the coder have `main` and, optionally, `backup`. |
 | Debugger | `main` and `main2` (`A` and `B`), both required and with different models, and optionally a backup each. A debugger starts with `A` then `B`; one that judges a debugger starts with `B` then `A`. |
+| Preset | A name and the places of all roles. The one that a space uses is the one that the page changes. The last one cannot be deleted. |
+| Who chooses | Each space for itself (owner's decision of 2026-12-28), in `preset.json` beside its tasks. The presets are the same for the computer. A space that chose none, or whose preset is gone, uses the first one; the second case is told. |
+| Open agents | They change with their next instruction (owner's decision of 2026-12-28): the order carries the new models. A run that goes on ends with the model it has. An agent whose model was named at its start keeps it, and so does one from before 0.9.32. One that was started without the extension for Antigravity, or whose new models have no login, stays with what it has, and the commander is told. |
+| The file | The places of the first preset stay in `roles`, and `presets` has the names and the places of the others: an older `dgrm` that runs beside this one goes on with the first one and keeps the rest. It can remove a template that another preset uses. Such a preset can still be chosen, because only there it can be put right; the page says what is wrong, and no agent of that role starts. |
 | Nothing set | The role uses the model of the commander, and the commander pi's own. A debugger with only some places set is not started. |
 | Old form | The lists that `/roles` wrote are refused, not converted: no release ever had them. |
 
@@ -669,7 +675,7 @@ The user first keeps **templates**, then gives them to the places of each role (
 | By difficulty: the commander picks a tag, never a model name | later |
 | Several models on the same task, then the best result | Not planned: the cost multiplies and choosing costs too |
 
-The models of a task are fixed when it starts. The change to the next one happens in the running session, after pi's own retries failed:
+The models of a task are those of the preset at its start, until an instruction brings others (see above). The change to the next one happens in the running session, after pi's own retries failed:
 the next model sees all the work so far. A model that failed is not tried again for the same instruction; the next instruction may try it
 again. When all of them failed, the commander is told and the next instruction begins with the first one again: the network may have been
 the reason. A debugger begins every instruction with its preferred model, so it does not stay on the model of the author. Plain code

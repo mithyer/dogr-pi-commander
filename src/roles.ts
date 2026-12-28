@@ -1,5 +1,6 @@
 // The settings of the user: which models each role may use, in which order, and the limits. Plain code applies them, not the model.
 
+import { randomBytes } from "node:crypto";
 import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
@@ -45,8 +46,29 @@ export interface Template extends Choice {
 export const SLOTS = ["main", "backup", "main2", "backup2"] as const;
 /** One of {@link SLOTS}. */
 export type Slot = (typeof SLOTS)[number];
-/** The longest name of a template. */
+/** The longest name of a template or a preset. */
 const NAME_LENGTH = 60;
+
+/** The templates in the places of each role, by their ids. */
+export type Places = Record<Seat, Partial<Record<Slot, string>>>;
+
+/** A combination of models under a name: which template stands in which place of each role. */
+export interface Preset {
+  /** Names it in the choice of a space. It never changes and is never used again, so no space gets another preset by mistake. */
+  id: string;
+  /** The name the user gave it. */
+  name: string;
+  /** Its places. */
+  slots: Places;
+  /**
+   * What is wrong with the places of a role, such as a template that is gone. Only an older version that runs beside this one can cause
+   * it, because it does not know the presets. The user has to be able to put it right, so it is no error of the whole file.
+   */
+  trouble: Partial<Record<Seat, string>>;
+}
+
+/** What the models are called that were set before there were presets. */
+const FIRST: Pick<Preset, "id" | "name"> = { id: "p1", name: "Default" };
 
 /**
  * Tells which places a role has.
@@ -82,8 +104,17 @@ export type PluginUser = (typeof PLUGIN_USERS)[number];
 export interface Settings {
   /** The templates of the user. */
   templates: Template[];
-  /** The ids of the templates in the places of each role, as the file has them. */
-  slots: Record<Seat, Partial<Record<Slot, string>>>;
+  /**
+   * The presets, at least one. The first one counts for a space that chose none. The file has its places in `roles`, where an older version
+   * that runs beside this one reads and writes them, and those of the others with their names in `presets`.
+   */
+  presets: Preset[];
+  /** The id of the preset that counts here. */
+  preset: string;
+  /** Set when the space chose a preset that is gone, so that the first one counts instead. */
+  lost?: true;
+  /** The places of the preset that counts here. */
+  slots: Places;
   /**
    * The models of each role, the preferred one first: its main and its backup, of the debugger those of A. An empty list means the
    * model of the commander, and for the commander itself the one pi uses anyway.
@@ -143,12 +174,13 @@ export function settingsFile(env: Env): string {
  * Reads the settings. They are read again for every start of an agent, so a change counts at once.
  *
  * @param file - the path
+ * @param chosen - the id of the preset that the space uses (see preset.ts); without it the first one counts
  * @returns the settings; what is missing is filled in
  * @throws Error that names the mistake. A mistake is never skipped silently: the user would pay for a model that was not wanted.
  */
-// TEST:roles.test.ts[read]
-export function readSettings(file: string): Settings {
-  return checked(contentOf(file), file);
+// TEST:roles.test.ts[read], preset.test.ts[presets]
+export function readSettings(file: string, chosen?: string): Settings {
+  return checked(contentOf(file), file, chosen);
 }
 
 /** The content of the file, not checked yet; an empty object when there is no file. */
@@ -164,19 +196,56 @@ function contentOf(file: string): any {
 /** Tells whether a value is an object with keys, not a list or nothing. */
 const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
 
-/** Checks a content and fills in what is missing. A mistake is reported with `place` in front. */
-function checked(found: unknown, place: string): Settings {
-  const slots: Settings["slots"] = { commander: {}, planner: {}, coder: {}, debugger: {} };
+/** Tells whether a value can be the name of a template or a preset. It is shown to the user and written into a line for the model. */
+const isName = (name: unknown): name is string =>
+  typeof name === "string" && name.trim() !== "" && name.length <= NAME_LENGTH && !/[\p{Cc}\p{Zl}\p{Zp}]/u.test(name);
+
+/**
+ * Reads the places of a preset.
+ *
+ * @param seats - the places as the file has them
+ * @param templates - the templates there are
+ * @param wrong - makes the error for a mistake
+ * @param trouble - takes what is wrong with a template that is named; without it that is an error, too
+ * @returns the places
+ */
+function placesIn(seats: unknown, templates: Template[], wrong: (what: string) => Error, trouble?: Preset["trouble"]): Places {
+  const slots: Places = { commander: {}, planner: {}, coder: {}, debugger: {} };
+  const amiss = (seat: Seat, what: string) => {
+    if (!trouble) throw wrong(what);
+    trouble[seat] ??= what;
+  };
+  if (!isRecord(seats)) throw wrong('"roles" has to be an object.');
+  for (const [name, places] of Object.entries(seats)) {
+    if (!SEATS.includes(name as Seat)) throw wrong(`there is no role "${name}", only ${SEATS.join(", ")}.`);
+    const seat = name as Seat;
+    const known = slotsOf(seat);
+    if (!isRecord(places)) throw wrong(`the role "${seat}" has to name templates as {${known.join(", ")}}.`);
+    for (const [slot, id] of Object.entries(places)) {
+      if (!known.includes(slot as Slot)) throw wrong(`"${seat}" has no place "${slot}", only ${known.join(", ")}.`);
+      if (id === null || id === undefined) continue;
+      if (!templates.some((template) => template.id === id)) amiss(seat, `"${slot}" of "${seat}" names a template that is not there.`);
+      slots[seat][slot as Slot] = String(id);
+    }
+  }
+  const [a, b] = (["main", "main2"] as const).map((slot) => templates.find(({ id }) => id === slots.debugger[slot]));
+  if (a && b && a.model === b.model) amiss("debugger", "debugger A and B need two different models.");
+  return slots;
+}
+
+/** Checks a content and fills in what is missing. A mistake is reported with `place` in front, and `chosen` is the preset that counts. */
+function checked(found: unknown, place: string, chosen?: string): Settings {
+  const slots: Places = { commander: {}, planner: {}, coder: {}, debugger: {} };
   const roles: Settings["roles"] = { commander: [], planner: [], coder: [], debugger: [] };
-  const settings: Settings = { templates: [], slots, roles, second: [], limits: { ...LIMITS }, unattended: { ...UNATTENDED }, antigravity: false, plugins: {}, allowed: { tools: {}, commands: [], folders: [] } };
+  const settings: Settings = { templates: [], presets: [], preset: FIRST.id, slots, roles, second: [], limits: { ...LIMITS }, unattended: { ...UNATTENDED }, antigravity: false, plugins: {}, allowed: { tools: {}, commands: [], folders: [] } };
   const wrong = (what: string) => new Error(`${place}: ${what}`);
   // A text or a list would otherwise be spread key by key into the file.
   if (!isRecord(found)) throw wrong("the settings have to be an object.");
   const templates = found.templates ?? [];
-  const seats = found.roles ?? {};
+  const presets = found.presets ?? [];
   const limits = found.limits ?? {};
   if (!Array.isArray(templates)) throw wrong('"templates" has to be a list.');
-  if (!isRecord(seats)) throw wrong('"roles" has to be an object.');
+  if (!Array.isArray(presets)) throw wrong('"presets" has to be a list.');
   if (!isRecord(limits)) throw wrong('"limits" has to be an object.');
   if (![undefined, true, false].includes(found.antigravity as any)) throw wrong('"antigravity" has to be true or false.');
   settings.antigravity = found.antigravity === true;
@@ -206,24 +275,27 @@ function checked(found: unknown, place: string): Settings {
     if (thinking !== undefined && !(LEVELS as readonly unknown[]).includes(thinking)) {
       throw wrong(`"thinking" of ${model} has to be one of ${LEVELS.join(", ")}.`);
     }
-    // A name is shown to the user and written into a line for the model: one short line of text.
-    if (name !== undefined && (typeof name !== "string" || !name.trim() || name.length > NAME_LENGTH || /[\p{Cc}\p{Zl}\p{Zp}]/u.test(name))) {
+    if (name !== undefined && !isName(name)) {
       throw wrong(`the name of template "${id}" has to be one line of 1 to ${NAME_LENGTH} characters.`);
     }
     settings.templates.push({ id, model, ...(thinking ? { thinking: thinking as string } : {}), ...(name ? { name } : {}) });
   }
 
-  for (const [seat, places] of Object.entries(seats)) {
-    if (!SEATS.includes(seat as Seat)) throw wrong(`there is no role "${seat}", only ${SEATS.join(", ")}.`);
-    const known = slotsOf(seat as Seat);
-    if (!isRecord(places)) throw wrong(`the role "${seat}" has to name templates as {${known.join(", ")}}.`);
-    for (const [slot, id] of Object.entries(places)) {
-      if (!known.includes(slot as Slot)) throw wrong(`"${seat}" has no place "${slot}", only ${known.join(", ")}.`);
-      if (id === null || id === undefined) continue;
-      if (!settings.templates.some((template) => template.id === id)) throw wrong(`"${slot}" of "${seat}" names a template that is not there.`);
-      slots[seat as Seat][slot as Slot] = id as string;
-    }
+  for (const [at, preset] of (presets.length ? presets : [FIRST]).entries()) {
+    const { id, name, roles: places } = isRecord(preset) ? preset : ({} as Record<string, unknown>);
+    if (typeof id !== "string" || !/^[\w-]+$/.test(id)) throw wrong("a preset has no usable id.");
+    if (settings.presets.some((other) => other.id === id)) throw wrong(`two presets have the id "${id}".`);
+    if (!isName(name)) throw wrong(`the name of preset "${id}" has to be one line of 1 to ${NAME_LENGTH} characters.`);
+    if (!at && places !== undefined) throw wrong(`the places of the first preset, "${id}", stand in "roles" of the file and not with its name.`);
+    const trouble: Preset["trouble"] = {};
+    const own = at ? placesIn(places ?? {}, settings.templates, (what) => wrong(`preset "${name}": ${what}`), trouble) : placesIn(found.roles ?? {}, settings.templates, wrong);
+    settings.presets.push({ id, name, slots: own, trouble });
   }
+  const here = settings.presets.find(({ id }) => id === chosen);
+  if (chosen !== undefined && !here) settings.lost = true;
+  const counts = here ?? settings.presets[0]!;
+  settings.preset = counts.id;
+  Object.assign(slots, counts.slots);
   /** The models in some places of a role. The same model twice would only be tried twice. */
   const models = (seat: Seat, ...places: Slot[]): Choice[] =>
     distinct(
@@ -234,8 +306,6 @@ function checked(found: unknown, place: string): Settings {
     );
   for (const seat of SEATS) roles[seat] = models(seat, "main", "backup");
   settings.second = models("debugger", "main2", "backup2");
-  const [a, b] = (["main", "main2"] as const).map((slot) => settings.templates.find(({ id }) => id === slots.debugger[slot]));
-  if (a && b && a.model === b.model) throw wrong("debugger A and B need two different models.");
 
   for (const [name, value] of Object.entries<any>(limits)) {
     if (!(name in LIMITS)) throw wrong(`there is no limit "${name}", only ${Object.keys(LIMITS).join(", ")}.`);
@@ -280,6 +350,34 @@ export function debuggerIncomplete({ slots }: Settings): boolean {
 }
 
 /**
+ * Tells why no agent of a role can be started with the preset that counts here.
+ *
+ * @param settings - the settings
+ * @param role - the role
+ * @returns the reason, for the user; nothing when one can be started
+ */
+// TEST:preset.test.ts[trouble], extension.test.ts[presets]
+export function troubleOf(settings: Settings, role: Seat): string | undefined {
+  const { name, trouble } = settings.presets.find(({ id }) => id === settings.preset)!;
+  if (trouble[role]) return `The preset "${name}" is not usable for a ${role}: ${trouble[role]}`;
+  return role === "debugger" && debuggerIncomplete(settings) ? "The debugger needs two models, and the user has to set debugger A and B." : undefined;
+}
+
+/**
+ * Names the models that the user set for an agent.
+ *
+ * @param settings - the settings
+ * @param role - its role
+ * @param judges - whether it judges what another debugger changed: that is the work of B, and everything else that of A
+ * @returns the models, the preferred one first; none when the user set none
+ */
+// TEST:extension.test.ts[presets]
+export function modelsSet({ roles, second }: Settings, role: Role, judges: boolean): Choice[] {
+  if (role !== "debugger") return roles[role];
+  return distinct(judges ? [...second, ...roles.debugger] : [...roles.debugger, ...second]);
+}
+
+/**
  * Names a template: the name the user gave it, else its model and level. The provider is added only when two would read the same.
  *
  * @param template - the template
@@ -299,23 +397,26 @@ export function labelOf(template: Template, all: Template[]): string {
  *
  * @param file - the path
  * @param change - any of: `template` (`{id?, model, thinking?, name?}`: without an id a new one, with an id that one is replaced),
- *   `removeTemplate` (an id), `roles` (per role the places to change; `null` empties a place), `limits` (the ones to change),
+ *   `removeTemplate` (an id), `preset` (`{id?, name, from?}`: with an id a new name for that one, without one a new preset, with the places of
+ *   the one that `from` names), `removePreset` (an id), `roles` (per role the places to change in the preset that counts here; `null` empties a
+ *   place), `limits` (the ones to change),
  *   `unattended` (per kind of question what to change of `{on, seconds}`), `antigravity` (true or false), `plugins` (per plugin the switches to change) and `allow` (`{grants, on}`: whether the
  *   commander may do these things without a question)
+ * @param chosen - the id of the preset that the space uses, as in {@link readSettings}
  * @returns the settings that count from now on
  * @throws Error when the change or the file has a mistake; nothing is written then
  */
-// TEST:roles.test.ts[write]
-export function writeSettings(file: string, change: any): Settings {
+// TEST:roles.test.ts[write], preset.test.ts[write]
+export function writeSettings(file: string, change: any, chosen?: string): Settings {
   // Reading checks the file first: a file with a mistake is not overwritten.
-  const before = readSettings(file);
+  const before = readSettings(file, chosen);
   const wrong = (what: string) => new Error(`the change: ${what}`);
   if (!isRecord(change)) throw wrong("it has to be an object.");
   // A file may hold parts a newer version wrote; a change may not, a misspelled "role" would look saved and do nothing.
-  const parts = ["template", "removeTemplate", "roles", "limits", "unattended", "antigravity", "plugins", "allow"];
+  const parts = ["template", "removeTemplate", "preset", "removePreset", "roles", "limits", "unattended", "antigravity", "plugins", "allow"];
   const unknown = Object.keys(change).find((key) => !parts.includes(key));
   if (unknown !== undefined) throw wrong(`there is no "${unknown}", only ${parts.join(", ")}.`);
-  const { template, removeTemplate, roles = {}, limits = {}, unattended = {}, antigravity, plugins = {}, allow } = change as Record<string, any>;
+  const { template, removeTemplate, preset, removePreset, roles = {}, limits = {}, unattended = {}, antigravity, plugins = {}, allow } = change as Record<string, any>;
   if (!isRecord(roles)) throw wrong('"roles" has to be an object.');
   if (!isRecord(limits)) throw wrong('"limits" has to be an object.');
   if (!isRecord(plugins)) throw wrong('"plugins" has to be an object.');
@@ -324,21 +425,34 @@ export function writeSettings(file: string, change: any): Settings {
   const found = contentOf(file);
   let templates: any[] = found.templates ?? [];
   if (template !== undefined) templates = withTemplate(templates, template, before.templates, wrong);
-  const seats: Record<string, any> = { ...found.roles };
+  /** The presets with their places, all in the same form. The first one gets its places from `roles` and gives them back at the end. */
+  let presets: any[] = (found.presets?.length ? found.presets : [FIRST]).map((each: any, at: number) => ({ ...each, roles: { ...(at ? each.roles : found.roles) } }));
+  const { roles: seats } = presets.find(({ id }) => id === before.preset);
   for (const [seat, places] of Object.entries(roles)) {
     if (!isRecord(places)) throw wrong(`the places of "${seat}" have to be an object.`);
     seats[seat] = Object.fromEntries(Object.entries({ ...seats[seat], ...places }).filter(([, id]) => id !== null));
   }
+  if (preset !== undefined) presets = withPreset(presets, preset, wrong);
+  if (removePreset !== undefined) {
+    if (!presets.some(({ id }) => id === removePreset)) throw wrong("there is no such preset.");
+    if (presets.length === 1) throw wrong("the last preset has to stay.");
+    presets = presets.filter(({ id }) => id !== removePreset);
+  }
   if (removeTemplate !== undefined) {
     const gone = templates.find((each) => each.id === removeTemplate);
     if (!gone) throw wrong("there is no such template.");
-    const users = Object.entries(seats).flatMap(([seat, places]) =>
-      Object.entries(places).flatMap(([slot, id]) => (id === removeTemplate ? [`${seat} (${slot})`] : [])),
+    const users = presets.flatMap(({ id: own, name, roles }) =>
+      Object.entries<any>(roles).flatMap(([seat, places]) =>
+        Object.entries(places).flatMap(([slot, id]) => (id === removeTemplate ? [`${seat} (${slot})${own === before.preset ? "" : ` in "${name}"`}`] : [])),
+      ),
     );
-    if (users.length) throw wrong(`the template "${labelOf(gone, templates)}" is used by ${users.join(", ")}. Give them another one first.`);
+    if (users.length) throw wrong(`"${labelOf(gone, templates)}" is used by ${users.join(", ")}. Give them another model first.`);
     templates = templates.filter((each) => each !== gone);
   }
-  const next = { ...found, templates, roles: seats, limits: { ...found.limits, ...limits } };
+  const [{ roles: first, ...head }, ...others] = presets;
+  const next = { ...found, templates, roles: first, limits: { ...found.limits, ...limits } };
+  // Who has only the models from before does not get a list with one name.
+  if (found.presets || others.length || head.name !== FIRST.name) next.presets = [head, ...others];
   if (antigravity !== undefined) next.antigravity = antigravity;
   for (const [name, value] of Object.entries(unattended)) {
     if (!isRecord(value)) throw wrong(`"${name}" in "unattended" has to be an object.`);
@@ -369,13 +483,34 @@ export function writeSettings(file: string, change: any): Settings {
     }
   }
   // The result is checked as a whole: a change can be fine by itself and break what was there, like two equal debugger models.
-  const after = checked(next, "the change");
+  const after = checked(next, "the change", chosen);
+  // In a preset that is not open on the page nobody would see that a change broke it.
+  for (const { id, name, trouble } of after.presets) {
+    const known = before.presets.find((each) => each.id === id)?.trouble ?? {};
+    const fresh = SEATS.find((seat) => trouble[seat] && !known[seat]);
+    if (fresh) throw wrong(`in the preset "${name}", ${trouble[fresh]}`);
+  }
   mkdirSync(dirname(file), { recursive: true });
   // A name of its own: two commanders may write at the same time.
   const draft = `${file}.${process.pid}.new`;
   writeFileSync(draft, `${JSON.stringify(next, null, 2)}\n`);
   renameSync(draft, file);
   return after;
+}
+
+/** Puts a preset of a change into the list: a new one gets an id and perhaps the places of another one, one with an id gets the name. */
+function withPreset(list: any[], wanted: unknown, wrong: (what: string) => Error): any[] {
+  if (!isRecord(wanted)) throw wrong('"preset" has to be an object.');
+  const unknown = Object.keys(wanted).find((key) => !["id", "name", "from"].includes(key));
+  if (unknown !== undefined) throw wrong(`a preset has no "${unknown}".`);
+  const { id, from } = wanted;
+  const name = typeof wanted.name === "string" ? wanted.name.trim() : wanted.name;
+  if (!isName(name)) throw wrong(`a preset needs a name, one line of 1 to ${NAME_LENGTH} characters.`);
+  if (list.some((each) => each.id !== id && each.name.toLowerCase() === name.toLowerCase())) throw wrong(`there is a preset "${name}" already.`);
+  const source = list.find((each) => each.id === (id ?? from));
+  if ((id ?? from) !== undefined && !source) throw wrong("there is no such preset.");
+  if (id !== undefined) return list.map((each) => (each === source ? { ...each, name } : each));
+  return [...list, { id: `p${randomBytes(4).toString("hex")}`, name, roles: structuredClone(source?.roles ?? {}) }];
 }
 
 /** Puts a template of a change into the list: a new one gets an id, one with an id replaces that one. */
@@ -389,7 +524,7 @@ function withTemplate(list: any[], wanted: unknown, known: Template[], wrong: (w
   const given = typeof name === "string" ? name.trim() || undefined : (name ?? undefined);
   const level = thinking ?? undefined;
   const same = (each: Template) => each.id !== id && !each.name && each.model === model && each.thinking === level;
-  if (given === undefined && known.some(same)) throw wrong("there is a template for this model and level already.");
+  if (given === undefined && known.some(same)) throw wrong("this model is in the list with this level already.");
   const highest = Math.max(0, ...known.map((each) => Number(/^m(\d+)$/.exec(each.id)?.[1] ?? 0)));
   const old = list.find((each) => each.id === id) ?? { id: `m${highest + 1}` };
   const { thinking: _level, name: _name, ...rest } = old;
@@ -420,19 +555,22 @@ export function orderFor(choices: Choice[], ...authors: (string | undefined)[]):
  * @returns the text
  */
 export function settingsText(settings: Settings, own: string): string {
-  const { roles, second, limits } = settings;
+  const { roles, second, limits, presets, preset } = settings;
   const list = (choices: Choice[]) => choices.map(({ model, thinking }) => (thinking ? `${model} (${thinking})` : model)).join(", then ");
   const none = `${own} (yours; none is set)`;
   const both = () => {
-    if (debuggerIncomplete(settings)) return "not complete: the user sets debugger A and B before one can be started";
     if (!roles.debugger.length) return none;
     return `A: ${list(roles.debugger)}; B, which judges what a debugger changed: ${list(second)}`;
   };
   // Named as pi names them. One that is not installed is left out when an agent starts.
   const plugins = Object.keys(settings.plugins).filter((id) => settings.plugins[id]!.agents);
   return [
+    ...(presets.length > 1 ? [`The user chose the preset ${JSON.stringify(presets.find(({ id }) => id === preset)!.name)} for this space.`] : []),
     "Models the user set, the first one is used, the next ones when it fails:",
-    ...ROLES.map((role) => `${role}: ${role === "debugger" ? both() : list(roles[role]) || none}`),
+    ...ROLES.map((role) => {
+      const trouble = troubleOf(settings, role);
+      return `${role}: ${trouble ? `none can be started. ${trouble}` : role === "debugger" ? both() : list(roles[role]) || none}`;
+    }),
     `Limits: ${limits.agents} agents at once, ${limits.rounds} failed reports in a row, ${limits.minutes} minutes per instruction.`,
     ...(plugins.length ? [`Plugins of pi that the user gave your agents: ${plugins.join(", ")}.`] : []),
   ].join("\n");

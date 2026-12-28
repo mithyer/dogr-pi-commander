@@ -9,6 +9,7 @@ import { FROM_COMMANDER } from "../src/conversation.ts";
 import { absolute, agentTools, besideReading, judge } from "../src/guard.ts";
 import { HandedOn, installedPlugins, judgePlugin, pluginOf } from "../src/plugins.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
+import type { Choice } from "../src/roles.ts";
 import { purposeIn } from "../src/purpose.ts";
 import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, headCommit, hold, movedSince, ownFiles, snapshot } from "../src/snapshot.ts";
 import { type Answer, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder, owesReport } from "../src/tasks.ts";
@@ -119,7 +120,9 @@ export default function worker(pi: ExtensionAPI): void {
   /** The number of the task's model that is in use. */
   let model = 0;
   /** Its name. */
-  let used = task.models[0]?.model ?? "";
+  let used = task.began ?? task.models[0]?.model ?? "";
+  /** The models that count from the next run of an instruction on, because the user set others. */
+  let coming: Choice[] | undefined = task.began === undefined ? undefined : task.models;
   /** The numbers of the models that failed for the present instruction. */
   const failed = new Set<number>();
   /** Set from the moment a message is given to pi until its run begins: the time at which it is given up. */
@@ -216,6 +219,26 @@ export default function worker(pi: ExtensionAPI): void {
     for (let index = 0; index < model; index++) if (await change(ctx, index, back)) return;
   };
 
+  /**
+   * Goes to the models that the user set meanwhile. When pi can use none of them, the agent stays with those it has.
+   *
+   * @param ctx - the context of the event
+   * @param models - the new models, the preferred one first
+   */
+  // TEST:worker.test.ts[preset]
+  const toOthers = async (ctx: ExtensionContext, models: Choice[]): Promise<void> => {
+    const before = used;
+    for (const [index, choice] of models.entries()) {
+      if (!(await useModel(pi, ctx, choice))) continue;
+      task.models = models;
+      used = choice.model;
+      model = index;
+      break;
+    }
+    // Also when nothing changed: the task names the new models by now, and this tells which one really is in use.
+    folder.note({ kind: "model", model: used, after: before, back: true, chosen: true });
+  };
+
   /** Starts to count a run anew. */
   const begin = (who: typeof by) => {
     by = who;
@@ -309,13 +332,18 @@ export default function worker(pi: ExtensionAPI): void {
    *
    * @param ctx - the context of the event
    * @param text - the instruction
+   * @param models - the models of the task from now on, when the user set others
    */
-  const instruct = async (ctx: ExtensionContext, text: string): Promise<void> => {
+  const instruct = async (ctx: ExtensionContext, text: string, models?: Choice[]): Promise<void> => {
+    // A run that is going on ends with the model it has.
+    coming = models ?? coming;
     // Into a run of the commander the text is steered; a new run has to be waited for.
     const fresh = !busy;
     if (fresh) {
       // Nothing else is taken while the model is changed.
       starting = Number.POSITIVE_INFINITY;
+      if (coming) await toOthers(ctx, coming);
+      coming = undefined;
       // The last model of a debugger is the one of the author, so it does not stay where a failure brought it.
       if (task.role === "debugger") await toPreferred(ctx, true);
     }
@@ -353,6 +381,8 @@ export default function worker(pi: ExtensionAPI): void {
       folder.note({ kind: "took", order: index, at: Date.now(), ...(cancelled ? { dropped: true as const } : {}) });
       if (cancelled) {
         dropped = true;
+        // The commander says it only once that there are other models.
+        coming = order.models ?? coming;
       } else if (order.kind === "end") {
         // pi closes only when the run is over, and a run that waits for an answer is not.
         giveUp?.();
@@ -367,7 +397,7 @@ export default function worker(pi: ExtensionAPI): void {
         if (dropped) rest("stopped");
       } else {
         // One at a time: the next one has to know whether the run of this one began.
-        void instruct(ctx, order.text ?? "");
+        void instruct(ctx, order.text ?? "", order.models);
         return;
       }
     }

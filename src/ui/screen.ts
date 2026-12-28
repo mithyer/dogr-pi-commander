@@ -139,6 +139,8 @@ export interface ScreenActions {
   models(): void;
   /** The first model of the commander was changed in the settings. */
   use(choice: Choice): void;
+  /** The user chose another preset of models for this space. */
+  switched(name: string): void;
 }
 
 /**
@@ -775,6 +777,7 @@ export class Screen {
     this.#outdated = new Inset(this.#update, BAR - 1);
     this.#settings = new SettingsWindow(store, {
       use: (choice) => this.#actions.use(choice),
+      switched: (name) => this.#actions.switched(name),
       restart: () => {
         this.#closeSteps();
         this.#actions.reload();
@@ -1205,6 +1208,10 @@ export class Screen {
     const { busy, shortening } = this.#talk;
     const working = this.#exchanges.filter(({ agent }) => agent.state === "working").map(({ agent }) => `${agent.role} ${agent.task}`);
     if (command === "setting") return this.#showSettings();
+    if (command === "preset") {
+      const problem = this.#settings.openPresets();
+      return problem === undefined ? this.#showSteps(this.#settings) : this.#refuse(problem);
+    }
     if (command === "stop") {
       if (!working.length) return busy ? this.#actions.stop() : this.#refuse("Nothing is at work.");
       const all = [...(busy ? ["the commander"] : []), ...working].join(", ");

@@ -32,6 +32,15 @@ export interface Task {
   around?: string;
   /** The models to try, the first one first; never empty. The worker extension goes to the next one when a model fails. */
   models: Choice[];
+  /**
+   * The models that the user had set for this work when `models` was made of them. When the user sets others, the agent gets those with its
+   * next instruction. Missing when the user named a model for this one task, and in a task of a version before 0.9.32.
+   */
+  set?: Choice[];
+  /** The model its pi was started with, once `models` is another list than the one it was started with. */
+  began?: string;
+  /** Set when its pi was started with the extension for the models of Antigravity. Without it, it cannot change to one of them. */
+  bridge?: true;
   /** The only file a planner may write. It lies in the folder of the task, outside of the project. */
   plan?: string;
   /** The id of the task whose work this one checks. */
@@ -62,6 +71,8 @@ export interface Order {
   at?: number;
   /** The trees of a debugger's changes that this instruction asks a reviewer to check. */
   reviews?: string[];
+  /** The models of the task from this instruction on, when the user set others than before. */
+  models?: Choice[];
 }
 
 /** A tool call that waits until somebody allows it. */
@@ -144,8 +155,11 @@ export type Note =
   | { kind: "started"; pid: number; at?: number; session?: string }
   /** The order with this number was taken; `dropped` when a later order cancelled it, so that the agent never read it. */
   | { kind: "took"; order: number; at: number; dropped?: true }
-  /** This model is used in place of the one before: that one failed, or with `back` the agent returned to a model it prefers. */
-  | { kind: "model"; model: string; after: string; back?: boolean }
+  /**
+   * This model is used in place of the one before: that one failed, or with `back` the agent returned to a model it prefers. With `chosen`,
+   * which comes with `back`, the user had set other models.
+   */
+  | { kind: "model"; model: string; after: string; back?: boolean; chosen?: true }
   /**
    * The files of the folder before a run on an instruction, as a git tree; without it git could not tell. A planner changes nothing by
    * itself, so for it this stands before a call that was allowed to change files, and the next one after that call.

@@ -10,6 +10,7 @@ import { STOP_ALL } from "../launch.ts";
 import { AskFile, type Move } from "../phone.ts";
 import { installedPlugins, pluginsFor } from "../plugins.ts";
 import { answersText } from "../questions.ts";
+import { choosePreset, chosenPreset, presetFile } from "../preset.ts";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
 import { VERSION, isNewer } from "../version.ts";
 import { ExchangeReader } from "./exchange.ts";
@@ -163,6 +164,8 @@ export function runUi(
     };
     const environment = { ...process.env, ...env };
     const file = settingsFile(environment);
+    /** Where the choice of a preset for this space is kept. */
+    const preset = tasks === undefined ? undefined : presetFile(tasks);
     /** The folders of the user's extensions that this pi was started with. Ours is the last one. */
     const loaded = args.filter((_arg, at) => args[at - 1] === "-e").slice(0, -1).sort().join("\n");
     /** Whether the user wants others by now. */
@@ -427,10 +430,15 @@ export function runUi(
         },
         models: () => send({ id: "models", type: "get_available_models" }),
         use: (choice) => use(choice),
+        // TEST:ui.test.ts[preset]
+        switched: (name) => talk.note(`This space uses the preset "${name}" now. Agents that are open change with their next instruction.`, "info"),
       },
       {
-        read: () => readSettings(file),
-        write: (change) => writeSettings(file, change),
+        read: () => readSettings(file, chosenPreset(preset)),
+        write: (change) => writeSettings(file, change, chosenPreset(preset)),
+        choose: (id) => {
+          if (preset !== undefined) choosePreset(preset, id);
+        },
         antigravity: () => findBridge(environment) !== undefined,
         plugins: () => installedPlugins(environment),
         outdated,

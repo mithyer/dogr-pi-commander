@@ -9,6 +9,7 @@ import { RENEWED_VAR, STOP_ALL } from "../src/launch.ts";
 import { nameSpace } from "../src/neighbors.ts";
 import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
+import { PRESET_VAR, choosePreset } from "../src/preset.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { OURS, aloneText } from "../src/unattended.ts";
 import { readSettings, writeSettings } from "../src/roles.ts";
@@ -716,7 +717,7 @@ test("seats: debugger A checks a coder, debugger B judges what a debugger change
   assert.match(await start("debugger", "report", { checks: "d1" }), /^Started debugger d2 .* with a\/two/);
 
   const alone = await inSpace(t, { roles: { debugger: [{ model: "a/one" }] } });
-  assert.match(await alone.start("debugger", "report"), /^Not started: the debugger needs two models/);
+  assert.match(await alone.start("debugger", "report"), /^Not started: The debugger needs two models/);
 });
 
 test("reminder: a turn that ends without a decision gets one, and review_skip tells the user why", async (t) => {
@@ -927,6 +928,42 @@ test("reuse: a resting agent of the same role is offered before a new one starts
   assert.match(closed, /"task":"c1","goal":"another piece","closed":true,"restsMinutes":0,"contextTokens":1234,"cache":"gone"/);
   assert.match(await call("agent_reopen", { task: "c1", instruction: "report", title: "a third piece" }), /^Opened coder c1 again/);
   assert.equal(folder.task().title, "a third piece");
+});
+
+test("presets: an open agent gets the models that the user set meanwhile, and one whose model was named keeps it", async (t) => {
+  const { r, scope, file, call, start, notified, statuses } = await inSpace(t, { roles: { coder: [{ model: "a/one" }] } });
+  const choice = join(r.dir, "preset.json");
+  process.env[PRESET_VAR] = choice;
+  const folder = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+  const rests = (id: string, count: number) => until(() => folder(id).notes().filter((note) => note.kind === "rest").length === count);
+  assert.match(await start("coder", "report"), /with a\/one/);
+  await rests("c1", 1);
+  assert.match(await call("agent_send", { task: "c1", instruction: "report" }), /^Sent to c1\. End/);
+  assert.equal(folder("c1").orders().at(-1)!.models, undefined, "nothing changed");
+  await rests("c1", 2);
+
+  writeSettings(file, { template: { model: "a/two" } });
+  const { id } = writeSettings(file, { preset: { name: "Other" } }).presets[1]!;
+  writeSettings(file, { roles: { coder: { main: "m2" } } }, id);
+  choosePreset(choice, id);
+  assert.match(await call("space_status"), /The user chose the preset "Other" for this space\.[^]*coder: a\/two/);
+  assert.match(await call("agent_send", { task: "c1", instruction: "report" }), /^Sent to c1\. The user set other models meanwhile: from this instruction on it uses a\/two\. End/);
+  assert.deepEqual(folder("c1").orders().at(-1)!.models, [{ model: "a/two" }]);
+  assert.deepEqual([folder("c1").task().set, folder("c1").task().began], [[{ model: "a/two" }], "a/one"]);
+  await rests("c1", 3);
+  assert.match(await call("agent_send", { task: "c1", instruction: "report" }), /^Sent to c1\. End/, "it is said once");
+  await rests("c1", 4);
+
+  // The user named a model for this one, so no preset changes it.
+  assert.match(await start("coder", "report", { model: "a/one", fresh: "made up" }), /^Started coder c2 .* with a\/one/);
+  await rests("c2", 1);
+  assert.match(await call("agent_send", { task: "c2", instruction: "report" }), /^Sent to c2\. End/);
+
+  // Another space deleted it.
+  writeSettings(file, { removePreset: id });
+  await until(() => notified.some((text) => text.includes('that this space used is gone. "Default" counts now')));
+  assert.equal(notified.filter((text) => text.includes("is gone")).length, 1);
+  assert.ok(statuses.length > 0);
 });
 
 test("submodule: an agent works in one, and the steps of the commander reach it", async (t) => {

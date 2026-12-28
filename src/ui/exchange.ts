@@ -112,7 +112,9 @@ export function turnsOf(notes: Note[], orders: Order[]): Turn[] {
         break;
       }
       case "model":
-        turns.push({ kind: "event", text: `Went from ${clean(note.after)} to ${clean(note.model)}` });
+        // Other models of the user can begin with the one that is in use.
+        if (note.model === note.after) break;
+        turns.push({ kind: "event", text: `Went from ${clean(note.after)} to ${clean(note.model)}${note.chosen ? ", as you set it" : ""}` });
         break;
       case "after": {
         const [added, removed] = note.lines ?? [0, 0];

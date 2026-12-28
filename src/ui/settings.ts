@@ -1,10 +1,10 @@
-// The settings of the window: the templates of the user with the places of each role, the limits, the plugins, and what runs here. Only
+// The settings of the window: the presets of models with the places of each role, the models they are made of, the limits, the plugins, and what runs here. Only
 // keys and clicks of the user reach them; the model of the commander has no way to change any of this.
 
-import { Input } from "@earendil-works/pi-tui";
+import { Input, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { ANY, type Grant, shortFolder } from "../grants.ts";
 import type { Plugin } from "../plugins.ts";
-import { type Choice, LEVELS, type Limits, PLUGIN_USERS, SEATS, type Seat, type Settings, type Slot, type Template, WAITING, type Waiting, debuggerIncomplete, labelOf } from "../roles.ts";
+import { type Choice, LEVELS, type Limits, type Preset, SEATS, type Seat, type Settings, type Slot, type Template, WAITING, type Waiting, debuggerIncomplete, labelOf } from "../roles.ts";
 import { duration } from "../unattended.ts";
 import { VERSION } from "../version.ts";
 import { SEAT_HUES, bold, ink } from "./colors.ts";
@@ -36,6 +36,8 @@ export interface Store {
   read(): Settings;
   /** Applies one change (see `writeSettings`) and returns what counts then. */
   write(change: object): Settings;
+  /** Uses the preset with this id for this space from now on. */
+  choose(id: string): void;
   /** Tells whether the pi extension with the models of Antigravity is installed. */
   antigravity(): boolean;
   /** Lists the plugins that are installed in the user's pi. */
@@ -50,6 +52,8 @@ export interface Store {
 export interface PageActions {
   /** The first model of the commander changed. */
   use(choice: Choice): void;
+  /** This space uses the preset with this name from now on. */
+  switched(name: string): void;
   /** The commander is to start again, with the plugins the user wants now. */
   restart(): void;
   /** The version that is to take over, if any. */
@@ -62,9 +66,29 @@ export interface PageActions {
   height(): number;
 }
 
-/** What the places of a role are called; the debugger has two seats, A and B. */
-const PLACE_NAMES: Record<Slot, string> = { main: "Main", backup: "Backup", main2: "B", backup2: "B backup" };
-const DEBUGGER_NAMES: Partial<Record<Slot, string>> = { main: "A", backup: "A backup" };
+/** The lines of the table with the places: who it is for, whose color it has, and the main place with its backup. */
+const PLACES: { name: string; seat: Seat; slots: [Slot, Slot] }[] = [
+  { name: "commander", seat: "commander", slots: ["main", "backup"] },
+  { name: "planner", seat: "planner", slots: ["main", "backup"] },
+  { name: "coder", seat: "coder", slots: ["main", "backup"] },
+  { name: "debugger A", seat: "debugger", slots: ["main", "backup"] },
+  { name: "debugger B", seat: "debugger", slots: ["main2", "backup2"] },
+];
+
+/** The room for the names in that table, with the space before and behind them. */
+const PLACE_WIDTH = 14;
+
+/** Below this room for each of its two columns, the backup gets a line of its own. */
+const LEAST_CELL = 20;
+
+/** Stands in a place without a model. */
+const EMPTY = "–";
+
+/** Marks what is chosen or switched on, and what is not. */
+const mark = (on: boolean): string => (on ? "●" : "○");
+
+/** Makes a small button without a block, so that rows of them can stand right below each other. */
+const small = (label: string, press: Button["press"], hue: Button["hue"] = "blue"): Button => ({ label: ` ${label} `, plain: true, hue, press });
 
 /** What the limits are called, and what the "?" beside each one shows. */
 const LIMIT_TEXTS: Record<keyof Limits, { name: string; about: string }> = {
@@ -92,7 +116,7 @@ const LIMIT_TEXTS: Record<keyof Limits, { name: string; about: string }> = {
 const LIMIT_WIDTH = Math.max(...Object.values(LIMIT_TEXTS).map(({ name }) => name.length)) + 1;
 
 /** What stands behind the name of a limit: the number, a gap and the three buttons. */
-const LIMIT_REST = 4 + 2 + 17;
+const LIMIT_REST = 4 + 2 + 11;
 
 /** What the questions are called that can be answered without the user, and what the "?" beside each one shows. */
 const WAITING_TEXTS: Record<Waiting, { name: string; about: string }> = {
@@ -116,7 +140,7 @@ const WAITING_TEXTS: Record<Waiting, { name: string; about: string }> = {
 const WAITING_WIDTH = Math.max(...Object.values(WAITING_TEXTS).map(({ name }) => name.length)) + 2;
 
 /** What stands behind the name: the switch, the time and its buttons, with the gaps. */
-const WAITING_REST = 38;
+const WAITING_REST = 32;
 
 /** The times between which the buttons go, in seconds. The file can hold any other. */
 const TIMES = [10, 30, 60, 120, 180, 300, 600, 900, 1800, 3600];
@@ -124,11 +148,21 @@ const TIMES = [10, 30, 60, 120, 180, 300, 600, 900, 1800, 3600];
 /** The room for what is allowed for good, when its button stands on the same line. */
 const ALLOWED_WIDTH = 34;
 
+/** The room for the name of a plugin and for its first switch, when they stand on one line. */
+const [PLUGIN_WIDTH, SWITCH_WIDTH] = [38, 10];
+
 /** The pages of the settings, in the order of their tabs. */
 const PARTS = { models: "Models", limits: "Limits", plugins: "Plugins", allowed: "Permissions", about: "About" };
 
 /** One of the pages. */
 export type Part = keyof typeof PARTS;
+
+/** Names the models of a preset in one line, each once, in the order of the table. */
+function summary({ slots }: Preset, templates: Template[]): string {
+  const ids = PLACES.flatMap(({ seat, slots: places }) => places.map((slot) => slots[seat][slot]));
+  const names = [...new Set(ids)].flatMap((id) => templates.filter((each) => each.id === id).map((each) => labelOf(each, templates)));
+  return names.join(", ") || "no models set";
+}
 
 /** The settings. They keep no copy: every drawing reads the file, so a change from elsewhere shows. */
 // TEST:settings.test.ts, plugins.test.ts[page]
@@ -162,15 +196,16 @@ export class SettingsWindow extends Steps {
     const parts = Object.keys(PARTS) as Part[];
     const at = parts.indexOf(part);
     const pages: Record<Part, (width: number) => Row[]> = {
-      models: () => this.#overview(),
+      models: (width) => this.#overview(width),
       limits: (width) => this.#limits(width),
-      plugins: () => this.#plugins(),
+      plugins: (width) => this.#plugins(width),
       allowed: (width) => [...this.#unattended(width), "", ...this.#allowed()],
       about: () => this.#about(),
     };
     this.begin({
       row,
-      button: row ? 0 : at,
+      // Among the presets the keys begin with the one that counts, so that Enter does not switch by mistake.
+      button: row ? (part === "models" ? this.#chosenAt() : 0) : at,
       tabs: { at, turn: (by, from) => this.open(parts[(at + by + parts.length) % parts.length], from ? 1 : 0) },
       head: () => ({
         buttons: [
@@ -192,93 +227,209 @@ export class SettingsWindow extends Steps {
   }
 
   /**
-   * Applies a change. When it moves the commander to another model the window is told.
+   * Opens the list of the presets to choose from, without the rest of the settings.
+   *
+   * @returns why there is nothing to choose; nothing when the list is open
+   */
+  // TEST:settings.test.ts[presets], ui.test.ts[preset]
+  openPresets(): string | undefined {
+    let { presets, preset }: Partial<Settings> = {};
+    try {
+      ({ presets, preset } = this.#store.read());
+    } catch (error) {
+      return (error as Error).message;
+    }
+    if (presets.length < 2) return "There is only one preset. Make another one with /setting.";
+    const all = presets;
+    this.begin({
+      ...this.list(
+        "Preset of this space",
+        () => {
+          const { templates } = this.#store.read();
+          return all.map((each) => ({ label: `${mark(each.id === preset)} ${each.name}`, value: each.id, tail: summary(each, templates) }));
+        },
+        (id) => this.#switch(id),
+      ),
+      row: this.#chosenAt() + 1,
+    });
+    return undefined;
+  }
+
+  /** The number of the preset that counts here; 0 when the settings cannot be read. */
+  #chosenAt(): number {
+    try {
+      const { presets, preset } = this.#store.read();
+      return presets.findIndex(({ id }) => id === preset);
+    } catch {
+      return 0;
+    }
+  }
+
+  /**
+   * Does something with the settings. When it moves the commander to another model the window is told.
+   *
+   * @param act - what is done
+   * @returns the settings that count then; nothing when it failed, which is shown
+   */
+  #apply(act: () => void): Settings | undefined {
+    try {
+      const before = this.#store.read().roles.commander[0];
+      act();
+      const settings = this.#store.read();
+      const after = settings.roles.commander[0];
+      if (after && (after.model !== before?.model || after.thinking !== before?.thinking)) this.#actions.use(after);
+      return settings;
+    } catch (error) {
+      this.tell((error as Error).message.replace(/^the change: /, ""), "error");
+      return undefined;
+    }
+  }
+
+  /**
+   * Applies a change.
    *
    * @param change - see `writeSettings`
    * @returns whether it was saved
    */
   #write(change: object): boolean {
-    try {
-      const before = this.#store.read().roles.commander[0];
-      const after = this.#store.write(change).roles.commander[0];
-      if (after && (after.model !== before?.model || after.thinking !== before?.thinking)) this.#actions.use(after);
-      return true;
-    } catch (error) {
-      this.tell((error as Error).message.replace(/^the change: /, ""), "error");
-      return false;
-    }
+    return this.#apply(() => this.#store.write(change)) !== undefined;
   }
 
-  /** The templates and the places of each role. */
-  #overview(): Row[] {
+  /** Uses another preset for this space. */
+  #switch(id: string): void {
+    if (this.#store.read().preset === id) return;
+    const now = this.#apply(() => this.#store.choose(id));
+    if (now) this.#actions.switched(now.presets.find((each) => each.id === id)!.name);
+  }
+
+  /** The presets, the places of the one that counts here, and the models there are. */
+  // TEST:settings.test.ts[presets, places, clicks]
+  #overview(width: number): Row[] {
     const settings = this.#store.read();
-    const { templates, slots } = settings;
+    const { templates, presets, preset, slots, lost } = settings;
+    const here = presets.find(({ id }) => id === preset)!;
     const named = (id: string | undefined) => {
       const template = templates.find((each) => each.id === id);
-      return template ? labelOf(template, templates) : "none";
+      return template ? labelOf(template, templates) : id === undefined ? EMPTY : "missing";
     };
     const rows: Row[] = [
-      grey("Set for this computer: every commander here uses them. Agents take them when they start."),
-      "",
-      heading("Templates") + grey("  a model and a thinking level under a name"),
+      {
+        lead: `${heading("Preset")}  `,
+        buttons: [
+          ...presets.map(({ id, name }): Button => ({ label: `${mark(id === preset)} ${name}`, hue: id === preset ? "blue" : undefined, press: () => this.#switch(id) })),
+          { label: "+ New", press: () => this.#name("New preset", "", (name) => ({ name })) },
+        ],
+      },
+      lost ? yellow("The preset that this space used is gone, so this one counts.") : grey("Counts for this space. Agents that are open change with their next instruction."),
       "",
     ];
-    // Buttons that stand right below each other look like one, so there is an empty line between them.
+
+    // Two columns beside the names. What is longer is cut, so that they stay columns.
+    const labels = PLACES.flatMap(({ seat, slots: places }) => places.map((slot) => named(slots[seat][slot])));
+    const room = Math.floor((width - PLACE_WIDTH - 2) / 2);
+    const stacked = room < LEAST_CELL;
+    const cell = Math.min(Math.max(8, ...labels.map(visibleWidth)), stacked ? Math.max(1, width - PLACE_WIDTH) : room);
+    const button = (seat: Seat, slot: Slot, title: string): Button => {
+      const id = slots[seat][slot];
+      const label = truncateToWidth(named(id), cell, "…");
+      const hue = id === undefined ? "grey" : templates.some((each) => each.id === id) ? undefined : "yellow";
+      return { label: label + " ".repeat(cell - visibleWidth(label)), plain: true, hue, press: () => this.#place(seat, slot, title) };
+    };
+    if (!stacked) rows.push(grey(`${" ".repeat(PLACE_WIDTH)}${"Main".padEnd(cell)}  Backup, when Main fails`));
+    for (const { name, seat, slots: [main, backup] } of PLACES) {
+      const lead = `  ${bold(ink(SEAT_HUES[seat])(name.padEnd(PLACE_WIDTH - 2)))}`;
+      const [first, second] = [button(seat, main, name), button(seat, backup, `${name}, backup`)];
+      // The buttons of a row have one space between them.
+      if (stacked) rows.push({ lead, buttons: [first] }, { lead: grey("    backup".padEnd(PLACE_WIDTH)), buttons: [second] });
+      else rows.push({ lead, buttons: [first, { ...second, label: ` ${second.label}` }] });
+    }
+    const trouble = Object.values(here.trouble);
+    if (trouble.length) rows.push(...trouble.map((what) => yellow(`  ${what[0]!.toUpperCase()}${what.slice(1)}`)));
+    else if (debuggerIncomplete(settings)) rows.push(yellow("  Set both debugger A and B, or neither: until then no debugger can be started."));
+    rows.push("", {
+      lead: "  ",
+      buttons: [
+        { label: "Rename", press: () => this.#name("Rename the preset", here.name, (name) => ({ id: preset, name })) },
+        { label: "Duplicate", press: () => this.#name(`A copy of ${here.name}`, "", (name) => ({ name, from: preset })) },
+        ...(presets.length > 1 ? [{ label: this.armed === preset ? "Press again to delete" : "Delete", press: (armed?: string) => this.#delete(preset, armed) }] : []),
+      ],
+    });
+
+    rows.push("", { lead: `${heading("Models")}  `, buttons: [{ label: "+ New", press: () => this.#form() }] });
+    rows.push(grey(templates.length ? "With their thinking level, for the presets of every space on this computer." : "None yet. Add one, then put it into a place above."));
+    const widest = Math.min(Math.max(0, ...templates.map((each) => visibleWidth(labelOf(each, templates)))), width - 2);
     for (const template of templates) {
-      const users = SEATS.filter((seat) => Object.values(slots[seat]).includes(template.id));
-      const notes = [
-        users.length ? `used by ${users.join(", ")}` : "",
-        this.#models && !this.#models.includes(template.model) ? "pi does not offer this model now" : "",
-      ].filter(Boolean);
+      const users = PLACES.filter(({ seat, slots: places }) => places.some((slot) => slots[seat][slot] === template.id)).map(({ name }) => name);
+      const others = presets.filter((each) => each !== here && SEATS.some((seat) => Object.values(each.slots[seat]).includes(template.id))).map(({ name }) => name);
+      const used = [...(users.length ? [users.join(", ")] : []), ...(others.length ? [`in ${others.join(", ")}`] : [])].join("; ");
+      const label = truncateToWidth(labelOf(template, templates), widest, "…");
+      const gone = this.#models && !this.#models.includes(template.model);
       rows.push({
-        lead: `  ${labelOf(template, templates)}${notes.length ? grey(`  ${notes.join("; ")}`) : ""}  `,
-        buttons: [
-          { label: "Edit", press: () => this.#form(template) },
-          {
-            label: this.armed === template.id ? "Press again to remove" : "Remove",
-            press: (armed) => {
-              if (armed === template.id) this.#write({ removeTemplate: template.id });
-              else this.armed = template.id;
-            },
-          },
-        ],
-      }, "");
-    }
-    rows.push({ lead: "  ", buttons: [{ label: "+ New template", press: () => this.#form() }] });
-    rows.push("", heading("Roles") + grey("  the backup takes over when the main model fails"), "");
-    for (const [index, seat] of SEATS.entries()) {
-      const button = (slot: Slot): Button => ({
-        label: `${(seat === "debugger" && DEBUGGER_NAMES[slot]) || PLACE_NAMES[slot]}: ${named(slots[seat][slot])}`,
-        press: () => this.#place(seat, slot),
-      });
-      const pairs: Slot[][] = seat === "debugger" ? [["main", "main2"], ["backup", "backup2"]] : [["main", "backup"]];
-      const name = (text: string) => bold(ink(SEAT_HUES[seat])(text.padEnd(10)));
-      pairs.forEach((pair, at) => {
-        if (index + at) rows.push("");
-        rows.push({ lead: `  ${name(at ? "" : seat)} `, buttons: pair.map(button) });
+        lead: "  ",
+        buttons: [{ label: label + " ".repeat(widest - visibleWidth(label)), plain: true, press: () => this.#form(template) }],
+        tail: `  ${gone ? yellow("pi does not offer it now  ") : ""}${grey(used || "not used")}`,
       });
     }
-    if (debuggerIncomplete(settings)) rows.push(yellow("  Set both debugger A and B, or neither: until then no debugger can be started."));
     return rows;
+  }
+
+  /** Deletes a preset at the second press. The first one of those that are left counts here then. */
+  #delete(preset: string, armed?: string): void {
+    if (armed !== preset) return void (this.armed = preset);
+    const now = this.#apply(() => this.#store.choose(this.#store.write({ removePreset: preset }).presets[0]!.id));
+    if (now) this.#actions.switched(now.presets[0]!.name);
+  }
+
+  /**
+   * Asks for the name of a preset.
+   *
+   * @param title - what the step is for
+   * @param old - the name it has
+   * @param change - makes the change from the name, see `writeSettings`. A new preset counts here at once.
+   */
+  // TEST:settings.test.ts[presets]
+  #name(title: string, old: string, change: (name: string) => { id?: string; name: string; from?: string }): void {
+    const field = new Input({ prompt: "  > ", placeholder: "for example: Cheap", placeholderStyle: grey });
+    field.setValue(old);
+    const save = () => {
+      const preset = change(field.getValue());
+      let made: Preset | undefined;
+      const saved = this.#apply(() => {
+        made = this.#store.write({ preset }).presets.at(-1)!;
+        if (preset.id === undefined) this.#store.choose(made.id);
+      });
+      if (!saved) return;
+      this.back();
+      // Row 1 has the presets; the keys go to the one that counts now.
+      this.open();
+      if (preset.id === undefined) this.#actions.switched(made!.name);
+    };
+    this.enter({
+      row: 1,
+      button: 0,
+      field,
+      head: () => ({ lead: `${heading(title)}  `, buttons: this.leave }),
+      unsaved: () => field.getValue() !== old,
+      rows: (width) => ["  Name (just type it)", ...field.render(width), "", { lead: "  ", buttons: [{ label: "Save", press: save }, { label: "Cancel", press: () => this.back() }] }],
+    });
   }
 
   /** The limits, each with its explanation behind a button. */
   #limits(width: number): Row[] {
     const { limits } = this.#store.read();
-    const rows: Row[] = [grey("Set for this computer: every commander here keeps to them."), ""];
+    const rows: Row[] = [heading("Limits"), grey("For every commander on this computer."), ""];
     // In a narrow window the name gets a line of its own, or it would push the number out of sight.
     const narrow = width < 2 + LIMIT_WIDTH + LIMIT_REST;
-    for (const [index, limit] of (Object.keys(LIMIT_TEXTS) as (keyof Limits)[]).entries()) {
-      if (index) rows.push("");
+    for (const limit of Object.keys(LIMIT_TEXTS) as (keyof Limits)[]) {
       const { name, about } = LIMIT_TEXTS[limit];
       const value = limits[limit];
       if (narrow) rows.push(`  ${name}`);
       rows.push({
         lead: `  ${narrow ? "" : name.padEnd(LIMIT_WIDTH)}${String(value).padStart(4)}  `,
         buttons: [
-          { label: "-", press: () => this.#write({ limits: { [limit]: Math.max(1, value - 1) } }) },
-          { label: "+", press: () => this.#write({ limits: { [limit]: value + 1 } }) },
-          { label: "?", press: () => (this.#explained = this.#explained === limit ? undefined : limit) },
+          small("-", () => this.#write({ limits: { [limit]: Math.max(1, value - 1) } })),
+          small("+", () => this.#write({ limits: { [limit]: value + 1 } })),
+          small("?", () => (this.#explained = this.#explained === limit ? undefined : limit), "grey"),
         ],
         below: this.#explained === limit ? `    ${grey(about)}` : undefined,
       });
@@ -287,15 +438,25 @@ export class SettingsWindow extends Steps {
   }
 
   /** The plugins of the user's pi, each with a switch for the agents and one for the commander. */
-  #plugins(): Row[] {
+  #plugins(width: number): Row[] {
     const settings = this.#store.read();
+    /** A switch as a cell of the table. */
+    const toggle = (on: boolean, press: () => void): Button => ({ label: `${mark(on)} ${on ? "On" : "Off"}`.padEnd(SWITCH_WIDTH), plain: true, hue: on ? "green" : undefined, press });
+    /** A plugin with its switches and what it does. In a narrow window the switches get a line of their own. */
+    const entry = (name: string, used: boolean, buttons: Button[], note: string): Row[] => {
+      const text = (used ? bold : (each: string) => each)(name.padEnd(PLUGIN_WIDTH));
+      const narrow = width < 2 + PLUGIN_WIDTH + 2 * SWITCH_WIDTH + 1 || name.length >= PLUGIN_WIDTH;
+      return [...(narrow ? [`  ${text.trimEnd()}`, { lead: "    ", buttons }] : [{ lead: `  ${text}`, buttons }]), `    ${note}`];
+    };
     const installed = this.#store.plugins();
     // The line is there in any case: a new one would move the switches away from under the pointer and the keys.
     const restart: Button = { label: "Restart the commander to apply this", hue: "red", press: () => this.#actions.restart() };
     const rows: Row[] = [
       { lead: `${heading("Plugins of your pi")}  `, buttons: this.#store.outdated() ? [restart] : [] },
-      grey("What you installed in pi. All are off until you switch them on, for every commander on this computer."),
-      grey("Agents take a change when they start, the commander after a restart. When a call is asked about, the commander decides for its agents and you decide for the commander."),
+      grey("For every commander on this computer. Agents take a change when they start, the commander after a restart."),
+      grey("When a call is asked about, the commander decides for its agents and you decide for the commander."),
+      "",
+      grey(`  ${"".padEnd(PLUGIN_WIDTH)}${"Agents".padEnd(SWITCH_WIDTH)} Commander`),
     ];
     // One that was removed from pi while it was on stays in the list, or nobody could see that it is missing.
     const gone = Object.keys(settings.plugins).filter((id) => !installed.some((plugin) => plugin.id === id));
@@ -303,16 +464,15 @@ export class SettingsWindow extends Steps {
       ...installed.map((plugin) => ({ ...plugin, missing: false })),
       ...gone.map((id) => ({ id, name: id, note: "Not installed in pi any more.", missing: true })),
     ]) {
-      const buttons = PLUGIN_USERS.map((who) => {
+      const buttons = (["agents", "commander"] as const).map((who) => {
         const on = settings.plugins[id]?.[who] === true;
-        const press = () => void this.#write({ plugins: { [id]: { [who]: !on } } });
-        return { label: `${who === "agents" ? "Agents" : "Commander"}: ${on ? "On" : "Off"}`, press };
+        return toggle(on, () => void this.#write({ plugins: { [id]: { [who]: !on } } }));
       });
       // What nobody has switched on is written quietly, so that the others can be found.
       const used = Object.values(settings.plugins[id] ?? {}).includes(true);
-      rows.push("", { lead: `  ${(used ? bold : (text: string) => text)(name.padEnd(36))} `, buttons }, `  ${(missing ? yellow : grey)(note)}`);
+      rows.push(...entry(name, used, buttons, (missing ? yellow : grey)(note)));
     }
-    const more = this.#antigravity(settings);
+    const more = this.#antigravity(settings, toggle, entry);
     if (!installed.length && !gone.length && !more.length) rows.push("", grey("  Nothing is installed. Install a plugin with pi, for example: pi install npm:pi-web-access"));
     return [...rows, ...more];
   }
@@ -323,7 +483,8 @@ export class SettingsWindow extends Steps {
     const { unattended } = this.#store.read();
     const rows: Row[] = [
       heading("When you do not answer"),
-      grey("Off: a question waits until you answer. On: it is answered without you after this time, for every commander on this computer."),
+      grey("On: a question is answered without you after this time. For every commander on this computer."),
+      "",
     ];
     const narrow = width < 2 + WAITING_WIDTH + WAITING_REST;
     for (const kind of WAITING) {
@@ -332,13 +493,13 @@ export class SettingsWindow extends Steps {
       const write = (change: object) => void this.#write({ unattended: { [kind]: change } });
       const less = TIMES.findLast((time) => time < seconds);
       const more = TIMES.find((time) => time > seconds);
-      rows.push("", ...(narrow ? [`  ${name}`] : []), {
+      rows.push(...(narrow ? [`  ${name}`] : []), {
         lead: `  ${narrow ? "" : name.padEnd(WAITING_WIDTH)}`,
         buttons: [
-          { label: on ? `On, after ${duration(seconds)}` : "Off", hue: on ? "yellow" : undefined, press: () => write({ on: !on }) },
+          { label: `${mark(on)} ${on ? `On, after ${duration(seconds)}` : "Off"}`, plain: true, hue: on ? "yellow" : undefined, press: () => write({ on: !on }) },
           // Without the switch a time would mean nothing.
-          ...(on ? [{ label: "-", press: () => write({ seconds: less ?? seconds }) }, { label: "+", press: () => write({ seconds: more ?? seconds }) }] : []),
-          { label: "?", press: () => (this.#explained = this.#explained === kind ? undefined : kind) },
+          ...(on ? [small("-", () => write({ seconds: less ?? seconds })), small("+", () => write({ seconds: more ?? seconds }))] : []),
+          small("?", () => (this.#explained = this.#explained === kind ? undefined : kind), "grey"),
         ],
         below: this.#explained === kind ? `    ${grey(about)}` : undefined,
       });
@@ -352,18 +513,16 @@ export class SettingsWindow extends Steps {
     const installed = this.#store.plugins();
     const rows: Row[] = [
       heading("Always allowed"),
-      grey("What every commander on this computer does without asking you. Your agents are not affected: the commander decides for them."),
-      grey("What you allowed for one session is not listed. It ends when that commander restarts or opens another conversation."),
+      grey("What every commander on this computer does without asking you. For its agents the commander decides."),
+      grey("What you allowed for one session is not listed."),
     ];
     /** Lists some of it in a fixed order: what is allowed next must not move the others. */
     const list = (title: string, grants: Grant[], text: (grant: Grant) => string) => {
       if (!grants.length) return;
       rows.push("", `  ${title}`);
       const named = grants.map((grant) => ({ grant, name: text(grant) })).sort((one, other) => (one.name < other.name ? -1 : 1));
-      for (const [at, { grant, name }] of named.entries()) {
-        // As with the templates: buttons right below each other look like one.
-        if (at) rows.push("");
-        const buttons: Button[] = [{ label: "Ask me again", press: () => void this.#write({ allow: { grants: [grant], on: false } }) }];
+      for (const { grant, name } of named) {
+        const buttons = [small("Ask me again", () => void this.#write({ allow: { grants: [grant], on: false } }))];
         // A long one gets lines of its own, or it would push its button out of sight.
         if (name.length > ALLOWED_WIDTH) rows.push(`    ${name}`, { lead: "    ", buttons });
         else rows.push({ lead: `    ${name.padEnd(ALLOWED_WIDTH)} `, buttons });
@@ -389,16 +548,14 @@ export class SettingsWindow extends Steps {
   }
 
   /** The switch for the models of Antigravity. Who neither has them nor uses them sees nothing of it. */
-  #antigravity({ antigravity: on }: Settings): Row[] {
+  #antigravity({ antigravity: on }: Settings, toggle: (on: boolean, press: () => void) => Button, entry: (name: string, used: boolean, buttons: Button[], note: string) => Row[]): Row[] {
     const installed = this.#store.antigravity();
     if (!installed && !on) return [];
-    const press = () => void this.#write({ antigravity: !on });
+    const note = installed ? grey("More models, for agents and commander. Its own tools stay switched off.") : yellow("The extension is not installed in pi.");
     return [
-      "",
-      { lead: `  ${(on ? bold : (text: string) => text)("Antigravity (pi-antigravity-bridge)".padEnd(36))} `, buttons: [{ label: `Agents and commander: ${on ? "On" : "Off"}`, press }] },
-      `  ${installed ? grey("More models. Its own tools stay switched off; it works with those of pi.") : yellow("The extension is not installed in pi.")}`,
+      ...entry("Antigravity (pi-antigravity-bridge)", on, [toggle(on, () => void this.#write({ antigravity: !on }))], note),
       // The user has to know it before the switch is pressed: their account is at stake.
-      ...(on ? [] : [`  ${yellow("The terms of Antigravity may not allow this use: see the README of dogr-pi-commander.")}`]),
+      ...(on ? [] : [`    ${yellow("The terms of Antigravity may not allow this use: see the README of dogr-pi-commander.")}`]),
     ];
   }
 
@@ -422,7 +579,7 @@ export class SettingsWindow extends Steps {
     ];
   }
 
-  /** Opens the form for a new template, or for one that is there. */
+  /** Opens the form for a new model, or for one that is there. */
   #form(template?: Template): void {
     const draft = { id: template?.id, model: template?.model, thinking: template?.thinking };
     const name = new Input({ prompt: "  > ", placeholder: "empty: named after the model and level", placeholderStyle: grey });
@@ -432,11 +589,15 @@ export class SettingsWindow extends Steps {
       const made = { id: draft.id, model: draft.model, thinking: draft.thinking, name: name.getValue() };
       if (this.#write({ template: made })) this.back();
     };
+    const remove = (armed?: string) => {
+      if (armed !== template!.id) this.armed = template!.id;
+      else if (this.#write({ removeTemplate: template!.id })) this.back();
+    };
     this.enter({
       row: 1,
       button: 0,
       field: name,
-      head: () => ({ lead: `${heading(draft.id ? "Change a template" : "New template")}  `, buttons: this.leave }),
+      head: () => ({ lead: `${heading(draft.id ? "Change a model" : "New model")}  `, buttons: this.leave }),
       unsaved: () => draft.model !== template?.model || draft.thinking !== template?.thinking || name.getValue() !== (template?.name ?? ""),
       rows: (width) => [
         {
@@ -461,7 +622,14 @@ export class SettingsWindow extends Steps {
         "  Name (just type it)",
         ...name.render(width),
         "",
-        { lead: "  ", buttons: [{ label: "Save", press: save }, { label: "Cancel", press: () => this.back() }] },
+        {
+          lead: "  ",
+          buttons: [
+            { label: "Save", press: save },
+            { label: "Cancel", press: () => this.back() },
+            ...(template ? [{ label: this.armed === template.id ? "Press again to remove" : "Remove", press: remove }] : []),
+          ],
+        },
       ],
     });
   }
@@ -479,12 +647,17 @@ export class SettingsWindow extends Steps {
     );
   }
 
-  /** Lets the user choose the template of one place. */
-  #place(seat: Seat, slot: Slot): void {
-    if (!this.#store.read().templates.length) return this.tell("Make a template first.", "error");
-    const place = (seat === "debugger" && DEBUGGER_NAMES[slot]) || PLACE_NAMES[slot];
+  /**
+   * Lets the user choose the model of one place.
+   *
+   * @param seat - whose place it is
+   * @param slot - which one
+   * @param title - what it is called
+   */
+  #place(seat: Seat, slot: Slot, title: string): void {
+    if (!this.#store.read().templates.length) return this.tell("Add a model first, below.", "error");
     this.#choose(
-      `${seat}: ${place}`,
+      title,
       () => {
         const { templates } = this.#store.read();
         return [{ label: "none", value: "" }, ...templates.map((each) => ({ label: labelOf(each, templates), value: each.id }))];

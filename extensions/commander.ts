@@ -21,7 +21,9 @@ import { purpose, purposeIn } from "../src/purpose.ts";
 import { ASK_PARAMETERS, ASK_USER, checkQuestions } from "../src/questions.ts";
 import { ALWAYS, FAILURES, NO, NOT_READ, OURS, SESSION, type VERBS, YES, changeButtons, isAlone } from "../src/unattended.ts";
 import { PLAIN_NAME } from "../src/review.ts";
-import { type Choice, ROLES, type Role, debuggerIncomplete, distinct, isModelName, orderFor, readSettings, settingsFile, settingsText, writeSettings } from "../src/roles.ts";
+import { isAntigravity } from "../src/antigravity.ts";
+import { PRESET_VAR, chosenPreset } from "../src/preset.ts";
+import { type Choice, ROLES, type Role, type Settings, isModelName, modelsSet, orderFor, readSettings, settingsFile, settingsText, troubleOf, writeSettings } from "../src/roles.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
 import { differences, snapshot } from "../src/snapshot.ts";
 import { tasksPlace } from "../src/tasks.ts";
@@ -326,6 +328,10 @@ export default function commander(pi: ExtensionAPI): void {
 
   /** The file with the settings of the user. */
   const file = settingsFile(process.env);
+  /** Reads the settings with the preset that the user chose for this space. */
+  const settingsNow = (): Settings => readSettings(file, chosenPreset(process.env[PRESET_VAR]));
+  /** Whether the user was told that the preset of this space is gone. */
+  let toldLost = false;
 
   /** The model of the commander, for roles without one. */
   const own = (ctx: ExtensionContext): Choice[] =>
@@ -335,6 +341,56 @@ export default function commander(pi: ExtensionAPI): void {
   const usable = (ctx: ExtensionContext, { model }: Choice): boolean => {
     const found = findModel(ctx, model);
     return found !== undefined && ctx.modelRegistry.hasConfiguredAuth(found);
+  };
+
+  /** Finds the agent of a task, or nothing when its files are gone by now. */
+  const agentOf = (crew: Crew, task: string | undefined): AgentFacts | undefined => {
+    try {
+      return task === undefined ? undefined : crew.report(task).agent;
+    } catch {
+      return undefined;
+    }
+  };
+
+  /**
+   * Puts models into the order in which a task tries them: the model that wrote what is judged comes last, and before it the one whose
+   * work that was about.
+   *
+   * @param crew - the agents
+   * @param models - the models
+   * @param checks - the task whose work is judged, if any
+   * @returns the models, the first one to be used first
+   */
+  const inOrder = (crew: Crew, models: Choice[], checks?: string): Choice[] => {
+    const checked = agentOf(crew, checks);
+    return orderFor(models, checked?.model, agentOf(crew, checked?.checks)?.model);
+  };
+
+  /**
+   * Looks whether the user set other models for an agent since it got those it has, with another preset or in another place. An agent whose
+   * model the user named for its task keeps that one.
+   *
+   * @param crew - the agents
+   * @param ctx - the context of the call
+   * @param agent - the agent
+   * @param opens - whether it is opened again, with whatever its models need
+   * @returns the models for its next instruction with what the user set; why it stays with those it has; or nothing when nothing changed
+   */
+  // TEST:extension.test.ts[presets]
+  const othersFor = (crew: Crew, ctx: ExtensionContext, agent: AgentFacts, opens = false): { models: Choice[]; set: Choice[] } | { stays: string } | undefined => {
+    const { set: before, bridge } = crew.modelsOf(agent.task);
+    if (!before) return undefined;
+    const settings = settingsNow();
+    const trouble = troubleOf(settings, agent.role);
+    if (trouble) return { stays: `It stays with the models it has. ${trouble} Tell the user.` };
+    const set = modelsSet(settings, agent.role, agentOf(crew, agent.checks)?.role === "debugger");
+    if (JSON.stringify(set) === JSON.stringify(before)) return undefined;
+    const found = inOrder(crew, set.length ? set : own(ctx), agent.checks).filter((choice) => usable(ctx, choice));
+    // The extension for these models is loaded only when pi starts.
+    const models = found.filter((choice) => opens || bridge || !isAntigravity(choice));
+    if (models.length) return { models, set };
+    const why = found.length ? "it was started without the models of Antigravity; closed and opened again it can use them" : "pi has no login for them";
+    return { stays: `The user set other models for it meanwhile, but it stays with those it has: ${why}. Tell the user.` };
   };
 
   /**
@@ -375,9 +431,9 @@ export default function commander(pi: ExtensionAPI): void {
     const changes = crew.unchecked(folder);
     if (!changes.length) return undefined;
     const judged = changes.find((change) => change.after);
-    const settings = readSettings(file);
-    const set = [...settings.roles.debugger, ...settings.second];
-    const able = !debuggerIncomplete(settings) && (set.length ? set : own(ctx)).some((choice) => usable(ctx, choice));
+    const settings = settingsNow();
+    const set = modelsSet(settings, "debugger", true);
+    const able = !troubleOf(settings, "debugger") && (set.length ? set : own(ctx)).some((choice) => usable(ctx, choice));
     if (judged && able) {
       return (
         `no debugger has checked what ${judged.task} changed. Start one first: agent_start, role debugger, checks ${judged.task}. Only when ` +
@@ -522,7 +578,10 @@ export default function commander(pi: ExtensionAPI): void {
   const look = (name: string, crew: Crew, ctx: ExtensionContext, wake: boolean) => {
     let { minutes } = LATE_WITHOUT_SETTINGS;
     try {
-      ({ minutes } = readSettings(file).limits);
+      const { limits, lost, presets } = settingsNow();
+      ({ minutes } = limits);
+      if (lost && !toldLost) ctx.ui.notify(`The preset of models that this space used is gone. "${presets[0]!.name}" counts now.`, "warning");
+      toldLost = lost === true;
       mistake = "";
     } catch (error) {
       // The agents have to be watched all the same.
@@ -653,7 +712,7 @@ export default function commander(pi: ExtensionAPI): void {
   // Without this a short failure of the network would stop the whole work, although the agents go on.
   keepGoing(pi, () => {
     try {
-      return readSettings(file).roles.commander;
+      return settingsNow().roles.commander;
     } catch {
       // The mistake is shown by `look`; the present model can still be tried again.
       return [];
@@ -908,7 +967,7 @@ export default function commander(pi: ExtensionAPI): void {
         ),
         ...(made.length ? ["Worktrees you made:", ...made, ""] : []),
         ...(inside.length ? [`Submodules of your folder, for the parameter submodule: ${JSON.stringify(inside.map(({ path }) => path))}`, ""] : []),
-        settingsText(readSettings(file), own(ctx)[0]?.model ?? "no model"),
+        settingsText(settingsNow(), own(ctx)[0]?.model ?? "no model"),
       ].join("\n");
     },
   );
@@ -979,25 +1038,19 @@ export default function commander(pi: ExtensionAPI): void {
       const { scope, crew } = parts;
       const { title, instruction, checks } = params;
       const role: Role = params.role;
-      const settings = readSettings(file);
-      const { roles, second, limits } = settings;
+      const settings = settingsNow();
+      const { limits } = settings;
       // What cannot happen is refused first; only then is the user asked anything.
       if (params.model !== undefined && !isModelName(params.model)) throw new Error("This model name is not usable. It looks like provider/id.");
-      if (role === "debugger" && params.model === undefined && debuggerIncomplete(settings)) {
-        return "Not started: the debugger needs two models. The user sets debugger A and B behind the Models button of this window; tell the user.";
-      }
+      const trouble = params.model === undefined ? troubleOf(settings, role) : undefined;
+      if (trouble) return `Not started: ${trouble} That is done with /setting in this window; tell the user.`;
       const checked = checks ? crew.report(checks).agent : undefined;
-      // B judges what a debugger changed, A does everything else; each has the other one behind it.
-      const pair = checked?.role === "debugger" ? [...second, ...roles.debugger] : [...roles.debugger, ...second];
-      const configured = role === "debugger" ? distinct(pair) : roles[role];
-      const set = configured.length ? configured : own(ctx);
-      const wanted: Choice[] = params.model ? [{ model: params.model }] : set;
-      // The model that wrote what is judged comes last, and before it the one whose work that was about.
-      const behind = checked?.checks ? crew.report(checked.checks).agent.model : undefined;
-      const author = checked?.model;
-      const models = orderFor(wanted, author, behind).filter((choice) => usable(ctx, choice));
+      const set = modelsSet(settings, role, checked?.role === "debugger");
+      const known = set.length ? set : own(ctx);
+      const wanted: Choice[] = params.model ? [{ model: params.model }] : known;
+      const models = inOrder(crew, wanted, checks).filter((choice) => usable(ctx, choice));
       if (models.length === 0) {
-        throw new Error(`pi knows none of these models or has no login for them: ${wanted.map(({ model }) => model).join(", ") || "none set"}. Tell the user; the Models button of this window changes them.`);
+        throw new Error(`pi knows none of these models or has no login for them: ${wanted.map(({ model }) => model).join(", ") || "none set"}. Tell the user, who changes them with /setting in this window.`);
       }
       const { folder, tree, around: project } = await placeOf(parts, params, ctx.cwd);
       crew.room(role, folder, limits, checks);
@@ -1034,7 +1087,7 @@ export default function commander(pi: ExtensionAPI): void {
       // Asked by plain code, so that the model cannot decide any of this for the user.
       const wentOn = await mayGoOn(crew, ask);
       if (!wentOn) return "Not started: the user wants to stop after these failures. Ask how to go on.";
-      if (params.model && !set.some(({ model }) => model === params.model)) {
+      if (params.model && !known.some(({ model }) => model === params.model)) {
         const go = await ask("Another model", `${params.model} is not among your models for a ${role}. Use it for this task?`);
         if (!go) return "Not started: the user does not want this model. Leave out the parameter model, or ask which one.";
       }
@@ -1062,6 +1115,7 @@ export default function commander(pi: ExtensionAPI): void {
       const git = await scope.folderFacts(folder);
       const agent = await crew.start({
         ...{ role, title, instruction, folder, models, limits },
+        ...(params.model ? {} : { set }),
         ...(tree ? { space: tree.space } : {}),
         ...(project ? { around: project } : {}),
         ...(checks ? { checks } : {}),
@@ -1075,7 +1129,7 @@ export default function commander(pi: ExtensionAPI): void {
         ...(agent.closed ? [`${agent.closed} was closed for it, because the limit of agents was reached. agent_reopen brings it back.`] : []),
         ...(agent.plan ? [`Its plan file: ${agent.plan}`] : []),
         ...(skipped.length ? [`Left out, because pi does not know them or has no login: ${skipped.join(", ")}. Tell the user.`] : []),
-        ...(author === agent.model ? ["It uses the same model as the author, because no other one is set. Tell the user."] : []),
+        ...(checked?.model === agent.model ? ["It uses the same model as the author, because no other one is set. Tell the user."] : []),
         "End your turn now; you are woken when it needs you.",
       ].join("\n");
     },
@@ -1331,9 +1385,12 @@ export default function commander(pi: ExtensionAPI): void {
       }
       const wentOn = await mayGoOn(crew, ask);
       if (!wentOn) return "Not sent: the user wants to stop after these failures. Ask how to go on.";
-      await crew.send(params.task, params.instruction, params.title?.trim() || undefined);
+      const others = othersFor(crew, ctx, agent);
+      const models = others && "models" in others ? others : undefined;
+      await crew.send(params.task, params.instruction, params.title?.trim() || undefined, models);
       wentOn();
-      return `Sent to ${params.task}. End your turn now; you are woken when it needs you.`;
+      const goes = models ? ` The user set other models meanwhile: from this instruction on it uses ${models.models[0]!.model}.` : "";
+      return `Sent to ${params.task}.${others && "stays" in others ? ` ${others.stays}` : goes} End your turn now; you are woken when it needs you.`;
     },
     ["title"],
   );
@@ -1351,13 +1408,15 @@ export default function commander(pi: ExtensionAPI): void {
     },
     async (parts, params, ctx) => {
       const { scope, crew } = parts;
-      const { limits } = readSettings(file);
+      const { limits } = settingsNow();
       // What cannot happen is refused first; only then is the user asked anything.
       const by = crew.canReopen(params.task, limits);
       const agent = crew.report(params.task).agent;
       const { role, title } = agent;
       const { folder, tree, around: project } = await placeOf(parts, { checks: params.task }, ctx.cwd);
-      const models = crew.modelsOf(params.task).filter((choice) => usable(ctx, choice));
+      const others = othersFor(crew, ctx, agent, true);
+      const set = others && "models" in others ? others : undefined;
+      const models = set?.models ?? crew.modelsOf(params.task).models.filter((choice) => usable(ctx, choice));
       if (!models.length) throw new Error(`pi has no login any more for the models of ${agent.task}. Tell the user, or start a new agent.`);
 
       const about = purpose(`open ${role} ${agent.task} (${title}) again with its conversation`, params.plan, params.saw);
@@ -1382,7 +1441,7 @@ export default function commander(pi: ExtensionAPI): void {
         return `Not opened: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
       }
       const now = await crew.reopen(agent.task, {
-        ...{ instruction: params.instruction, models, limits },
+        ...{ instruction: params.instruction, limits, ...(set ?? { models }) },
         ...(tree ? { space: tree.space } : {}),
         ...(params.title ? { title: params.title } : {}),
       });
