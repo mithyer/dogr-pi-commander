@@ -2,17 +2,18 @@
 // `report`, refuses tool calls that leave the task, and holds back those that the commander has to allow first.
 
 import { dirname } from "node:path";
+import { isDeepStrictEqual } from "node:util";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { isAntigravity } from "../src/antigravity.ts";
 import { prepareRequests } from "../src/cache.ts";
 import { FROM_COMMANDER } from "../src/conversation.ts";
 import { absolute, agentTools, besideReading, judge } from "../src/guard.ts";
-import { HandedOn, installedPlugins, judgePlugin, pluginOf } from "../src/plugins.ts";
+import { HandedOn, installedPlugins, judgePlugin, pluginOf, repeatOf } from "../src/plugins.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
 import type { Choice } from "../src/roles.ts";
 import { purposeIn } from "../src/purpose.ts";
 import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, headCommit, hold, movedSince, ownFiles, snapshot } from "../src/snapshot.ts";
-import { type Answer, type Order, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder, owesReport } from "../src/tasks.ts";
+import { type Answer, type Order, type Repeat, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder, owesReport } from "../src/tasks.ts";
 import { useVersion } from "../src/version.ts";
 import { neededSoon } from "../src/warm.ts";
 import { oneLine } from "../src/world.ts";
@@ -147,6 +148,8 @@ export default function worker(pi: ExtensionAPI): void {
   const changing = new Set<string>();
   /** The calls of the gateway to MCP servers that were allowed. */
   const handedOn = new HandedOn();
+  /** What the commander allowed together with further calls like it. Its next instruction and a word of the user end that. */
+  let repeats: Repeat[] = [];
   /** The calls that throw something away and are not over yet. */
   const losing = new Set<string>();
   /** Ends a wait for an answer without one. */
@@ -356,6 +359,7 @@ export default function worker(pi: ExtensionAPI): void {
     const { title } = folder.task();
     if (title !== named) pi.setSessionName(`${task.id}: ${(named = title)}`);
     failed.clear();
+    repeats = [];
     begin("commander");
     if (fresh) lookBefore();
     if (fresh) starting = Date.now() + START_WAIT;
@@ -448,6 +452,8 @@ export default function worker(pi: ExtensionAPI): void {
   pi.on("input", async (event) => {
     if (event.source === "extension") return;
     folder.note({ kind: "user" });
+    // From here on the commander has to ask the user before it goes on with this agent, so nothing runs on its earlier word.
+    repeats = [];
     // A remark of the user during a run does not make it the user's own run; the report is still owed.
     if (!busy) begin("user");
   });
@@ -565,13 +571,21 @@ export default function worker(pi: ExtensionAPI): void {
       folder.note({ kind: "answered", id: 0, allow, by: "user" });
       return allow ? run() : block(`${verdict.ask} The user did not allow it.`);
     }
+    // What a planner may change is looked at each time, because another agent may be at work in the folder by then.
+    const repeat = plugin && !verdict.writes ? repeatOf(plugin, event.toolName, input) : undefined;
+    // The gateway hands the call on to its tool, and that one is of the same row.
+    if (repeat && repeats.some((each) => isDeepStrictEqual(each, repeat))) return undefined;
     const id = folder.notes().filter((note) => note.kind === "ask").length + 1;
-    const question = { id, tool: event.toolName, what, reason: verdict.ask, ...(verdict.writes ? { writes: true as const } : {}) };
+    const more = { ...(verdict.writes ? { writes: true as const } : {}), ...(repeat ? { repeat } : {}) };
+    const question = { id, tool: event.toolName, what, reason: verdict.ask, ...more };
     folder.note({ kind: "ask", question, at: Date.now() });
     const answer = await answerTo(id, ctx.signal);
     // Before the note of the answer, so that there is no moment at which the change to come cannot be seen.
     if (answer?.allow && verdict.writes) beginChange(event.toolCallId);
-    folder.note({ kind: "answered", id, allow: answer?.allow ?? false, by: answer ? "commander" : "nobody" });
+    // Only this extension knows what the call was, so it alone decides whether further ones can be allowed.
+    const further = answer?.allow && answer.further && repeat;
+    if (further) repeats.push(further);
+    folder.note({ kind: "answered", id, allow: answer?.allow ?? false, by: answer ? "commander" : "nobody", ...(further ? { further: true } : {}) });
     if (answer?.allow) return run();
     const why = answer ? `The commander did not allow it${answer.reason ? `: ${answer.reason}` : ""}.` : "Nobody allowed it.";
     return block(`${verdict.ask} ${why}`);

@@ -60,6 +60,7 @@ with an `-e` of its own.
 | Which tools run without a question? | Those in the table `KNOWN`, each with a check of its parameters. A tool belongs there only after it was read and tried: it must not write or hand over files, and a command it runs is judged like one of the agent's own shell. |
 | Is the agent's own conversation asked about? | Not for `compress`, `search_context` and `decompress` of billion-context (asked, 2026-12-28): one agent had 29 questions about them, and 30 summaries were refused because they were too long to be judged. Only parameters that are known are free. Two of the tools also take `conversation_id`, which their description does not name, and reach another session with it. A file (`toFile`) is judged like one that the agent writes, and asked about even in its own folder. **Read** in billion-context 0.1.219. |
 | Is a step behind the MCP gateway asked about twice? | No (asked, 2026-12-28). `pi-mcp-adapter` hands a call on to the tool that it names, and pi asks about that one as well. It is covered when the gateway's call was allowed, for the same server, tool and parameters, and once (`HandedOn`). A call that does not name the server is asked about again, because only the second question tells where it goes. |
+| Can the commander allow a row of steps? | Yes, small steps on one device (asked, 2026-12-28; below, "Allowing a row of steps"). |
 | Everything else | Asked about at every call: the commander decides for its agents, the user for the commander. Texts under a name such as `command` or `code` are judged as commands before that, so that nobody is asked about something that is refused anyway. |
 | Can the user allow a tool for good? | For the commander, yes (below). |
 | Which tools of pi does an agent have then? | The same as before. `--tools` would need the names of the plugin's tools, so with plugins the worker extension switches the others off when the session starts, and the guard refuses them as well. |
@@ -457,12 +458,12 @@ kept outside the repository.
 | `space_status` | Lists the panes, agents, roles, states and tasks in scope, and the tasks of other commanders in the repository (section 4) | `shell world`, the workers' logs | yes |
 | `agent_read` | Reads an agent's screen | `shell read` | yes |
 | `pane_read` | Reads the last questions and answers of a pi in a pane of the user, after the user agreed | `shell resume-args`, pi's session file | yes |
-| `task_report` | Reads the last report of a task, the plan of a planner, what it changed with permission, and the refused tool calls | the worker's log and the plan file | yes |
+| `task_report` | Reads the last report of a task, the plan of a planner, what it changed with permission, and the refused tool calls. While a call waits for an answer it reads only that call, unless `whole` asks for everything | the worker's log and the plan file | yes |
 | `review_skip` | Leaves out the check of a coder's change and shows the user why (section 4). For a debugger's change the user is asked | the task files | yes |
 | `agent_start` | Starts the pi of a role with a task and the models of that role. While an agent of that role rests in the folder, or was closed there not long ago, it names it instead, until `fresh` says why it does not fit (section 7) | `shell run`; before it fixed git commands that read; `git commit` of the files shown, only when the user presses that button (section 7) | yes |
 | `agent_send` | Gives an instruction to one of its agents, with a new title when it is another piece of work | the worker extension | yes |
 | `agent_reopen` | Opens a closed agent again under its task, with its conversation (below), and with a new title when it is another piece of work | `shell run`; the kept conversation is moved back | yes |
-| `agent_answer` | Allows or refuses one tool call of an agent that waits (section 8) | the worker extension | yes |
+| `agent_answer` | Allows or refuses one tool call of an agent that waits, with `further` also the same step on the same device until the next instruction (section 8) | the worker extension | yes |
 | `agent_stop` | Interrupts or ends one of its agents | the worker extension; `shell kill` when it does not react | yes |
 | `project_facts` | Fixed read-only git questions: status, and the commits with their files, since a task began if wanted. A long answer is cut and says so | `shell exec` | yes |
 | `worktree_add` | Makes a branch and its folder for a task that runs next to another one (section 7) | `shell exec` with a fixed command | yes |
@@ -888,15 +889,33 @@ stays refused there, and throwing something away is asked about there too, becau
 
 A call that is neither free nor refused waits inside the `tool_call` hook of the worker extension. The extension writes the question
 into the log of the task; the commander is woken by a line without any text of the agent, reads the raw command or path with
-`task_report`, and answers with `agent_answer`. The answer goes into `answers.jsonl` of the task and counts for that call only.
+`task_report`, and answers with `agent_answer`. The answer goes into `answers.jsonl` of the task and counts for that call only, except for
+a row of steps (below).
 
 - Plain code allows an answer only after `task_report` showed the question, and asks the user first when the user typed into that pane.
 - No answer in ten minutes, an interrupt, or a command too long to be judged: refused.
 - In a run the user began, the user is asked in the agent's own pane.
 - A model judges here, so text that misleads the agent may mislead the commander too. What must never happen is therefore refused by
   plain code and is not put to anybody.
+- While a call waits, `task_report` leaves out the plan and the last report. **Measured** on 2026-12-28 with an agent that tried a form in a
+  simulator: 171 questions in 6 hours, about 13 seconds each. The reports had 9 KB in the middle, so context-mode cut 184 of 186, and every
+  answer took a third call of the model to find the question. 88% of the calls of the commander in that time were for answers.
 - The hook sees the call, not what it does: a script, a changed test or code given to an interpreter (`python3 -c`) can do anything without being asked about. This stops mistakes,
   it does not contain an agent that works against the user. That needs a sandbox of the system.
+
+### Allowing a row of steps (asked, 2026-12-28)
+
+Of those 171 questions 90 were asked twice or were about the agent's own conversation, which was repaired before (0.9.31). Of the other 81
+all but about 12 were the same step again: a tap, a swipe or a text on the same simulator. So `agent_answer` has `further`.
+
+| Point | Rule |
+|---|---|
+| What is offered | The question has `repeat` with the tool and what has to stay the same. The worker extension writes it (`repeatOf` in `src/plugins.ts`), and it alone decides what is covered. |
+| For which calls | A tool of a plugin, called with a `device` and with nothing but plain values. Not the shell, code, files and the network, not a tool with rules of its own, not a planner's call. `mobile_batch_commands` takes a list of steps, so it is asked about every time. |
+| What may differ | Places on the screen, typed text, the direction, length and time of a gesture, and how a screen is shown (`LOOSE`). Everything else is compared, also what is not known: another device, app, file, address or button is another question. |
+| How long | Until the next instruction, a word of the user in that pane, or the end of the agent. It is kept in the memory of the agent only. |
+| What it gives up | The commander does not see the later steps. They stand in the pane of the agent, and the window says "allowed until its next instruction". What is refused by plain code stays refused, because that is looked at before. |
+| Versions | An agent from before 0.9.35 offers nothing, and an older commander does not take the offer: both ask about each call as before. |
 
 ## 9. Milestones (proposed)
 

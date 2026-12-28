@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { Work } from "../src/guard.ts";
 import { agentCommand, piArguments } from "../src/launch.ts";
-import { HandedOn, type Plugin, installedPlugins, judgePlugin, listCall, pluginOf, pluginsFor } from "../src/plugins.ts";
+import { HandedOn, type Plugin, installedPlugins, judgePlugin, listCall, pluginOf, pluginsFor, repeatOf } from "../src/plugins.ts";
 import { readSettings, writeSettings } from "../src/roles.ts";
 
 /** A home whose pi names these packages, of which those in `there` are really installed. */
@@ -219,6 +219,34 @@ test("handed on: what the gateway was allowed to call is not asked about again",
   assert.equal(handedOn.covers(gateway, "1", direct, step), false, "the call is over");
   handedOn.allow({ ...gateway, name: "x" }, "1", "mcp", call);
   assert.equal(handedOn.covers(gateway, "1", direct, step), false, "another plugin hands nothing on");
+});
+
+test("repeat: small steps on one device belong together, and nothing else does", () => {
+  const gateway: Plugin = { id: "npm:pi-mcp-adapter", name: "pi-mcp-adapter", folder: "/made-up/x", note: "", free: {} };
+  const [direct, device] = ["mcp__my_phone__tap", "made-up-1"];
+  const row = { tool: direct, same: { device } };
+  // The same step by each of its three ways, wherever it goes and whatever is typed.
+  assert.deepEqual(repeatOf(gateway, direct, { device, x: 1, y: 2 }), row);
+  assert.deepEqual(repeatOf(gateway, "mcp", { server: "my-phone", tool: "tap", args: { device, x: 3, text: "a", submit: true } }), row);
+  assert.deepEqual(repeatOf(gateway, "mcp", { server: "my-phone", tool: "tap", args: JSON.stringify({ device, x: 3 }) }), row);
+  assert.deepEqual(repeatOf(gateway, "mcp__my_phone", { tool: "tap", args: { device } }), row);
+  assert.deepEqual(repeatOf({ ...gateway, name: "x" }, "tap", { device, y: 1 }), { tool: "tap", same: { device } });
+  // Whatever is not known to be harmless is part of what has to stay the same.
+  for (const other of [{ packageName: "a.b" }, { url: "https://example.com" }, { saveTo: "/tmp/a.png" }, { button: "HOME" }, { made_up: 1 }]) {
+    assert.deepEqual(repeatOf(gateway, direct, { device, x: 1, ...other }), { tool: direct, same: { device, ...other } });
+  }
+  for (const input of [{ x: 1 }, { device: "" }, { device: 1 }, { device, steps: [] }, { device, clip: { x: 1 } }, { device, command: "ls" }]) {
+    assert.equal(repeatOf(gateway, direct, input), undefined, JSON.stringify(input));
+    assert.equal(repeatOf(gateway, "mcp", { server: "my-phone", tool: "tap", args: input }), undefined, JSON.stringify(input));
+  }
+  // Nobody saw where it goes, it does something else, or something stands beside it that is not compared.
+  for (const more of [{ server: undefined }, { action: "install" }, { url: "https://example.com" }, { args: "{" }, { args: [device] }, { args: "null" }]) {
+    assert.equal(repeatOf(gateway, "mcp", { server: "my-phone", tool: "tap", args: { device }, ...more }), undefined, JSON.stringify(more));
+  }
+  assert.equal(repeatOf(gateway, "mcp", { search: "tap", device }), undefined);
+  // The place of a tool of pi, and a tool with rules of its own.
+  assert.equal(repeatOf(gateway, "bash", { device }), undefined);
+  assert.equal(repeatOf({ ...gateway, name: "x", free: { tap: () => undefined } }, "tap", { device }), undefined);
 });
 
 test("judge: any other tool is asked about, and brings nothing that nobody can allow", () => {

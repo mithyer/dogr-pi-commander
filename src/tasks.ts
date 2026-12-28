@@ -77,6 +77,14 @@ export interface Order {
   models?: Choice[];
 }
 
+/** What calls of a plugin's tool have in common that can be allowed together: small steps with one tool on one device. */
+export interface Repeat {
+  /** The tool that does the step in the end, also when the gateway to MCP servers is called for it. */
+  tool: string;
+  /** The parameters that stay as they are, the device among them. Only places on the screen, typed text and the like may be others. */
+  same: Record<string, unknown>;
+}
+
 /** A tool call that waits until somebody allows it. */
 export interface Question {
   /** Its number within the task, from 1. */
@@ -89,6 +97,8 @@ export interface Question {
   reason: string;
   /** Set for a planner when the call changes files or may do so. */
   writes?: true;
+  /** Set when further calls like this one can be allowed with it. */
+  repeat?: Repeat;
 }
 
 /** What the commander decided about a question. */
@@ -97,6 +107,8 @@ export interface Answer {
   id: number;
   /** Whether this one call may run. */
   allow: boolean;
+  /** Set when further calls like it may run as well, see {@link Repeat}. It counts until the next instruction or a word of the user. */
+  further?: true;
   /** Why not, for the agent. */
   reason?: string;
 }
@@ -179,8 +191,11 @@ export type Note =
   | { kind: "refused"; tool: string; reason: string }
   /** A tool call waits for the commander. */
   | { kind: "ask"; question: Question; at: number }
-  /** A question was decided; `nobody` when no answer came. The number is 0 when the user was asked in the agent's own pane. */
-  | { kind: "answered"; id: number; allow: boolean; by: "commander" | "user" | "nobody" }
+  /**
+   * A question was decided; `nobody` when no answer came. The number is 0 when the user was asked in the agent's own pane. With `further`
+   * the calls like it that follow are not asked about until the next instruction.
+   */
+  | { kind: "answered"; id: number; allow: boolean; by: "commander" | "user" | "nobody"; further?: true }
   | { kind: "report"; report: Report; at: number }
   /** The agent came to rest. `context` is the size of its conversation in tokens, when pi knows it. */
   | { kind: "rest"; why: Rest; error?: string; at?: number; context?: number }

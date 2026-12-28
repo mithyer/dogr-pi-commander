@@ -659,18 +659,19 @@ export class Crew {
    * @param question - the number of the question
    * @param allow - whether this one call may run
    * @param reason - why not, for the agent
+   * @param further - whether further calls like it may run as well until the next instruction; it counts only where the question offers that
    * @throws Error when the agent is gone or does not wait for this question, or when it is a planner that would change files beside
    *   another agent
    */
   // TEST:crew.test.ts[question]
-  answer(id: string, question: number, allow: boolean, reason?: string): void {
+  answer(id: string, question: number, allow: boolean, reason?: string, further = false): void {
     const folder = this.#here(id);
     const open = openQuestion(folder.notes());
     if (open?.id !== question) {
       throw new Error(`${id} does not wait for an answer to question ${question}. Look with task_report.`);
     }
     if (allow && open.writes) this.oneWriter(folder.task().folder, id);
-    folder.answer({ id: question, allow, ...(reason ? { reason } : {}) });
+    folder.answer({ id: question, allow, ...(reason ? { reason } : {}), ...(allow && further && open.repeat ? { further: true } : {}) });
   }
 
   /**

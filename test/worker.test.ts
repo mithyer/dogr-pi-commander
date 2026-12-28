@@ -592,7 +592,8 @@ export default function (pi) {
     },
   });
   pi.registerTool({
-    name: "mcp__notes__add", label: "add", description: "Made up", parameters: { type: "object", properties: { text: { type: "string" } } },
+    name: "mcp__notes__add", label: "add", description: "Made up",
+    parameters: { type: "object", properties: { text: { type: "string" }, device: { type: "string" } } },
     async execute(id, input) {
       appendFileSync("notes.txt", input.text + "\\n");
       return text("added");
@@ -621,4 +622,37 @@ test("gateway: one step is asked about once, and whatever goes beyond it again",
   await rest();
   assert.deepEqual(asked().map(({ question }) => question.tool), ["mcp", "mcp", "mcp__notes__add", "mcp", "mcp__notes__add"]);
   assert.equal(readFileSync(join(work, "notes.txt"), "utf8"), "one\ntwo\n");
+});
+
+test("further: the same step on the same device is asked about once, until the next instruction or a word of the user", async (t) => {
+  const add = (text: string, device = "one") => ({ tool: "mcp", args: { server: "notes", tool: "add", args: { text, device } } });
+  const direct = { tool: "mcp__notes__add", args: { text: "d", device: "one" } };
+  const steps = [add("a"), add("b"), add("c"), direct, add("e", "two"), DONE, add("f"), DONE, add("g"), { text: "Added." }];
+  const { crew, folder, work, rest, type } = await agent(t, steps, undefined, "coder", GATEWAY, "pi-mcp-adapter");
+  const asked = () => folder.notes().flatMap((note) => (note.kind === "ask" ? [note.question] : []));
+  /** Waits for a question and allows it. */
+  const allow = async (id: number, further = false) => {
+    await until(() => asked().length >= id);
+    crew.answer("c1", id, true, undefined, further);
+  };
+  const written = () => readFileSync(join(work, "notes.txt"), "utf8").replaceAll("\n", "");
+  folder.order({ kind: "instruction", text: "Add them." });
+  // The first one is allowed for itself, the second one with those that follow.
+  await allow(1);
+  await allow(2, true);
+  await allow(3);
+  await rest();
+  assert.equal(written(), "abcde");
+  assert.deepEqual(asked().map(({ repeat }) => repeat), ["one", "one", "two"].map((device) => ({ tool: "mcp__notes__add", same: { device } })));
+  assert.deepEqual(folder.notes().flatMap((note) => (note.kind === "answered" ? [note.further] : [])), [undefined, true, undefined]);
+
+  const before = folder.notes().length;
+  folder.order({ kind: "instruction", text: "Add another." });
+  await allow(4, true);
+  await until(() => folder.notes().slice(before).some((note) => note.kind === "rest"));
+  assert.equal(written(), "abcdef");
+  // The user is asked in the pane of the agent, and nobody answers there with a yes.
+  type("Add one more.");
+  await until(() => folder.notes().some((note) => note.kind === "answered" && note.by === "user"));
+  assert.equal(written(), "abcdef");
 });

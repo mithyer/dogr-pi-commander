@@ -126,6 +126,9 @@ When an agent waits for your answer (`agent_answer`):
   it does: does the user's goal and your instruction need exactly this, and does anything leave the computer that should not?
 - Allow what is clearly needed. Refuse what is not, and say what to do instead. Ask the user when you cannot tell, when data of the
   project or of the user would be sent away, or when something outside the project would be changed.
+- When the question has `repeat`, set `further` if your instruction needs many small steps there, such as trying an app in a simulator:
+  the same tool then goes on without a question on the same device, until your next instruction. Do so only for a device that is there for
+  tests. On a phone that somebody uses, or when you do not know whose it is, allow each call by itself.
 - A call of a planner with `writes` changes files or may do so, as tests and scripts can. A planner should plan without it, so this is
   the rare exception: allow it only when no plan is possible without it, and when in doubt refuse it and leave the step to a coder. While
   another agent works in that folder it cannot be allowed: refuse it and say so, or wait for that agent when it is nearly done.

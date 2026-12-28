@@ -45,6 +45,11 @@ test("turns: everything stands in its order, with who decided what", () => {
   ]);
 });
 
+test("further: the user sees that later steps were allowed as well", () => {
+  const turns = turnsOf([ask(1, "tap"), { kind: "answered", id: 1, allow: true, by: "commander", further: true }], []);
+  assert.equal(turns[0]!.word, "allowed until its next instruction by the commander");
+});
+
 test("rejected: the debugger did its work, so what it found is no failure of it", () => {
   const [found, failed] = turnsOf([report({ outcome: "rejected" }), report({ outcome: "failed" })], []);
   assert.deepEqual([found!.verdict, found!.word], ["attention", "found problems"]);

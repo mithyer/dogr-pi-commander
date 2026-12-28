@@ -441,6 +441,26 @@ test("agent_answer: nothing is allowed unseen, and a pane the user typed into is
   assert.deepEqual(folder.answers(), [{ id: 1, allow: false, reason: "no network" }]);
 });
 
+test("agent_answer: further calls are allowed where the question offers it, and the report is only the question meanwhile", async (t) => {
+  const { start, call, r, scope } = await inSpace(t, {});
+  await start("coder", "work");
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  folder.note({ kind: "report", report: { outcome: "done", summary: "from before" }, at: 1 });
+  const ask = (id: number, more: object) => folder.note({ kind: "ask", question: { id, tool: "tap", what: "made up", reason: "plugin", ...more }, at: 1 });
+  ask(1, { repeat: { tool: "tap", same: { device: "made-up" } } });
+  const short = JSON.parse(await call("task_report", { task: "c1" }));
+  assert.deepEqual(Object.keys(short), ["agent"]);
+  assert.deepEqual(short.agent.asks.repeat, { tool: "tap", same: { device: "made-up" } });
+  assert.equal(JSON.parse(await call("task_report", { task: "c1", whole: true })).report.summary, "from before");
+  assert.match(await call("agent_answer", { task: "c1", question: 1, allow: true, further: true }), /^Allowed, and further calls like it until your next/);
+  folder.note({ kind: "answered", id: 1, allow: true, by: "commander", further: true });
+  assert.equal(JSON.parse(await call("task_report", { task: "c1" })).report.summary, "from before");
+  ask(2, {});
+  await call("task_report", { task: "c1" });
+  assert.match(await call("agent_answer", { task: "c1", question: 2, allow: true, further: true }), /^Allowed, but only this call/);
+  assert.deepEqual(folder.answers(), [{ id: 1, allow: true, further: true }, { id: 2, allow: true }]);
+});
+
 test("agent_answer: the turn ends with the answer when there was nothing else to do", async (t) => {
   const { start, call, handlers, tools, ctx, sent, r, scope } = await inSpace(t, {});
   await start("coder", "work");

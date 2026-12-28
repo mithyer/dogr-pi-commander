@@ -72,6 +72,14 @@ test("question: a waiting call is told once, shown as the agent wrote it, and an
   folder.note({ kind: "answered", id: 1, allow: false, by: "commander" });
   assert.equal(crew.list()[0]!.asks, undefined);
   assert.throws(() => crew.answer("c1", 1, true), /does not wait/);
+  // Further calls are allowed only where the question offers that, and never with a no.
+  const repeat = { tool: "tap", same: { device: "made-up" } };
+  for (const [id, allow, offer] of [[2, true, true], [3, false, true], [4, true, false]] as const) {
+    folder.note({ kind: "ask", question: { ...question, id, ...(offer ? { repeat } : {}) }, at: 1 });
+    crew.answer("c1", id, allow, undefined, true);
+    folder.note({ kind: "answered", id, allow, by: "commander" });
+  }
+  assert.deepEqual(folder.answers().slice(1), [{ id: 2, allow: true, further: true }, { id: 3, allow: false }, { id: 4, allow: true }]);
 });
 
 test("planner writes: only while nobody else changes the folder, and nobody begins there until it is over", async (t) => {

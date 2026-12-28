@@ -10,6 +10,7 @@ import type { Env } from "./backend.ts";
 import { codeProgram, isToolName } from "./grants.ts";
 import { type Ask, type Verdict, type Work, judge, judgeRead, judgeShell, refusedCommand, together, within } from "./guard.ts";
 import { type PluginUser, readSettings, settingsFile } from "./roles.ts";
+import type { Repeat } from "./tasks.ts";
 
 /** Says what stands against one call of a tool that was tried; nothing when it may run. */
 type Check = (input: Record<string, unknown>, work: Work) => Verdict | undefined;
@@ -137,7 +138,7 @@ const KNOWN: Record<string, { note: string; free?: Record<string, Check> }> = {
     note: "Keeps long output out of the conversation. Its shell commands follow the rules of an agent's own shell; other code is asked.",
     free: { ctx_execute: execute, ctx_batch: batch, ctx_search: kept, ctx_resume: resume },
   },
-  "pi-mcp-adapter": { note: "Brings the tools of your MCP servers. Every call is asked about first." },
+  "pi-mcp-adapter": { note: "Brings the tools of your MCP servers. Calls are asked about first; the commander can let an agent repeat a step on one device." },
   "@narumitw/pi-lsp": { note: "Asks language servers about mistakes and can repair them. Every call is asked about first." },
   "@juicesharp/rpiv-ask-user-question": { note: "Lets a model ask you a question; an agent waits in its pane for your answer. Every call is asked about first." },
   "pi-rtk-optimizer": { note: "Puts rtk in front of shell commands. The rules look at the command behind it." },
@@ -165,6 +166,15 @@ const modeOf = (input: Record<string, unknown>) =>
 
 /** Parameters whose text is run as a command by many tools. */
 const COMMANDS = /^(commands?|cmd|code|script)$/i;
+
+/**
+ * Parameters that only say where on a screen something happens, what is typed there, or how a screen is shown. Calls that differ in
+ * nothing else can be allowed together. Whatever names a file, an app, an address or a button must not stand here.
+ */
+const LOOSE = new Set([
+  ...["x", "y", "x1", "y1", "x2", "y2", "ref", "fromRef", "toRef", "direction", "distance", "hold", "duration"],
+  ...["text", "submit", "format", "scale", "maxSize"],
+]);
 
 /**
  * Reads how pi names a package.
@@ -317,6 +327,53 @@ export function judgePlugin(plugin: Plugin, tool: string, input: Record<string, 
 }
 
 /**
+ * Finds the tool behind a call of the gateway.
+ *
+ * @param tool - the name of the tool that is called: there is one for all servers and one for each
+ * @param input - its parameters
+ * @returns the tool as pi names it and what it is called with; nothing when the call does something else, does not name the server, so
+ *   that nobody saw where it goes, or cannot be read
+ */
+// TEST:plugins.test.ts[handed on, repeat]
+function behind(tool: string, input: Record<string, unknown>): { tool: string; args: unknown } | undefined {
+  if (modeOf(input) !== "tool") return undefined;
+  const server = tool === "mcp" ? input.server : /^mcp__(.+)$/.exec(tool)?.[1];
+  if (!server) return undefined;
+  const args = input.args ?? {};
+  try {
+    // A copy, because the plugin gets the same object.
+    return { tool: `mcp__${server}__${input.tool}`.replace(/\W/g, "_"), args: typeof args === "string" ? JSON.parse(args) : structuredClone(args) };
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Tells which further calls could be allowed together with one. Trying out an app takes dozens of small steps, and a question about each
+ * of them costs more than it protects from. So it is offered only for a call that names a device and has nothing but plain values: a list
+ * of steps or an object can hold anything. A call belongs to the same row when this function gives the same for it.
+ *
+ * @param plugin - the plugin of the tool
+ * @param tool - the name of the tool
+ * @param input - its parameters
+ * @returns what the calls have in common, or undefined when every call has to be looked at
+ */
+// TEST:plugins.test.ts[repeat], worker.test.ts[further]
+export function repeatOf(plugin: Plugin, tool: string, input: Record<string, unknown>): Repeat | undefined {
+  // Those have a check of their own, and what stands in the place of a tool of pi could reach any file.
+  if (Object.hasOwn(plugin.free, tool) || OF_PI.includes(tool)) return undefined;
+  const through = plugin.name === GATEWAY && (tool === "mcp" || modeOf(input) === "tool");
+  // Something beside the three known parameters of the gateway would not be compared.
+  if (through && Object.keys(input).some((key) => !["tool", "server", "args"].includes(key))) return undefined;
+  const call = through ? behind(tool, input) : { tool, args: input };
+  if (!call || typeof call.args !== "object" || call.args === null || Array.isArray(call.args)) return undefined;
+  const args = call.args as Record<string, unknown>;
+  if (typeof args.device !== "string" || !args.device || commandsIn(args).length) return undefined;
+  if (Object.values(args).some((value) => typeof value === "object" && value !== null)) return undefined;
+  return { tool: call.tool, same: Object.fromEntries(Object.entries(args).filter(([name]) => !LOOSE.has(name))) };
+}
+
+/**
  * Knows which calls of the gateway were allowed. The gateway hands such a call on to the tool that it names, and pi asks about that one as
  * well, so without this everybody would have to allow the same step twice.
  */
@@ -334,18 +391,8 @@ export class HandedOn {
    * @param input - its parameters
    */
   allow(plugin: Plugin, id: string, tool: string, input: Record<string, unknown>): void {
-    if (plugin.name !== GATEWAY || modeOf(input) !== "tool") return;
-    // There is one tool for all servers and one for each.
-    const server = tool === "mcp" ? input.server : /^mcp__(.+)$/.exec(tool)?.[1];
-    if (!server) return;
-    let args = input.args ?? {};
-    try {
-      // A copy, because the plugin gets the same object.
-      args = typeof args === "string" ? JSON.parse(args) : structuredClone(args);
-    } catch {
-      return;
-    }
-    this.#open.set(id, { tool: `mcp__${server}__${input.tool}`.replace(/\W/g, "_"), args });
+    const step = plugin.name === GATEWAY ? behind(tool, input) : undefined;
+    if (step) this.#open.set(id, step);
   }
 
   /**

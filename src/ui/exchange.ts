@@ -137,7 +137,7 @@ export function turnsOf(notes: Note[], orders: Order[]): Turn[] {
         const turn = asked.get(note.id);
         if (!turn) break;
         turn.verdict = note.allow ? "good" : "bad";
-        turn.word = `${note.allow ? "allowed" : "refused"} ${ANSWERED[note.by]}`;
+        turn.word = `${note.allow ? "allowed" : "refused"}${note.further ? " until its next instruction" : ""} ${ANSWERED[note.by]}`;
         asked.delete(note.id);
         break;
       }
