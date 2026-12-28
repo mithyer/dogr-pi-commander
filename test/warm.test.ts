@@ -67,6 +67,23 @@ test("debugger: its cache is kept while the author corrects what it found", (t) 
   assert.equal(neededSoon(checker.folder, NOW), false, "it is done, and the author does something else");
 });
 
+test("planner: its cache is kept while a debugger checks its plan, and not while a coder follows it", (t) => {
+  const add = space(t);
+  const planner = add("planner");
+  planner.report("done");
+  const checker = add("debugger", "p1");
+  assert.equal(neededSoon(planner.folder, LATER), true);
+  checker.report("rejected");
+  assert.equal(neededSoon(planner.folder, NOW), true);
+  planner.work();
+  assert.equal(neededSoon(checker.folder, LATER), true, "it looks at the corrected plan");
+  planner.report("done");
+  checker.work();
+  checker.report("done");
+  add("coder");
+  assert.equal(neededSoon(planner.folder, NOW), false);
+});
+
 test("nobody: a planner, an agent whose partner is gone, and files that cannot be read", (t) => {
   const add = space(t);
   const planner = add("planner");

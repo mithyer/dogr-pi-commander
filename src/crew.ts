@@ -827,7 +827,8 @@ export class Crew {
    *
    * A debugger says `done` also when it found the cause of a failure, and that mends nothing. So its `done` clears only when the work
    * it checks was reported as done, and a rejection only when that work was handed in again after it. Otherwise a commander could go
-   * from a failure to its cause and back for ever without the user being asked.
+   * from a failure to its cause and back for ever without the user being asked. A plan that passes mends nothing either, so it clears only
+   * the failures of its planner and those of the debuggers that looked at it.
    *
    * @param since - the time from which on they count, in milliseconds: when the user last said something
    * @returns the number
@@ -840,9 +841,9 @@ export class Crew {
         // A reviewer passes a check, not the work: its yes clears nothing, its no counts.
         const checked = role === "debugger" && !reviewer ? checks : undefined;
         return task.notes().flatMap((note) => {
-          if (note.kind === "report") return [{ id, checked, folder, at: note.at, outcome: note.report.outcome }];
+          if (note.kind === "report") return [{ id, role, checked, folder, at: note.at, outcome: note.report.outcome }];
           // Stopping without a report, although it was asked for one, is no result: the task counts as failed.
-          if (note.kind === "rest" && note.why === "silent") return [{ id, checked, folder, at: note.at ?? 0, outcome: "failed" as const }];
+          if (note.kind === "rest" && note.why === "silent") return [{ id, role, checked, folder, at: note.at ?? 0, outcome: "failed" as const }];
           return [];
         });
       })
@@ -859,7 +860,9 @@ export class Crew {
       const work = checked === undefined ? undefined : last.get(checked);
       if (isFailure(outcome)) open.set(folder, [...failures, report]);
       else if (outcome === "done" && work?.outcome === "done") {
-        open.set(folder, failures.filter((each) => each.outcome === "rejected" && each.at > work.at));
+        /** Whether a failure is one that this check can clear. */
+        const about = (each: (typeof reports)[number]) => work.role !== "planner" || each.id === work.id || each.checked === work.id;
+        open.set(folder, failures.filter((each) => !about(each) || (each.outcome === "rejected" && each.at > work.at)));
       }
     }
     return [...open.values()].reduce((sum, failures) => sum + failures.length, 0);
@@ -968,8 +971,8 @@ export class Crew {
   }
 
   /**
-   * Adds to an instruction what plain code knows about the debuggers' changes: a reviewer learns what to judge, and a coder which
-   * checks it must leave as they are.
+   * Adds to an instruction what plain code knows: a debugger that checks a plan learns where it is, a reviewer what to judge, and a coder
+   * which checks of a debugger it must leave as they are.
    *
    * @param task - the task of the agent
    * @param instruction - the text of the commander
@@ -979,6 +982,12 @@ export class Crew {
     { role, folder, checks, reviewer, readOnly }: Pick<Task, "role" | "folder" | "checks" | "reviewer" | "readOnly">,
     instruction: string,
   ): Promise<{ text: string; reviews?: string[] }> {
+    // The author may be gone for so long that its files were removed.
+    const author = checks ? TaskFolder.all(this.#place).find((each) => each.task().id === checks)?.task() : undefined;
+    if (author?.role === "planner" && author.plan) {
+      const text = `The plan to check is in ${author.plan}. Its planner corrects it: change neither the plan nor the project, and add no test.`;
+      return { text: `${instruction}\n\n${text}` };
+    }
     if (reviewer) {
       const changes = this.unchecked(folder).filter((change) => change.task === checks && change.after);
       const commands = changes.map(commandFor);

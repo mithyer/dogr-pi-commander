@@ -1010,8 +1010,8 @@ export default function commander(pi: ExtensionAPI): void {
       checks: {
         type: "string",
         description:
-          "For a debugger: the id of the task whose work it checks, a coder or a debugger that changed files. Leave it out when it only looks for the cause of a failure. It works in the same " +
-          "folder and gets another model if there is one",
+          "For a debugger: the id of the task whose work it checks: a coder, a planner whose plan it checks, or a debugger that changed " +
+          "files. Leave it out when it only looks for the cause of a failure. It works in the same folder and gets another model if there is one",
       },
       worktree: { type: "string", description: "The branch of a worktree you made with worktree_add. Left out, the agent works in your folder" },
       submodule: {

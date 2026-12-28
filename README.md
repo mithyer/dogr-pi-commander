@@ -132,6 +132,9 @@ push and never merges.
 
 ### Checks
 
+The commander checks a plan itself before it asks you to agree. When it is still not sure, it can have a debugger look at the plan, too. It
+tells you who checked it. You can also ask for that check yourself.
+
 A debugger never changes how your program behaves: it reports, and a coder fixes. When it adds a failing test to show the problem, a
 second debugger with the other model (B) judges that test before a coder gets the work. The program holds this, by comparing the files
 before and after each run; you are asked before a coder goes on without it. It needs a git repository; elsewhere a debugger cannot
@@ -199,7 +202,7 @@ The places of the first preset stand in `roles`, where they were before there we
 | Limit | Meaning | What happens |
 |---|---|---|
 | `agents` | Agents that are open at once | No further one starts |
-| `rounds` | Agents that could not finish or stopped without a report, and debuggers that found problems, in the whole space. A debugger that passes the work clears those of its folder | You are asked before the work goes on |
+| `rounds` | Agents that could not finish or stopped without a report, and debuggers that found problems, in the whole space. A debugger that passes the work clears those of its folder; one that passes a plan clears only those about the plan | You are asked before the work goes on |
 | `minutes` | Time an agent works on one instruction | The commander is told and tells you; the agent goes on |
 
 ### Plugins

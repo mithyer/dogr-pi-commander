@@ -587,10 +587,15 @@ user agreed.
 |---|---|---|---|
 | planner | The clarified goal and its limits | A plan file: steps, files touched, how to check each step | The plan file; anything else in the project only when it was allowed |
 | coder | One step and the path of the plan | Commits and a report | Its work folder |
-| debugger | The commits and the way to check them, or a failure | The result of the checks; the cause when they fail, and maybe a check that shows it | Checks only, never how the program behaves |
+| debugger | The commits and the way to check them, a plan, or a failure | The result of the checks; the cause when they fail, and maybe a check that shows it | Checks only, never how the program behaves |
 
 - The debugger also checks work that looks fine. Without that nobody but the author has checked a change.
 - A small job skips the planner. The commander decides and says so.
+- **A plan is checked by the commander itself first; when it is still not sure, it can send a debugger, too** (owner's decision of
+  2026-12-28). Before, no debugger ever looked at one. Nothing holds the commander to it and nobody reminds it: most plans need no second
+  look, and the user agrees to each one. Without a plugin the commander cannot read code, so what a plan says about the code is the main
+  reason for a debugger. Plain code adds the path of the plan to the instruction (`#brief` in `src/crew.ts`), and the debugger changes
+  neither the plan nor the project. After one correction that it still rejects, the user decides.
 - Results are handed over as file paths, not retold by the commander, so nothing is lost or invented on the way.
 
 ### Two debuggers for one change (asked; the details are proposed)
@@ -973,7 +978,8 @@ The limits were checked with stand-ins only, not with real models. How it works:
 - **Rounds** are the reports that say `failed` or `rejected`, and the runs without a report, since the last message of the user. A passed
   check clears those of its own folder: the `done` of a debugger whose `checks` names work that was itself reported as `done`, and a
   rejection only when that work was handed in again after it. Without this the `done` of a debugger that only found a cause would clear
-  them, and the commander could go from failure to cause and back without the user being asked. They are counted over the whole space: a count per task or per folder would start again with every
+  them, and the commander could go from failure to cause and back without the user being asked. For the same reason a plan that passed
+  clears only what was wrong with the plan. They are counted over the whole space: a count per task or per folder would start again with every
   new task or worktree, which the commander can make itself. The question comes from plain code before the next start or instruction.
 - **Time** counts from the moment an instruction was taken. The agent is not stopped; the commander hears of it once.
 - Files of agents that are gone are removed 30 days after the task began. Their conversations are kept (section 3).

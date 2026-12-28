@@ -147,6 +147,46 @@ test("rounds: failed reports count until a check passes or the user speaks", asy
   await until(() => crew.failedRounds(0) === 0);
 });
 
+test("plan: a debugger that checks one is told where it is, also when it looks again", async (t) => {
+  const r = crewRig(t);
+  const { scope, crew } = await crewOf(r);
+  const { plan } = await crew.start(wanted(r, "plan report", "planner"));
+  await until(() => crew.report("p1").report);
+  const checker = await crew.start({ ...wanted(r, "report", "debugger"), checks: "p1" });
+  assert.equal(checker.checks, "p1");
+  await until(() => crew.list().find(({ task }) => task === "d1")?.state === "report");
+  await crew.send("d1", "report again");
+  const told = new TaskFolder(join(tasksPlace(r.env, scope.key), "d1")).orders().map((order) => (order.kind === "instruction" ? order.text : ""));
+  assert.equal(told.length, 2);
+  for (const text of told) assert.ok(text?.includes(`\n\nThe plan to check is in ${plan}. Its planner corrects it`), text);
+});
+
+test("rounds: a plan that passes clears what was wrong with the plan, and no failure of a coder", async (t) => {
+  const r = crewRig(t);
+  const { scope, crew } = await crewOf(r);
+  const place = tasksPlace(r.env, scope.key);
+  let now = 0;
+  /** Makes a task and returns what has it hand in a report, later than everything before it. */
+  const add = (role: Role, checks?: string) => {
+    const task = { role, title: "made-up", folder: r.dir, models: [{ model: "made-up/fake" }], since: 1 };
+    const folder = TaskFolder.create(place, { ...task, ...(checks ? { checks } : {}) });
+    return (outcome: "done" | "rejected" | "failed") => {
+      folder.note({ kind: "report", report: { outcome, summary: "made up" }, at: ++now });
+      return crew.failedRounds(0);
+    };
+  };
+  const [coder, planner, checker] = [add("coder"), add("planner"), add("debugger", "p1")];
+  assert.equal(coder("failed"), 1);
+  assert.equal(planner("failed"), 2);
+  assert.equal(planner("done"), 2);
+  assert.equal(checker("rejected"), 3);
+  assert.equal(checker("done"), 2, "the plan was not handed in again");
+  assert.equal(planner("done"), 2);
+  assert.equal(checker("done"), 1, "the work still failed");
+  assert.equal(coder("done"), 1);
+  assert.equal(add("debugger", "c1")("done"), 0);
+});
+
 test("rounds: a cause that was found clears nothing, and a rejection stays until the work was handed in again", async (t) => {
   const r = crewRig(t);
   const { scope, crew } = await crewOf(r);

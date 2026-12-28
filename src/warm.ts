@@ -27,26 +27,26 @@ function lastOutcome(folder: TaskFolder): Report["outcome"] | undefined {
 }
 
 /**
- * Tells whether a resting agent will probably get more work before long: a coder while a debugger checks its work, and a debugger that
- * found something while its author corrects it. Everybody else may rest for hours, and a cache that is kept for nothing only costs.
+ * Tells whether a resting agent will probably get more work before long: a coder or a planner while a debugger checks its work, and a
+ * debugger that found something while its author corrects it. Everybody else may rest for hours, and a cache that is kept for nothing only costs.
  *
  * @param folder - the files of its task
  * @param now - the present time, in milliseconds
  * @returns whether its cache is worth keeping; false when the files cannot be read
  */
-// TEST:warm.test.ts[coder, debugger, nobody]
+// TEST:warm.test.ts[coder, planner, debugger, nobody]
 export function neededSoon(folder: TaskFolder, now = Date.now()): boolean {
   try {
     const self = folder.task();
-    // A debugger that found nothing is done with this work, and a planner is not asked again by itself.
-    if (self.role === "planner" || (self.role === "debugger" && !isFailure(lastOutcome(folder)))) return false;
+    // A debugger that found nothing is done with this work.
+    if (self.role === "debugger" && !isFailure(lastOutcome(folder))) return false;
     return TaskFolder.all(dirname(folder.path)).some((other) => {
       const { id, checks } = other.task();
       if (self.role === "debugger" ? id !== self.checks : checks !== self.id) return false;
       const { state, rested } = factsOfTask(other);
       if (state === "gone") return false;
       if (state === "working") return true;
-      // It just came to rest. A coder is needed again only when the debugger found something; a debugger looks at every correction.
+      // It just came to rest. The author is needed again only when the debugger found something; a debugger looks at every correction.
       const more = self.role === "debugger" || isFailure(lastOutcome(other));
       return more && rested !== undefined && now - rested < PASS_ON;
     });
