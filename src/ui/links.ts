@@ -6,7 +6,7 @@
 import { existsSync } from "node:fs";
 import { homedir } from "node:os";
 import { isAbsolute, join } from "node:path";
-import { pathToFileURL } from "node:url";
+import { fileURLToPath, pathToFileURL } from "node:url";
 import { getCapabilities, hyperlink } from "@earendil-works/pi-tui";
 
 /** The styles in a text that is drawn. */
@@ -101,6 +101,20 @@ function find(text: string, folder: string, found: Found[], at = 0, step = 0): v
     else find(piece, folder, found, at + index, step + 1);
   }
   find(text.slice(from), folder, found, at + from, step + 1);
+}
+
+/**
+ * Names the files and folders in a text of the conversation.
+ *
+ * @param text - the text, without styles
+ * @returns their absolute paths, each once and in the order of the text
+ */
+// TEST:pictures.test.ts
+export function filesIn(text: string): string[] {
+  const found: Found[] = [];
+  const all = opens(text.trim(), home);
+  if (!all) find(text, home, found);
+  return [...new Set((all ? [all] : found).map(({ url }) => fileURLToPath(url)))];
 }
 
 /**

@@ -14,10 +14,11 @@ import { type Choice, isModelName, readSettings, settingsFile, writeSettings } f
 import { VERSION, isNewer } from "../version.ts";
 import { ExchangeReader } from "./exchange.ts";
 import { worksIn } from "./links.ts";
+import { LARGEST_PICTURE, MOST_PICTURES, type Picture, picturesIn } from "./pictures.ts";
 import { Screen } from "./screen.ts";
 import type { Renewal } from "./settings.ts";
 import { StatusReporter } from "./status.ts";
-import { type PiRecord, Talk, clean } from "./talk.ts";
+import { type PiRecord, Talk, clean, oneLine } from "./talk.ts";
 import { shareStore } from "./view.ts";
 
 /** How long pi gets to end by itself before it is ended, in milliseconds. */
@@ -96,6 +97,16 @@ export function records(take: (record: PiRecord) => void): (piece: Buffer) => vo
   };
 }
 
+/** A text of the user on its way to pi. */
+interface Said {
+  text: string;
+  /** The pictures that the user named in it. */
+  pictures: Picture[];
+}
+
+/** Which pictures can go with a text. */
+const PICTURE_LIMITS = `A text can take ${MOST_PICTURES} pictures along: PNG, JPEG, GIF or WebP, each up to ${LARGEST_PICTURE / 1_000_000} MB.`;
+
 /**
  * Turns what the user typed into what is sent to pi. A text that begins with a slash would run a command there.
  *
@@ -166,7 +177,7 @@ export function runUi(
     /** The model it was moved to in this window. pi knows only the one it was started with and takes that for every other conversation. */
     let moved: Choice | undefined;
     /** What the user said while the conversation was being shortened. pi would refuse it. */
-    const held: string[] = [];
+    const held: Said[] = [];
     /** The last words of pi outside its records. */
     let said = "";
     let ending = false;
@@ -319,16 +330,23 @@ export function runUi(
       while (talk.questions.length) answer(talk.questions[0]!.choices.length - 1);
     };
     /** Gives pi a text of the user. While the commander works it steers it; otherwise it starts a run. */
-    const tell = (text: string) => {
+    const tell = ({ text, pictures }: Said) => {
       asked = !talk.busy;
-      send({ id: "say", type: "prompt", message: asText(text), streamingBehavior: "steer" });
+      send({ id: "say", type: "prompt", message: asText(text), ...(pictures.length ? { images: pictures } : {}), streamingBehavior: "steer" });
     };
-    /** Takes a text of the user. `note` is a line about it, which pi does not get. */
-    const say = (text: string, note?: string) => {
+    /**
+     * Takes a text of the user, with the pictures that they name in it. `own` is what of it they wrote themselves, `note` a line about it,
+     * which pi does not get.
+     */
+    // TEST:ui.test.ts[pictures]
+    const say = (text: string, own = text, note?: string) => {
       talk.said(text);
       if (note) talk.note(note, "info");
-      if (talk.shortening) held.push(text);
-      else tell(text);
+      const { pictures, left } = picturesIn(own);
+      if (pictures.length) talk.note(pictures.length > 1 ? `${pictures.length} pictures were sent along` : "The picture was sent along", "info");
+      if (left.length) talk.note(`Not sent along: ${left.map(oneLine).join(", ")}. ${PICTURE_LIMITS}`, "warning");
+      if (talk.shortening) held.push({ text, pictures });
+      else tell({ text, pictures });
       screen.update();
       // It may have been the answer that the terminal was told about.
       tellStatus();
@@ -342,7 +360,8 @@ export function runUi(
       const { asked: questions } = talk;
       askFile?.ended(questions, { how: "phone", request });
       talk.asked = [];
-      say(answersText(questions, move.answers), "These answers came from the phone.");
+      const own = move.answers.map((each) => each.own ?? "").join("\n");
+      say(answersText(questions, move.answers), own, "These answers came from the phone.");
     };
     /** Looks for answers from the phone. */
     const takeReplies = () => {
@@ -370,7 +389,7 @@ export function runUi(
           if (installed) return void renew();
           renewWhenIdle();
         },
-        say: (text) => say(text),
+        say: (text, own) => say(text, own),
         stop: () => {
           declineAll();
           send({ type: "abort" });

@@ -1498,6 +1498,32 @@ test("steps: several in a row are one line that a click opens and closes, and it
   assert.equal(transcript.view.isFollowingEnd, true, "a short list leaves its line in view");
 });
 
+test("pictures: one that the user names goes to pi with the text, also when the text has to wait", async (t) => {
+  const { terminal, told, write, tasks } = open(t);
+  const prompts = () => told().filter((record) => record.type === "prompt");
+  await until(() => told().length > 1, "pi listens");
+  mkdirSync(tasks, { recursive: true });
+  const [png, heic] = [join(tasks, "made up.png"), join(tasks, "photo.heic")];
+  writeFileSync(png, Buffer.from("\x89PNG\r\n\x1a\nmade up", "latin1"));
+  writeFileSync(heic, "made up");
+  const image = { type: "image", mimeType: "image/png", data: readFileSync(png).toString("base64") };
+  write(`'${png}' what is wrong here?`);
+  await until(() => terminal.text.includes("The picture was sent along"), "the conversation says so");
+  await until(() => prompts().length === 1, "it is sent");
+  assert.deepEqual([prompts()[0].message, prompts()[0].images], [`'${png}' what is wrong here?`, [image]]);
+  write(`and ${heic}`);
+  await until(() => terminal.text.includes("Not sent along: photo.heic. A text can take 10 pictures along: PNG, JPEG,"), "it is told what cannot be sent");
+  await until(() => prompts().length === 2, "the text is sent all the same");
+  assert.equal("images" in prompts()[1], false);
+  // While pi shortens the conversation it takes no text.
+  write("/compact");
+  await until(() => terminal.text.includes("shortening"), "it is shortened");
+  write(`again '${png}'`);
+  assert.equal(prompts().length, 2);
+  await until(() => prompts().length === 3, "it is sent afterwards");
+  assert.deepEqual(prompts()[2].images, [image]);
+});
+
 test("steps: a click in the window opens them", async (t) => {
   const { terminal, told, write } = open(t);
   await until(() => told().length > 1, "pi listens");

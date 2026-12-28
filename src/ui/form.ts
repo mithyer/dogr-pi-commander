@@ -26,8 +26,11 @@ const COLUMNS_FROM = 56;
 
 /** What the form does to the window. */
 export interface FormActions {
-  /** Gives the commander the answers. `alone` tells how long the form waited in seconds when the user did not send it. */
-  send(text: string, alone?: number): void;
+  /**
+   * Gives the commander the answers. `own` is what the user wrote in their own words; the rest of the text is from the commander.
+   * `alone` tells how long the form waited in seconds when the user did not send it.
+   */
+  send(text: string, own: string, alone?: number): void;
   /** Puts the form aside. What was filled in stays. */
   later(): void;
 }
@@ -125,7 +128,13 @@ export class Form implements Component, Focusable {
     const answers = this.#pages.map((page) =>
       isAnswered(page) ? answerOf(page) : { chosen: page.asked.options.filter(({ recommended }) => recommended).map(({ label }) => label) },
     );
-    this.#actions.send(answersText(this.#pages.map(({ asked }) => asked), answers, seconds), seconds);
+    this.#send(answers, seconds);
+  }
+
+  /** Sends the answers, one for each page. */
+  #send(answers: Answer[], alone?: number): void {
+    const own = answers.map((answer) => answer.own ?? "").join("\n");
+    this.#actions.send(answersText(this.#pages.map(({ asked }) => asked), answers, alone), own, alone);
   }
 
   /** Ignores keys and clicks for a moment, because the form comes up by itself. */
@@ -265,7 +274,7 @@ export class Form implements Component, Focusable {
   /** Goes on to the next page, and from the last one sends the answers. */
   #next(): void {
     if (this.#at < this.#last) return this.#open(this.#at + 1);
-    this.#actions.send(answersText(this.#pages.map(({ asked }) => asked), this.#pages.map(answerOf)));
+    this.#send(this.#pages.map(answerOf));
   }
 
   /** What stands on the button that goes on. */

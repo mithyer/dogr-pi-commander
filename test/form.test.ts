@@ -27,9 +27,11 @@ const which: Asked = {
 /** Opens a form that takes keys, and tells what it sent and how often it was put aside. */
 function open(questions: Asked[], height = 60) {
   const sent: string[] = [];
+  /** What of each was in the user's own words. */
+  const own: string[] = [];
   const clock = { now: 0 };
   let later = 0;
-  const form = new Form({ send: (text) => sent.push(text), later: () => later++ }, () => height, () => clock.now);
+  const form = new Form({ send: (text, words) => (sent.push(text), own.push(words)), later: () => later++ }, () => height, () => clock.now);
   form.take(questions);
   clock.now = 1000;
   const lines = (width = 90) => form.render(width).map((line) => stripTerminalSequences(line));
@@ -41,7 +43,7 @@ function open(questions: Asked[], height = 60) {
     assert.ok(y >= 0, `${text} is shown`);
     form.handleMouse({ type: "click", button: "left", x: drawn[y]!.indexOf(text), y, width: 90 } as any);
   };
-  return { form, sent, clock, lines, press, click, later: () => later };
+  return { form, sent, own, clock, lines, press, click, later: () => later };
 }
 
 test("one question: the advice is chosen at the start, and Enter sends it", () => {
@@ -54,6 +56,15 @@ test("one question: the advice is chosen at the start, and Enter sends it", () =
   assert.ok(!drawn.includes("tests"), "one question needs no tabs");
   press(ENTER);
   assert.deepEqual(sent, ["My answer:\nWhen is it repaired?\n   → on its own"]);
+});
+
+test("own words: they are told apart from what the commander wrote", () => {
+  const { form, sent, own, press } = open([{ ...when, question: "Is it like /made-up/theirs.png?" }]);
+  press(ENTER);
+  press(..."like a.png", ENTER);
+  assert.match(sent[1]!, /theirs\.png[^]*→ .*like a\.png/);
+  form.sendAlone(60);
+  assert.deepEqual(own, ["", "like a.png", "like a.png"]);
 });
 
 test("start: a form that just appeared takes neither keys nor clicks", () => {

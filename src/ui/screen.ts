@@ -109,8 +109,8 @@ export interface ScreenActions {
   renew(): void;
   /** The user uses this window again after a break, or for the first time. */
   returned(): void;
-  /** The user sent a text. */
-  say(text: string): void;
+  /** The user sent a text. `own` is what of it they wrote themselves, when that is not all. */
+  say(text: string, own?: string): void;
   /** Stops the run of the commander. */
   stop(): void;
   /** Stops the run of the commander and those of all its agents. */
@@ -999,10 +999,10 @@ export class Screen {
       this.#form = this.#formFloat = undefined;
     } else {
       if (!this.#form) {
-        const send = (text: string, alone?: number) => {
+        const send = (text: string, own: string, alone?: number) => {
           this.#actions.ended(this.#talk.asked, { how: alone === undefined ? "computer" : "alone" });
           this.#talk.asked = [];
-          this.#actions.say(text);
+          this.#actions.say(text, own);
         };
         this.#form = new Form({ send, later: () => this.#putAside() }, this.#highest);
         this.#formFloat = this.#showFloat(this.#form, (most) => most);
