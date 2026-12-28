@@ -15,7 +15,7 @@ import { overlap, within } from "../src/guard.ts";
 import { RENEWED_VAR, STOP_ALL, takeOver } from "../src/launch.ts";
 import { type Near, around, nameSpace } from "../src/neighbors.ts";
 import { ANY, type Allowed, grantText } from "../src/grants.ts";
-import { installedPlugins, judgePlugin, listCall, pluginOf } from "../src/plugins.ts";
+import { HandedOn, installedPlugins, judgePlugin, listCall, pluginOf } from "../src/plugins.ts";
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
 import { purpose, purposeIn } from "../src/purpose.ts";
 import { ASK_PARAMETERS, ASK_USER, checkQuestions } from "../src/questions.ts";
@@ -677,6 +677,9 @@ export default function commander(pi: ExtensionAPI): void {
     const { commands, folders, programs } = passing;
     return { tools: lasting.tools, commands: [...lasting.commands, ...commands], folders: [...lasting.folders, ...folders], programs };
   };
+  /** The calls of the gateway to MCP servers that were allowed. */
+  const handedOn = new HandedOn();
+  pi.on("tool_execution_end", async (event) => handedOn.over(event.toolCallId));
   pi.on("tool_call", async (event, ctx) => {
     const { toolName: name } = event;
     const plugin = pluginOf(plugins, pi.getAllTools().find((each) => each.name === name)?.sourceInfo.path);
@@ -687,8 +690,11 @@ export default function commander(pi: ExtensionAPI): void {
     const state = dirname(tasksPlace(process.env, "any"));
     const work = { role: "planner", folder: ctx.cwd, state, pi: process.env.PI_CODING_AGENT_DIR, allowed: allowedNow() } as const;
     const verdict = judgePlugin(plugin, name, input, work);
-    if (!verdict) return undefined;
+    /** Lets the call run, whoever allowed it. */
+    const run = () => handedOn.allow(plugin, event.toolCallId, name, input);
+    if (!verdict) return run();
     if ("refuse" in verdict) return block(`Refused: ${verdict.refuse} Do not work around this.`);
+    if (handedOn.covers(plugin, event.parentToolCallId, name, input)) return undefined;
     const { always, session } = verdict;
     const grants = always ?? session;
     if (JSON.stringify(input).length > LONGEST_CALL) return block("Refused: the call is too long to be judged by the user. Make it shorter.");
@@ -704,7 +710,7 @@ export default function commander(pi: ExtensionAPI): void {
     if (!grants) {
       const onceText = `${question}\n${each}\n\n${listCall(input)}`;
       weAsk(ctx);
-      return (await ctx.ui.confirm(title, onceText)) ? undefined : no;
+      return (await ctx.ui.confirm(title, onceText)) ? run() : no;
     }
     const list = grants.map((grant) => `- ${grantText(grant)}`).join("\n");
     const any = list.includes(ANY) ? `\n${ANY} is any path, number or variable. Every other word has to be the same.` : "";
@@ -732,7 +738,7 @@ export default function commander(pi: ExtensionAPI): void {
         ctx.ui.notify(`Could not be saved: ${(error as Error).message}`, "error");
       }
     }
-    return answer === button || answer === YES ? undefined : no;
+    return answer === button || answer === YES ? run() : no;
   });
 
   /**

@@ -147,6 +147,40 @@ test("plugins: the user allows what a plugin of the commander does, and nobody a
   assert.equal(told.length, 1);
 });
 
+test("gateway: the user is asked once about a step, also when they allowed the tool for good", async (t) => {
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-gateway-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  const folder = join(dir, "npm/node_modules/pi-mcp-adapter");
+  mkdirSync(folder, { recursive: true });
+  writeFileSync(join(dir, "settings.json"), JSON.stringify({ packages: ["npm:pi-mcp-adapter"] }));
+  for (const [name, value] of [["PI_CODING_AGENT_DIR", dir], ["DOGR_COMMANDER_CONFIG", join(dir, "commander.json")]] as const) {
+    const before = process.env[name];
+    process.env[name] = value;
+    t.after(() => (before === undefined ? delete process.env[name] : (process.env[name] = before)));
+  }
+  const direct = "mcp__notes__find";
+  const { handlers } = load([["mcp", join(folder, "index.ts")], [direct, join(folder, "index.ts")]]);
+  let pressed = "Yes";
+  let asked = 0;
+  const ctx = { cwd: "/made-up/app", ui: { setStatus: () => {}, notify: () => {}, select: async () => (asked++, pressed) } };
+  /** Calls the gateway and then the tool as the gateway does it; tells for both whether they may run. */
+  const step = async (id: string, args: object, handed = args) => {
+    const call = async (toolName: string, input: object, more: object) => (await handlers.get("tool_call")!({ toolName, input, ...more }, ctx)) === undefined;
+    const first = await call("mcp", { server: "notes", tool: "find", args }, { toolCallId: id });
+    const second = await call(direct, handed, { toolCallId: `${id}/1`, parentToolCallId: id });
+    await handlers.get("tool_execution_end")!({ toolCallId: id }, ctx);
+    return [first, second, asked];
+  };
+  assert.deepEqual(await step("1", { text: "a" }), [true, true, 1]);
+  assert.deepEqual(await step("2", { text: "a" }, { text: "b" }), [true, true, 3], "something else is asked about");
+  pressed = "No";
+  assert.deepEqual(await step("3", { text: "a" }), [false, false, 5]);
+  pressed = "Always allow";
+  assert.deepEqual(await step("4", { text: "a" }), [true, true, 6]);
+  pressed = "No";
+  assert.deepEqual(await step("5", { text: "c" }), [true, true, 6]);
+});
+
 test("cards: handing out work says what is seen and who gets what", () => {
   for (const name of ["agent_start", "agent_send"]) {
     const { required } = load().tools.get(name).parameters;

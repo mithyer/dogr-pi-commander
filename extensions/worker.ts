@@ -7,7 +7,7 @@ import { isAntigravity } from "../src/antigravity.ts";
 import { prepareRequests } from "../src/cache.ts";
 import { FROM_COMMANDER } from "../src/conversation.ts";
 import { absolute, agentTools, besideReading, judge } from "../src/guard.ts";
-import { installedPlugins, judgePlugin, pluginOf } from "../src/plugins.ts";
+import { HandedOn, installedPlugins, judgePlugin, pluginOf } from "../src/plugins.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
 import { purposeIn } from "../src/purpose.ts";
 import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, headCommit, hold, movedSince, ownFiles, snapshot } from "../src/snapshot.ts";
@@ -136,6 +136,8 @@ export default function worker(pi: ExtensionAPI): void {
   const written = new Set<string>();
   /** The calls of a planner that were allowed to change files and are not over yet. */
   const changing = new Set<string>();
+  /** The calls of the gateway to MCP servers that were allowed. */
+  const handedOn = new HandedOn();
   /** The calls that throw something away and are not over yet. */
   const losing = new Set<string>();
   /** Ends a wait for an answer without one. */
@@ -504,6 +506,7 @@ export default function worker(pi: ExtensionAPI): void {
       return { block: true, reason: `Refused: ${reason} Do not work around this. If the task needs it, report it as a question.` };
     };
     if ("refuse" in verdict) return block(verdict.refuse);
+    if (plugin && handedOn.covers(plugin, event.parentToolCallId, event.toolName, input)) return undefined;
     // Which parameter of a plugin's tool matters is not known, so all of them are shown.
     const what = plugin ? JSON.stringify(input) : String(input.command ?? input.path ?? ".");
     if (what.length > LONGEST_CALL) return block(`${verdict.ask} The call is too long to be judged; make it shorter.`);
@@ -511,6 +514,7 @@ export default function worker(pi: ExtensionAPI): void {
     const run = () => {
       try {
         if (verdict.loses) keepBefore(event.toolCallId, what, verdict.loses);
+        if (plugin) handedOn.allow(plugin, event.toolCallId, event.toolName, input);
         return undefined;
       } catch (error) {
         return block(`${verdict.ask} It was allowed and did not run: ${(error as Error).message.split("\n")[0]}`);
@@ -538,6 +542,7 @@ export default function worker(pi: ExtensionAPI): void {
 
   // It comes for every call, also for one that something else refused after it was allowed here.
   pi.on("tool_execution_end", async (event) => {
+    handedOn.over(event.toolCallId);
     if (changing.delete(event.toolCallId) && !changing.size) lookAfter();
     if (!losing.delete(event.toolCallId)) return;
     for (const kept of folder.kept()) if (kept.call === event.toolCallId) folder.keep({ ...kept, refs: movedSince(kept) });

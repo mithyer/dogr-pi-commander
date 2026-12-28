@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { Work } from "../src/guard.ts";
 import { agentCommand, piArguments } from "../src/launch.ts";
-import { type Plugin, installedPlugins, judgePlugin, listCall, pluginOf, pluginsFor } from "../src/plugins.ts";
+import { HandedOn, type Plugin, installedPlugins, judgePlugin, listCall, pluginOf, pluginsFor } from "../src/plugins.ts";
 import { readSettings, writeSettings } from "../src/roles.ts";
 
 /** A home whose pi names these packages, of which those in `there` are really installed. */
@@ -154,6 +154,71 @@ test("context-mode: a shell command counts like one of the agent's own shell, al
   const below: Work = { ...work, folder: join(top, "part") };
   assert.deepEqual([run("cat part/a.txt", { file: "part/a.txt" }, below), run("ls", { file: "b.txt" }, below)], ["run", "ask"]);
   assert.equal(run("rm ../b.txt", {}, below), "refuse");
+});
+
+test("billion-context: the agent's own conversation is free, another one and a file are not", (t) => {
+  const { env } = home(t, ["npm:billion-context"], [`${NPM}/billion-context`]);
+  const [talk] = installedPlugins(env) as [Plugin];
+  // However long: it was refused when somebody had to read it.
+  assert.equal(outcome(talk, "compress", { content: "m00001-m00002 made up\n".repeat(1_000) }), "run");
+  assert.equal(outcome(talk, "search_context", { query: "git push", limit: 3 }), "run");
+  for (const input of [{ blockId: "b1" }, { blockId: "b1", full: true, toFile: " " }, { blockId: "", imageRef: "list" }, { blockId: "b1", toFile: null }]) {
+    assert.equal(outcome(talk, "decompress", input), "run", JSON.stringify(input));
+  }
+  // Their description does not name this parameter.
+  for (const tool of ["compress", "search_context", "decompress"]) assert.equal(outcome(talk, tool, { conversation_id: "made-up" }), "ask", tool);
+  assert.equal(outcome(talk, "acp_delegate", { task: "a" }), "ask", "one that nobody tried");
+
+  const planner: Work = { ...work, role: "planner", plan: "/made-up/state/x/p1/plan.md" };
+  const commander: Work = { ...work, role: "planner" };
+  /** Says what happens to a call that writes a file, for a coder, a planner and the commander. */
+  const file = (toFile: string) => [work, planner, commander].map((by) => outcome(talk, "decompress", { blockId: "b1", toFile }, by));
+  assert.deepEqual(file("/tmp/made-up.txt"), ["ask", "ask", "refuse"]);
+  assert.deepEqual(file("/made-up/app/notes.md"), ["ask", "ask", "refuse"]);
+  for (const path of ["notes.md", "~/notes.md", "file:notes%2Fa", "/made-up/app/.git/config", "file:///made-up/app/.git/config", "/made-up/state/a"]) {
+    assert.deepEqual(file(path), ["refuse", "refuse", "refuse"], path);
+  }
+  const verdict = judgePlugin(talk, "decompress", { blockId: "b1", toFile: "/tmp/made-up.txt" }, planner);
+  assert.equal((verdict as { writes?: true }).writes, true, "a planner's change is looked at afterwards");
+});
+
+test("handed on: what the gateway was allowed to call is not asked about again", () => {
+  const gateway: Plugin = { id: "npm:pi-mcp-adapter", name: "pi-mcp-adapter", folder: "/made-up/x", note: "", free: {} };
+  const step = { x: 1, y: { z: [2] } };
+  const call = { server: "my-notes", tool: "find.it", args: step };
+  const direct = "mcp__my_notes__find_it";
+  /** Allows a call with the id "1" and tells whether the next one is covered by it. */
+  const covers = (allowed: Record<string, unknown>, tool = direct, input: Record<string, unknown> = step, { by = "mcp", parent = "1" } = {}) => {
+    const handedOn = new HandedOn();
+    handedOn.allow(gateway, "1", by, allowed);
+    return handedOn.covers(gateway, parent, tool, input);
+  };
+  assert.equal(covers(call), true);
+  assert.equal(covers({ ...call, args: JSON.stringify(step) }), true);
+  assert.equal(covers({ server: "my-notes", tool: "find.it" }, direct, {}), true);
+  assert.equal(covers({ tool: "find.it", args: step }, direct, step, { by: "mcp__my_notes" }), true);
+  // Another tool, other parameters, another call or none.
+  assert.equal(covers(call, "mcp__my_notes__drop"), false);
+  assert.equal(covers(call, "mcp__other__find_it"), false);
+  assert.equal(covers(call, direct, { ...step, x: 2 }), false);
+  assert.equal(covers(call, direct, { ...step, more: 1 }), false);
+  assert.equal(covers(call, direct, step, { parent: "2" }), false);
+  // Nobody saw where it goes, or the gateway does something else than to call the tool.
+  assert.equal(covers({ tool: "find.it", args: step }), false);
+  assert.equal(covers({ ...call, action: "install" }), false);
+  assert.equal(covers({ ...call, args: "{" }), false);
+
+  const handedOn = new HandedOn();
+  handedOn.allow(gateway, "1", "mcp", call);
+  assert.equal(handedOn.covers({ ...gateway, name: "x" }, "1", direct, step), false, "the tool of another plugin");
+  assert.equal(handedOn.covers(gateway, undefined, direct, step), false, "a call of the model itself");
+  assert.equal(handedOn.covers(gateway, "1", direct, step), true);
+  assert.equal(handedOn.covers(gateway, "1", direct, step), false, "it counts once");
+  handedOn.allow(gateway, "1", "mcp", call);
+  handedOn.over("1");
+  assert.equal(handedOn.covers(gateway, "1", direct, step), false, "the call is over");
+  handedOn.allow({ ...gateway, name: "x" }, "1", "mcp", call);
+  assert.equal(handedOn.covers(gateway, "1", direct, step), false, "another plugin hands nothing on");
 });
 
 test("judge: any other tool is asked about, and brings nothing that nobody can allow", () => {

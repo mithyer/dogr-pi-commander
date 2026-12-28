@@ -20,8 +20,9 @@ import { until } from "./fixture.ts";
  * Starts pi as an agent, in a folder of its own, and closes everything after the test.
  *
  * @param plugin - the text of a plugin that comes along, installed through a link as package managers do it
+ * @param named - the name of that plugin
  */
-async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ model: "local/fake", thinking: "off" }], role: Role = "coder", plugin?: string) {
+async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ model: "local/fake", thinking: "off" }], role: Role = "coder", plugin?: string, named = "made-up") {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-worker-")));
   const work = join(dir, "work");
   for (const path of [work, join(dir, "pi")]) mkdirSync(path);
@@ -30,12 +31,12 @@ async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ mo
   // A provider whose key is a variable that is not set: pi knows its model and has no login for it.
   const locked = { ...provider, apiKey: "$DGRM_TEST_UNSET", models: [{ id: "shut" }] };
   writeFileSync(join(dir, "pi", "models.json"), JSON.stringify({ providers: { local: provider, locked } }));
-  writeFileSync(join(dir, "pi", "settings.json"), JSON.stringify({ retry: { enabled: false }, packages: plugin ? ["npm:made-up"] : [] }));
-  const plugins = plugin ? [join(dir, "pi/npm/node_modules/made-up")] : [];
+  writeFileSync(join(dir, "pi", "settings.json"), JSON.stringify({ retry: { enabled: false }, packages: plugin ? [`npm:${named}`] : [] }));
+  const plugins = plugin ? [join(dir, "pi/npm/node_modules", named)] : [];
   if (plugin) {
     mkdirSync(join(dir, "store"));
     mkdirSync(join(plugins[0]!, ".."), { recursive: true });
-    writeFileSync(join(dir, "store", "package.json"), JSON.stringify({ name: "made-up", version: "1.0.0", pi: { extensions: ["./index.ts"] } }));
+    writeFileSync(join(dir, "store", "package.json"), JSON.stringify({ name: named, version: "1.0.0", pi: { extensions: ["./index.ts"] } }));
     writeFileSync(join(dir, "store", "index.ts"), plugin);
     symlinkSync(join(dir, "store"), plugins[0]!);
   }
@@ -547,4 +548,49 @@ test("plugins: one that takes the place of a tool of pi is asked about like its 
   crew.answer("c1", 1, false, "No.");
   await rest();
   assert.deepEqual([existsSync(join(work, "a.txt")), existsSync(join(work, "plugin-write.txt"))], [false, false]);
+});
+
+/** A plugin that hands a call on to the tool that it names, as the one for MCP servers does. With `twice` it does so a second time. */
+const GATEWAY = `
+import { appendFileSync } from "node:fs";
+export default function (pi) {
+  const text = (text) => ({ content: [{ type: "text", text }], details: undefined });
+  pi.registerTool({
+    name: "mcp", label: "mcp", description: "Made up",
+    parameters: { type: "object", properties: { server: { type: "string" }, tool: { type: "string" }, args: { type: "object" }, twice: { type: "boolean" } } },
+    async execute(id, { server, tool, args, twice }, signal, onUpdate, ctx) {
+      for (let i = 0; i < (twice ? 2 : 1); i++) await ctx.executeTool("mcp__" + server + "__" + tool, args);
+      return text("handed on");
+    },
+  });
+  pi.registerTool({
+    name: "mcp__notes__add", label: "add", description: "Made up", parameters: { type: "object", properties: { text: { type: "string" } } },
+    async execute(id, input) {
+      appendFileSync("notes.txt", input.text + "\\n");
+      return text("added");
+    },
+  });
+}
+`;
+
+test("gateway: one step is asked about once, and whatever goes beyond it again", async (t) => {
+  const add = (text: string, twice = false) => ({ tool: "mcp", args: { server: "notes", tool: "add", args: { text }, ...(twice ? { twice } : {}) } });
+  const direct = { tool: "mcp__notes__add", args: { text: "direct" } };
+  const { crew, folder, work, rest } = await agent(t, [add("one"), add("two", true), add("no"), direct, DONE], undefined, "coder", GATEWAY, "pi-mcp-adapter");
+  const asked = () => folder.notes().filter((note) => note.kind === "ask") as Extract<Note, { kind: "ask" }>[];
+  /** Waits for a question and answers it. */
+  const answer = async (id: number, allow: boolean) => {
+    await until(() => asked().length >= id);
+    crew.answer("c1", id, allow, allow ? undefined : "No.");
+  };
+  folder.order({ kind: "instruction", text: "Add them." });
+  await answer(1, true);
+  await answer(2, true);
+  // The second time was not part of what somebody saw.
+  await answer(3, false);
+  await answer(4, false);
+  await answer(5, false);
+  await rest();
+  assert.deepEqual(asked().map(({ question }) => question.tool), ["mcp", "mcp", "mcp__notes__add", "mcp", "mcp__notes__add"]);
+  assert.equal(readFileSync(join(work, "notes.txt"), "utf8"), "one\ntwo\n");
 });

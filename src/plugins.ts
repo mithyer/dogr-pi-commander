@@ -4,6 +4,8 @@
 import { existsSync, readFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, isAbsolute, join, resolve } from "node:path";
+import { fileURLToPath } from "node:url";
+import { isDeepStrictEqual } from "node:util";
 import type { Env } from "./backend.ts";
 import { codeProgram, isToolName } from "./grants.ts";
 import { type Ask, type Verdict, type Work, judge, judgeRead, judgeShell, refusedCommand, together, within } from "./guard.ts";
@@ -98,6 +100,32 @@ const kept: Check = ({ scope }) =>
 /** Without a name it is about the agent's own session. */
 const resume: Check = ({ session }) => (session ? { ask: "It reads another session of the user." } : undefined);
 
+/**
+ * What billion-context does with the agent's own conversation is free, but only with parameters that are known: some of its tools take one
+ * that their description does not name (`conversation_id`) and reach another session with it, and a newer version can bring more.
+ */
+const ownTalk = (...known: string[]): Check => (input, work) => {
+  const other = Object.keys(input).find((key) => input[key] !== undefined && input[key] !== null && !known.includes(key));
+  return other === undefined ? undefined : unclear(`With ${JSON.stringify(other.slice(0, 40))} it can reach more than the agent's own conversation.`, work);
+};
+
+/** What was folded away may come back into the conversation. A file with it can be written anywhere, so that is judged like any other. */
+const bringBack: Check = (input, work) => {
+  /** Judges the file; the plugin leaves out what is no text or empty. */
+  const written = (): Verdict | undefined => {
+    let path = typeof input.toFile === "string" ? input.toFile.trim() : "";
+    if (!path) return undefined;
+    try {
+      if (/^file:/i.test(path)) path = fileURLToPath(path);
+    } catch {
+      path = "";
+    }
+    if (!isAbsolute(path)) return { refuse: "The whole path has to stand in toFile, because the plugin does not begin in the work folder." };
+    return judge("write", { path }, work) ?? unclear(`It writes a part of the conversation to ${path}.`, work);
+  };
+  return together([ownTalk("blockId", "full", "imageRef", "startId", "endId", "toFile")(input, work), written()]);
+};
+
 /** What is known about some plugins. A tool belongs into `free` only after it was tried, see docs/design.md. */
 const KNOWN: Record<string, { note: string; free?: Record<string, Check> }> = {
   "pi-web-access": {
@@ -116,7 +144,10 @@ const KNOWN: Record<string, { note: string; free?: Record<string, Check> }> = {
   "pi-token-speed": { note: "Shows the speed of the model in the pane of an agent. It brings no tools." },
   "@narumitw/pi-stamp": { note: "Shows times in the pane of an agent. It brings no tools." },
   "pi-retry-plus": { note: "Changes how a run goes on after a failure. dgrm does that, too, so the two can get in each other's way." },
-  "billion-context": { note: "Changes the conversation that the model sees. A report can suffer from it." },
+  "billion-context": {
+    note: "Changes the conversation that the model sees, without asking. A report can suffer from it.",
+    free: { compress: ownTalk("content"), search_context: ownTalk("query", "limit"), decompress: bringBack },
+  },
 };
 
 /** The tools of pi. A plugin may put its own in the place of one of them. */
@@ -124,6 +155,13 @@ const OF_PI = ["read", "bash", "edit", "write", "grep", "find", "ls"];
 
 /** The plugin that reaches every tool of every MCP server through a few tools of its own. */
 const GATEWAY = "pi-mcp-adapter";
+
+/**
+ * Tells what a call of the gateway does. It looks at the parameters in this order: with an `action` it would not call the tool that is
+ * named beside it.
+ */
+const modeOf = (input: Record<string, unknown>) =>
+  ["action", "cancelTask", "tool", "connect", "describe", "search"].find((key) => input[key]);
 
 /** Parameters whose text is run as a command by many tools. */
 const COMMANDS = /^(commands?|cmd|code|script)$/i;
@@ -242,9 +280,8 @@ function lasting({ name }: Plugin, tool: string, input: Record<string, unknown>)
   if (name === GATEWAY) {
     // A text in the place of the parameters could hide a command from the line above.
     if (typeof input.args === "string") return undefined;
-    // Allowing the gateway itself would allow every tool behind it, so the one that is called is named. The plugin looks at the
-    // parameters in this order: with an `action` it would not call the tool that is named beside it.
-    const mode = ["action", "cancelTask", "tool", "connect", "describe", "search"].find((key) => input[key]);
+    // Allowing the gateway itself would allow every tool behind it, so the one that is called is named.
+    const mode = modeOf(input);
     if (mode === "tool") what = `${tool}: ${input.server ? `${input.server}/` : ""}${input.tool}`;
     else if (tool === "mcp") what = mode === "describe" || mode === "search" ? `mcp ${mode}` : undefined;
   }
@@ -277,4 +314,57 @@ export function judgePlugin(plugin: Plugin, tool: string, input: Record<string, 
   if (name && work.allowed?.tools[plugin.id]?.includes(name)) return undefined;
   const ask = unclear(`${tool} belongs to the plugin ${plugin.name}, and nobody tried it with these rules.`, work);
   return name ? { ...ask, always: [{ plugin: plugin.id, tool: name }] } : ask;
+}
+
+/**
+ * Knows which calls of the gateway were allowed. The gateway hands such a call on to the tool that it names, and pi asks about that one as
+ * well, so without this everybody would have to allow the same step twice.
+ */
+// TEST:plugins.test.ts[handed on], worker.test.ts[gateway], extension.test.ts[gateway]
+export class HandedOn {
+  /** The tool that may follow and its parameters, by the id of the call that was allowed. */
+  #open = new Map<string, { tool: string; args: unknown }>();
+
+  /**
+   * Notes that a call was allowed. Only one that names the server and the tool counts: without the server nobody saw where it goes.
+   *
+   * @param plugin - the plugin of the tool
+   * @param id - the id of the call
+   * @param tool - the name of the tool
+   * @param input - its parameters
+   */
+  allow(plugin: Plugin, id: string, tool: string, input: Record<string, unknown>): void {
+    if (plugin.name !== GATEWAY || modeOf(input) !== "tool") return;
+    // There is one tool for all servers and one for each.
+    const server = tool === "mcp" ? input.server : /^mcp__(.+)$/.exec(tool)?.[1];
+    if (!server) return;
+    let args = input.args ?? {};
+    try {
+      // A copy, because the plugin gets the same object.
+      args = typeof args === "string" ? JSON.parse(args) : structuredClone(args);
+    } catch {
+      return;
+    }
+    this.#open.set(id, { tool: `mcp__${server}__${input.tool}`.replace(/\W/g, "_"), args });
+  }
+
+  /**
+   * Tells whether a call is the step that was allowed already. That counts once, and only for the same tool with the same parameters.
+   *
+   * @param plugin - the plugin of the tool
+   * @param parent - the id of the call that made this one, as pi names it; missing for a call of the model
+   * @param tool - the name of the tool
+   * @param input - its parameters
+   * @returns whether nobody has to be asked
+   */
+  covers(plugin: Plugin, parent: string | undefined, tool: string, input: Record<string, unknown>): boolean {
+    const open = parent === undefined ? undefined : this.#open.get(parent);
+    if (!open || plugin.name !== GATEWAY || open.tool !== tool || !isDeepStrictEqual(open.args, input)) return false;
+    return this.#open.delete(parent!);
+  }
+
+  /** @param id - the id of a call that is over */
+  over(id: string): void {
+    this.#open.delete(id);
+  }
 }
