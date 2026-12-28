@@ -2,6 +2,7 @@
 
 import { truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { bold, ink } from "./colors.ts";
+import { linked } from "./links.ts";
 
 /** The stick, one letter per pixel (see {@link COLORS}). Two pixels above each other share one cell. */
 const STICK = [
@@ -71,13 +72,13 @@ const PICTURE = Array.from({ length: STICK.length / 2 }, (_, row) =>
  */
 // TEST:logo.test.ts
 export function logo(about: string[], width: number, rows: number, plain = false): string[] {
-  const line = truncateToWidth([bold(ink("violet")("Commander")), ...about.map(grey)].join(grey(" · ")), width);
+  const line = truncateToWidth([bold(ink("violet")("Commander")), ...about.map((text) => linked(grey(text)))].join(grey(" · ")), width);
   const beside = STICK[0]!.length + GAP;
   if (plain || rows < LEAST_ROWS || width < beside + LEAST_TEXT) return [line];
   const gap = " ".repeat(GAP);
   if (width >= beside + visibleWidth(NAME[0]!)) return [...PICTURE.map((cells, at) => cells + gap + cyan(NAME[at]!)), "", line];
   // The texts stand at the foot of the stick.
-  const texts = [bold(ink("violet")("Commander")), ...about.map(grey)].slice(0, PICTURE.length);
+  const texts = [bold(ink("violet")("Commander")), ...about.map((text) => linked(grey(text)))].slice(0, PICTURE.length);
   const first = PICTURE.length - texts.length;
   return PICTURE.map((cells, at) => (at < first ? cells : cells + gap + truncateToWidth(texts[at - first]!, width - beside)));
 }

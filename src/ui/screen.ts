@@ -8,7 +8,6 @@ import {
   isAppleTerminalSession,
   isKeyRelease,
   Key,
-  Markdown,
   matchesKey,
   type OverlayHandle,
   ProcessTerminal,
@@ -25,7 +24,6 @@ import {
   truncateToWidth,
   VStack,
   visibleWidth,
-  wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import type { Conversation } from "../conversation.ts";
 import type { Ask, End } from "../phone.ts";
@@ -54,7 +52,7 @@ import { VERSION } from "../version.ts";
 import { type Renewal, SettingsWindow, type Store, renewLabel, renewText } from "./settings.ts";
 import type { NoticeTone, Steps } from "./steps.ts";
 import type { Entry, Question, Sense, Talk } from "./talk.ts";
-import { MARKDOWN, STATES, marked, named } from "./text.ts";
+import { STATES, markdown, marked, named, wrapped } from "./text.ts";
 import { Scroll } from "./scroll.ts";
 import type { ShareStore } from "./view.ts";
 
@@ -254,14 +252,14 @@ export class Card implements Component {
 
   render(width: number): string[] {
     const inner = Math.max(1, width - FRAME);
-    const head = [...wrapTextWithAnsi(bold(ink("yellow")(this.question.title)), inner), ""];
+    const head = [...wrapped(bold(ink("yellow")(this.question.title)), inner), ""];
     // Further lines of an indented one keep its indent: it belongs to the parameter above it.
     const lines = this.question.message.split("\n").flatMap((line) => {
       const [indent] = /^ */.exec(line)!;
       return marked(indent.slice(0, inner - 1), line.slice(indent.length), inner);
     });
     const buttons = this.#buttons.render(inner);
-    const counts = this.counts === undefined ? [] : wrapTextWithAnsi(ink("yellow")(this.counts), inner);
+    const counts = this.counts === undefined ? [] : wrapped(ink("yellow")(this.counts), inner);
     // Besides the message there are the two edges and the empty line above the buttons.
     const room = Math.max(1, Math.min(lines.length, this.#height() - head.length - counts.length - buttons.length - 3));
     const top = this.#scroll.lay(lines.length, room);
@@ -360,15 +358,15 @@ function draw(entry: Entry, width: number): readonly string[] {
     text ? marked(`${bold(ink("violet")(title))}  `, named(text.replaceAll("\n", " ")), Math.max(1, width - FRAME)) : [];
   switch (entry.kind) {
     case "user":
-      return block("blue", entry.text.split("\n").flatMap((line) => wrapTextWithAnsi(line, inner)), width);
+      return block("blue", entry.text.split("\n").flatMap((line) => wrapped(line, inner)), width);
     case "commander":
-      return new Markdown(entry.text, BAR, 0, MARKDOWN).render(width);
+      return markdown(entry.text, BAR, width);
     case "plan":
       return frame("violet", [...point("Sees", entry.saw), ...point("Plan", entry.plan)], width);
     case "asked":
       return frame("violet", entry.questions.flatMap((each) => marked(`${bold(ink("violet")("Asks"))}  `, each, Math.max(1, width - FRAME))), width);
     case "news":
-      return block(SENSES[entry.sense], wrapTextWithAnsi(named(entry.text), inner), width);
+      return block(SENSES[entry.sense], wrapped(named(entry.text), inner), width);
     case "line": {
       if (isStep(entry)) return marked(grey("› "), named(entry.text, grey), width - BAR);
       return marked(" ".repeat(BAR), ink(entry.tone === "error" ? "red" : "yellow")(entry.text), width - BAR);

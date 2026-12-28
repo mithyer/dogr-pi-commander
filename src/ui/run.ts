@@ -13,6 +13,7 @@ import { answersText } from "../questions.ts";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
 import { VERSION, isNewer } from "../version.ts";
 import { ExchangeReader } from "./exchange.ts";
+import { worksIn } from "./links.ts";
 import { Screen } from "./screen.ts";
 import type { Renewal } from "./settings.ts";
 import { StatusReporter } from "./status.ts";
@@ -200,6 +201,7 @@ export function runUi(
     const describe = (state: PiRecord = {}) => {
       const { model, thinkingLevel: level, sessionFile } = state;
       const cwd = (sessionFile && folderOf(sessionFile)) || process.cwd();
+      worksIn(cwd);
       const home = homedir();
       const folder = cwd === home || cwd.startsWith(`${home}/`) ? `~${cwd.slice(home.length)}` : cwd;
       const mind = model ? [clean(level && level !== "off" ? `${model.id} (${level})` : model.id)] : [];

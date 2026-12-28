@@ -69,6 +69,7 @@ are asked first when it was not the commander that closed it. This works as long
 
 The commander has its own window: the conversation, a frame that says what it sees and who it gives what, floating windows with buttons
 for questions, and a box for plain text. Click the buttons or choose with the arrows and Enter. Escape stops the commander.
+A file or folder that a text names opens with a click while you hold Command, or the key your terminal uses for links.
 
 When the commander needs a decision, it opens a form: one or several questions, each with options, what speaks for and against them, and
 the one it recommends. You can also answer in your own words, or press Escape and come back later with Ctrl+G; the work that needs no

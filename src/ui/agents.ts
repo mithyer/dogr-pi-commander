@@ -5,14 +5,12 @@ import {
   type Component,
   type Focusable,
   Key,
-  Markdown,
   ScrollView,
   type TuiMouseEvent,
   type TuiMouseEventResult,
   matchesKey,
   truncateToWidth,
   visibleWidth,
-  wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { bright } from "./beat.ts";
 import { BAR, type Hue, SEAT_HUES, bold, ink, inverse, pale } from "./colors.ts";
@@ -20,7 +18,7 @@ import { type Exchange, type Turn, latest } from "./exchange.ts";
 import { CROSS, FRAME, frame, onCross, pill, thumbStyle } from "./frame.ts";
 import { Scroll } from "./scroll.ts";
 import { clean } from "./talk.ts";
-import { MARKDOWN, STATES, marked, named } from "./text.ts";
+import { STATES, markdown, marked, named, wrapped } from "./text.ts";
 
 /** The least width of a card. With room for two there are two beside each other. */
 const LEAST = 42;
@@ -99,14 +97,14 @@ function markOf({ kind, verdict }: Turn, role: Exchange["agent"]["role"]): strin
   return ink(hue ?? "grey")("· ");
 }
 
-/** Draws one turn in a few lines. */
-function short(turn: Turn, role: Exchange["agent"]["role"], width: number): string[] {
+/** Draws one turn of an agent in a few lines. */
+function short(turn: Turn, { role, folder }: Exchange["agent"], width: number): string[] {
   // Two lines of the text are drawn, so there is no need to wrap all of a long one.
   const start = turn.text.slice(0, width * (LINES + 1));
   // There is no room to draw Markdown, and its marks only disturb. In a command they mean something else.
   const words = turn.kind === "order" || turn.kind === "report" ? start.replace(/\*\*|`|^#+ /gm, "") : start;
   const text = words.replace(/\s+/g, " ");
-  const lines = marked(markOf(turn, role), turn.kind === "event" ? grey(text) : text, width);
+  const lines = marked(markOf(turn, role), turn.kind === "event" ? grey(text) : text, width, folder);
   if (lines.length <= LINES) return lines;
   return [...lines.slice(0, LINES - 1), `${truncateToWidth(lines[LINES - 1]!, width - 1, "")}${grey("…")}`];
 }
@@ -123,7 +121,7 @@ const filled = (lines: string[], height: number) => [...lines, ...Array<string>(
 
 /** Draws what stands on the card of an agent, inside of its frame. */
 function face({ agent, turns }: Exchange, width: number): string[] {
-  const said = latest(turns).flatMap((turn) => short(turn, agent.role, width));
+  const said = latest(turns).flatMap((turn) => short(turn, agent, width));
   return [truncateToWidth(bold(clean(agent.title).replace(/\s+/g, " ")), width, "…"), ...(said.length ? ["", ...said] : [])];
 }
 
@@ -329,7 +327,7 @@ export class AgentWindow implements Component, Focusable {
   #draw(width: number): string[] {
     const { agent, turns } = this.#exchange;
     const { role, task } = agent;
-    const lines = wrapTextWithAnsi(grey(clean(`${role} · ${agent.model} · ${agent.folder}`)), width);
+    const lines = wrapped(grey(clean(`${role} · ${agent.model} · ${agent.folder}`)), width);
     let before: Turn["kind"] | undefined;
     for (const turn of turns) {
       const { kind, text, facts = [], verdict, word } = turn;
@@ -337,12 +335,12 @@ export class AgentWindow implements Component, Focusable {
       // Questions and events stand close together, as the steps of the conversation do.
       if (!small || before === undefined || before === "order" || before === "report") lines.push("");
       const said = word ? ` ${ink(verdict ? VERDICTS[verdict] : "yellow")(word)}` : "";
-      if (small) lines.push(...marked(markOf(turn, role), `${kind === "event" ? grey(text) : text}${said}`, width));
+      if (small) lines.push(...marked(markOf(turn, role), `${kind === "event" ? grey(text) : text}${said}`, width, agent.folder));
       else {
         const who = kind === "order" ? ink("violet")(`Commander to ${task}`) : ink(SEAT_HUES[role])(`${task} to the commander`);
         lines.push(truncateToWidth(`${bold(who)}${said}`, width));
-        lines.push(...new Markdown(text, BAR, 0, MARKDOWN).render(width));
-        lines.push(...facts.flatMap((fact) => marked(" ".repeat(BAR), grey(fact), width)));
+        lines.push(...markdown(text, BAR, width, agent.folder));
+        lines.push(...facts.flatMap((fact) => marked(" ".repeat(BAR), grey(fact), width, agent.folder)));
       }
       before = kind;
     }

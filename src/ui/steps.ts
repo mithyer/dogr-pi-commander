@@ -11,10 +11,11 @@ import {
   type TuiMouseEvent,
   type TuiMouseEventResult,
   visibleWidth,
-  wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { type Hue, bold, ink, inverse } from "./colors.ts";
 import { CROSS, FRAME, buttonText, frame, onCross } from "./frame.ts";
+import { linked } from "./links.ts";
+import { wrapped } from "./text.ts";
 
 /** How a notice of the window is drawn. */
 export type NoticeTone = "info" | "error";
@@ -211,7 +212,7 @@ export abstract class Steps implements Component, Focusable {
     const write = (text: string) => {
       // What goes on in the next line stays under the first.
       const indent = visibleWidth(text) > inner ? /^ */.exec(text)![0] : "";
-      lines.push(...(visibleWidth(text) > inner ? wrapTextWithAnsi(text.slice(indent.length), Math.max(1, inner - indent.length)).map((line) => indent + line) : [text]));
+      lines.push(...(visibleWidth(text) > inner ? wrapped(text.slice(indent.length), Math.max(1, inner - indent.length)).map((line) => indent + line) : [linked(text)]));
     };
     rows.forEach((row, index) => {
       if (index === fixed) this.#fixed = lines.length;

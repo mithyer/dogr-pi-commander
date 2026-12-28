@@ -10,14 +10,13 @@ import {
   type TuiMouseEvent,
   type TuiMouseEventResult,
   visibleWidth,
-  wrapTextWithAnsi,
 } from "@earendil-works/pi-tui";
 import { type Answer, type Asked, type Option, answersText } from "../questions.ts";
 import { Buttons } from "./buttons.ts";
 import { type Hue, bold, green, grey, ink, red, yellow } from "./colors.ts";
 import { CROSS, FRAME, frame, onCross, pill } from "./frame.ts";
 import { Scroll } from "./scroll.ts";
-import { marked } from "./text.ts";
+import { marked, wrapped } from "./text.ts";
 
 /** How long a form that opened by itself ignores keys and clicks, in milliseconds: somebody who was typing must not answer by accident. */
 const ARM_AFTER = 500;
@@ -149,7 +148,7 @@ export class Form implements Component, Focusable {
     this.#buttons.hues = [this.#pages.some(isAnswered) ? "green" : undefined];
     this.#buttons.chosen = !page || page.row > page.asked.options.length ? 0 : -1;
     const buttons = this.#buttons.render(inner);
-    const counts = this.counts === undefined ? [] : wrapTextWithAnsi(yellow(this.counts), inner);
+    const counts = this.counts === undefined ? [] : wrapped(yellow(this.counts), inner);
     // All pages get the height of the longest, so that the window stands still. Besides the text there are the two edges and an empty line.
     const room = Math.max(1, Math.min(Math.max(...bodies.map(({ lines }) => lines.length)), this.#height() - head.length - counts.length - buttons.length - 3));
     const scroll = page?.scroll ?? this.#end;
@@ -356,8 +355,8 @@ function show(scroll: Scroll, zone: { from: number; to: number } | undefined, fi
 /** Draws a question with its options and the line for an own answer. */
 function bodyOf(page: Page, width: number): Body {
   const { question, background, several, options } = page.asked;
-  const lines = wrapTextWithAnsi(bold(question), width);
-  if (background) lines.push(...wrapTextWithAnsi(background, width));
+  const lines = wrapped(bold(question), width);
+  if (background) lines.push(...wrapped(background, width));
   if (several) lines.push(grey("Several can be chosen."));
   lines.push("");
   const zones: Body["zones"] = [];
@@ -375,7 +374,7 @@ function bodyOf(page: Page, width: number): Body {
     // A label must be read whole. One that does not fit into the edge stands below it.
     const fits = visibleWidth(mark + label) + (end ? visibleWidth(end) + 3 : 0) <= width - 6;
     const inner = Math.max(1, width - FRAME);
-    const text = [...(fits ? [] : wrapTextWithAnsi(name, inner)), ...content(inner)];
+    const text = [...(fits ? [] : wrapped(name, inner)), ...content(inner)];
     add(frame(hue, text, width, { title: fits ? mark + name : mark.trimEnd(), end, heavy: on }));
   };
   options.forEach((option, at) =>
@@ -397,5 +396,5 @@ function contentOf({ what, pros, cons, recommended }: Option, width: number): st
         return `${left}${" ".repeat(Math.max(0, half - visibleWidth(left)))} ${grey("│")} ${minus[at] ?? ""}`;
       })
     : [...plus, ...minus];
-  return [...wrapTextWithAnsi(what, width), ...points, ...(recommended ? marked(`${bold(ink("violet")("Advice"))}  `, recommended, width) : [])];
+  return [...wrapped(what, width), ...points, ...(recommended ? marked(`${bold(ink("violet")("Advice"))}  `, recommended, width) : [])];
 }
