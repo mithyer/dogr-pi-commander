@@ -296,8 +296,19 @@ export class Card implements Component {
   }
 }
 
+/** Several steps in a row, for which one line stands. */
+interface Fold {
+  /** The line that a click opens and closes. */
+  line: number;
+  /** The steps, the oldest first. */
+  steps: Call[];
+}
+
 /** The conversation, below the logo. */
+// TEST:ui.test.ts[transcript, steps]
 export class Transcript implements Component {
+  /** What scrolls it. */
+  readonly view: ScrollView;
   readonly #talk: Talk;
   /** Tells the height of the window. */
   readonly #rows: () => number;
@@ -305,11 +316,17 @@ export class Transcript implements Component {
   readonly #beside: () => boolean;
   /** The lines of each entry, for the text and width they were made from. */
   #drawn = new WeakMap<Entry, { of: string; lines: readonly string[] }>();
+  /** Steps in a row that the user opened, each named by one of them: more can follow while the commander works. */
+  #opened = new WeakSet<Entry>();
+  /** Where the steps in a row were drawn, and how high and wide everything was. */
+  #folds: Fold[] = [];
+  #size = { height: 0, width: 1 };
 
   constructor(talk: Talk, rows: () => number, beside: () => boolean) {
     this.#talk = talk;
     this.#rows = rows;
     this.#beside = beside;
+    this.view = new ScrollView(this, { follow: "end", primary: true, scrollbar: "auto", scrollbarThumbStyle: thumbStyle });
   }
 
   render(width: number): string[] {
@@ -317,21 +334,53 @@ export class Transcript implements Component {
     const margin = " ".repeat(BAR);
     const lines = logo(this.#talk.about, inner, this.#rows(), isAppleTerminalSession()).map((line) => margin + line);
     let before: Entry | undefined;
-    for (const entry of this.#beside() ? this.#talk.entries.filter((each) => !isBeside(each)) : this.#talk.entries) {
+    const shown = this.#beside() ? this.#talk.entries.filter((each) => !isBeside(each)) : this.#talk.entries;
+    this.#folds = [];
+    for (let at = 0; at < shown.length; ) {
+      const entry = shown[at]!;
       // As in pi there is an empty line before everything; only the short steps stay together.
       if (!(before && isStep(before) && isStep(entry))) lines.push("");
-      lines.push(...this.#entry(entry, width));
+      const steps: Call[] = [];
+      for (let next = shown[at]; next && isCall(next); next = shown[at + steps.length]) steps.push(next);
+      if (steps.length > 1) {
+        const open = steps.some((step) => this.#opened.has(step));
+        this.#folds.push({ line: lines.length, steps });
+        lines.push(foldLine(steps, open, width));
+        if (open) lines.push(...this.#steps(steps, width));
+      } else lines.push(...this.#entry(entry, width));
+      at += Math.max(1, steps.length);
       before = entry;
     }
     if (!before) {
       const hint = "Say what you want to get done. The commander directs agents; it writes nothing itself.";
       lines.push("", ...marked(margin, grey(hint), width - BAR));
     }
+    this.#size = { height: lines.length, width };
     return lines;
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    if (event.type !== "click" || event.button !== "left") return undefined;
+    const fold = this.#folds.find(({ line }) => line === event.y);
+    if (!fold) return undefined;
+    const { line, steps } = fold;
+    if (steps.some((step) => this.#opened.has(step))) for (const step of steps) this.#opened.delete(step);
+    else {
+      this.#opened.add(steps[0]!);
+      const height = this.#size.height + this.#steps(steps, this.#size.width).length;
+      // The view stays at the end while something is added, which would push the line that was clicked out of it.
+      if (this.view.isFollowingEnd && line < height - this.view.viewportHeight) this.view.scrollTo(this.view.scrollTop, { disableFollow: true });
+    }
+    return { handled: true, render: true };
   }
 
   invalidate(): void {
     this.#drawn = new WeakMap();
+  }
+
+  /** Draws every one of some steps. */
+  #steps(steps: Call[], width: number): string[] {
+    return steps.flatMap((step) => this.#entry(step, width));
   }
 
   #entry(entry: Entry, width: number): readonly string[] {
@@ -346,6 +395,30 @@ export class Transcript implements Component {
 
 /** Tells whether an entry is one of the short steps, which are a single grey line each. */
 const isStep = (entry: Entry) => entry.kind === "line" && entry.tone === "info";
+
+/** A step that is a tool call of the commander. */
+type Call = Extract<Entry, { kind: "line" }>;
+
+/** Tells whether a step is a tool call. What the user decided and what the program tells is never folded away. */
+const isCall = (entry: Entry): entry is Call => entry.kind === "line" && entry.tone === "info" && !entry.notice;
+
+/**
+ * Draws the line that stands for several steps in a row.
+ *
+ * @param steps - the steps
+ * @param open - whether they are shown below it
+ * @param width - the columns there are
+ * @returns how many there are and, while they are hidden, which: each text once, behind how often it is there, which a narrow window
+ *   would cut off otherwise
+ */
+// TEST:ui.test.ts[steps]
+function foldLine(steps: Call[], open: boolean, width: number): string {
+  const count = new Map<string, number>();
+  for (const { text } of steps) count.set(text, (count.get(text) ?? 0) + 1);
+  const texts = [...count].map(([text, times]) => (times > 1 ? `${times}× ${text}` : text)).join(", ");
+  const line = grey(`${open ? "▾" : "▸"} ${steps.length} steps`) + (open ? "" : named(`: ${texts.replaceAll("\n", " ")}`, grey));
+  return truncateToWidth(line, Math.max(1, width - BAR), grey("…"));
+}
 
 /**
  * Draws one entry of the conversation. As in pi, every text begins in the same column, whether it stands on a block, in a frame or on
@@ -746,12 +819,7 @@ export class Screen {
       keep();
     };
     this.#split = (width = terminal.columns) => this.#directed && width >= SPLIT_FROM;
-    const conversation = new ScrollView(new Transcript(talk, height, () => this.#wasSplit), {
-      follow: "end",
-      primary: true,
-      scrollbar: "auto",
-      scrollbarThumbStyle: thumbStyle,
-    });
+    const conversation = new Transcript(talk, height, () => this.#wasSplit).view;
     const split = (width: number) => {
       const now = this.#split(width);
       // The window changed its width. What depends on it is made anew, but not in the middle of a drawing.

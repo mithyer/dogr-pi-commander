@@ -8,7 +8,7 @@ import { basename, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import { type ProgramStatus, type Terminal, stripTerminalSequences } from "@earendil-works/pi-tui";
+import { type ProgramStatus, type Terminal, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { readSettings } from "../src/roles.ts";
 import { STOP_ALL } from "../src/launch.ts";
 import { type AskDocument, askFolder } from "../src/phone.ts";
@@ -1421,7 +1421,8 @@ test("transcript: every text begins in the same column, and only steps stand clo
   talk.entries = [
     { kind: "user", text: "text of the user" },
     line("text of a step", "info"),
-    line("text of another step", "info"),
+    // Two calls in a row would be one line.
+    { ...line("text of another step", "info"), notice: true },
     { kind: "commander", text: "text of the commander" },
     { kind: "news", text: "text of the news", sense: "good" },
     { kind: "news", text: "text of more news", sense: "bad" },
@@ -1439,6 +1440,79 @@ test("transcript: every text begins in the same column, and only steps stand clo
   setTerminalColors({ background: { r: 255, g: 255, b: 255 } });
   // Each block has an empty line of its own above and below its text.
   assert.deepEqual(gaps(), [0, 3, 1, 2, 3, 4, 3, 0]);
+});
+
+test("steps: several in a row are one line that a click opens and closes, and it stays in view", () => {
+  const talk = new Talk();
+  const call = (name: string, args: object = {}) => talk.apply({ type: "tool_execution_start", toolName: name, args });
+  const transcript = new Transcript(talk, () => 40, () => true);
+  /** Draws everything in a view of ten lines, as the window does, and returns the lines from the text of the user on. */
+  const lines = (width = 60) => {
+    const all = transcript.render(width).map(stripTerminalSequences);
+    transcript.view.updateLayout(all.length, 10, () => {});
+    return all.slice(all.findIndex((each) => each.includes("Go on.")) + 1).filter(Boolean);
+  };
+  /** Clicks the line that begins with a text. */
+  const click = (text: string) => {
+    const y = transcript.render(60).findIndex((each) => stripTerminalSequences(each).startsWith(text));
+    assert.ok(y >= 0, text);
+    return transcript.handleMouse({ type: "click", button: "left", x: 1, y } as any);
+  };
+  talk.said("Go on.");
+  call("space_status");
+  assert.deepEqual(lines(), ["› Looked at the space"], "one alone needs no line of its own");
+  for (let i = 0; i < 20; i++) {
+    call("task_report", { task: "c6" });
+    // The side with the agents shows it, so it does not part the others.
+    call("agent_answer", { task: "c6" });
+    call("ctx_search");
+  }
+  assert.deepEqual(lines(), ["▸ 41 steps: Looked at the space, 20× Reading the report o…"]);
+  assert.deepEqual(lines(100), ["▸ 41 steps: Looked at the space, 20× Reading the report of c6, 20× ctx search"]);
+  for (const width of [3, 12, 30]) assert.ok(visibleWidth(transcript.render(width).at(-1)!) <= width, `${width}`);
+
+  lines();
+  const { scrollTop } = transcript.view;
+  assert.equal(transcript.view.isFollowingEnd, true);
+  assert.ok(click("▸ 41 steps"));
+  const open = lines();
+  assert.deepEqual([open.length, ...open.slice(0, 3)], [42, "▾ 41 steps", "› Looked at the space", "› Reading the report of c6"]);
+  assert.deepEqual([transcript.view.scrollTop, transcript.view.isFollowingEnd], [scrollTop, false], "the clicked line stays where it was");
+  assert.equal(click("› Looked at the space"), undefined);
+  // It stays open while more comes in.
+  call("project_facts");
+  assert.deepEqual([lines()[0], lines().at(-1)], ["▾ 42 steps", "› Looked at the project"]);
+  assert.ok(click("▾ 42 steps"));
+  assert.equal(lines().length, 1);
+  assert.equal(transcript.view.isFollowingEnd, true, "closed, the view goes on with what is new");
+
+  // What the user has to see is not folded away, and parts the steps before and after it.
+  talk.apply({ type: "tool_execution_end", toolName: "project_facts", isError: true, result: { content: [{ type: "text", text: "Made-up failure" }] } });
+  call("ctx_search");
+  talk.note("New branch: Yes", "info");
+  call("project_facts");
+  call("project_facts");
+  assert.deepEqual(lines().slice(1), ["  Made-up failure", "› ctx search", "› New branch: Yes", "▸ 2 steps: 2× Looked at the project"]);
+  click("▸ 2 steps");
+  assert.equal(lines()[0]!.slice(0, 10), "▸ 42 steps", "only the clicked ones open");
+  assert.equal(transcript.view.isFollowingEnd, true, "a short list leaves its line in view");
+});
+
+test("steps: a click in the window opens them", async (t) => {
+  const { terminal, told, write } = open(t);
+  await until(() => told().length > 1, "pi listens");
+  write("look around");
+  await until(() => terminal.text.includes("▸ 48 steps: 24× Reading the report of c6, 24× ctx search"), "one line stands for them");
+  assert.ok(!terminal.text.includes("› ctx search"));
+  /** Clicks once into every line above the box; only one of them has something to click. */
+  const click = () => {
+    terminal.written = "";
+    for (let y = 1; y <= 22; y++) for (const end of ["M", "m"]) terminal.press(`\x1b[<0;5;${y}${end}`);
+  };
+  click();
+  await until(() => /▾ 48 steps[^]*› Reading the report of c6[^]*› ctx search/.test(terminal.text), "they are shown below their line");
+  click();
+  await until(() => terminal.text.includes("▸ 48 steps"), "they are folded again");
 });
 
 test("update line: the button stands behind the text, and a click finds it at every width", () => {

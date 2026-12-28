@@ -71,6 +71,12 @@ process.stdin.on("data", (piece) => {
     else if (record.type === "extension_ui_response") say("Thank you.");
     else if (record.type === "prompt" && record.message === "ask") {
       card();
+    } else if (record.type === "prompt" && record.message === "look around") {
+      for (let i = 0; i < 24; i++) {
+        send({ type: "tool_execution_start", toolName: "task_report", args: { task: "c6" } });
+        send({ type: "tool_execution_start", toolName: "ctx_search", args: {} });
+      }
+      send({ type: "agent_settled" });
     } else if (record.type === "prompt" && record.message === "ask as plugin") {
       card("New branch", true);
     } else if (record.type === "prompt" && record.message === "ask as plugin after a mark") {
