@@ -14,7 +14,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { bright } from "./beat.ts";
 import { BAR, type Hue, SEAT_HUES, bold, ink, inverse, pale } from "./colors.ts";
-import { type Exchange, type Turn, latest } from "./exchange.ts";
+import { type Exchange, type Glance, type Turn, glance } from "./exchange.ts";
 import { CROSS, FRAME, frame, onCross, pill, thumbStyle } from "./frame.ts";
 import { Scroll } from "./scroll.ts";
 import { clean } from "./talk.ts";
@@ -29,8 +29,11 @@ const GAP = 1;
 /** How many lines of text the floating window has room for at least, where the terminal is high enough. */
 const LOWEST = 12;
 
-/** How many lines of a text a card shows. */
-const LINES = 2;
+/** How many lines a card has inside of its frame, where the window is high enough, and how many at least. */
+const [CARD, LOW_CARD] = [14, 7];
+
+/** How many lines of a text a card shows: of the last round, and of those before. */
+const [LINES, EARLIER_LINES] = [4, 2];
 
 const grey = ink("grey");
 
@@ -97,16 +100,24 @@ function markOf({ kind, verdict }: Turn, role: Exchange["agent"]["role"]): strin
   return ink(hue ?? "grey")("· ");
 }
 
-/** Draws one turn of an agent in a few lines. */
-function short(turn: Turn, { role, folder }: Exchange["agent"], width: number): string[] {
-  // Two lines of the text are drawn, so there is no need to wrap all of a long one.
-  const start = turn.text.slice(0, width * (LINES + 1));
+/**
+ * Draws one turn of an agent in a few lines.
+ *
+ * @param turn - the turn
+ * @param agent - the agent
+ * @param width - the columns there are
+ * @param most - the most lines
+ * @param style - draws the text
+ * @returns the lines; the last one ends with a mark when there was more
+ */
+function short(turn: Turn, { role, folder }: Exchange["agent"], width: number, most: number, style = (text: string) => text): string[] {
+  // Only a few lines of the text are drawn, so there is no need to wrap all of a long one.
+  const start = (turn.gist ?? turn.text).slice(0, width * (most + 1));
   // There is no room to draw Markdown, and its marks only disturb. In a command they mean something else.
   const words = turn.kind === "order" || turn.kind === "report" ? start.replace(/\*\*|`|^#+ /gm, "") : start;
-  const text = words.replace(/\s+/g, " ");
-  const lines = marked(markOf(turn, role), turn.kind === "event" ? grey(text) : text, width, folder);
-  if (lines.length <= LINES) return lines;
-  return [...lines.slice(0, LINES - 1), `${truncateToWidth(lines[LINES - 1]!, width - 1, "")}${grey("…")}`];
+  const lines = marked(markOf(turn, role), style(words.replace(/\s+/g, " ")), width, folder);
+  if (lines.length <= most) return lines;
+  return [...lines.slice(0, most - 1), `${truncateToWidth(lines[most - 1]!, width - 1, "")}${grey("…")}`];
 }
 
 /** Gives a component the wheel of its own view. Otherwise the conversation would scroll on when this side is at its end. */
@@ -119,10 +130,60 @@ function wheel(view: ScrollView, event: TuiMouseEvent): TuiMouseEventResult | un
 /** Fills up lines with empty ones, so that the wheel is taken wherever the pointer is. */
 const filled = (lines: string[], height: number) => [...lines, ...Array<string>(Math.max(0, height - lines.length)).fill("")];
 
-/** Draws what stands on the card of an agent, inside of its frame. */
-function face({ agent, turns }: Exchange, width: number): string[] {
-  const said = latest(turns).flatMap((turn) => short(turn, agent, width));
-  return [truncateToWidth(bold(clean(agent.title).replace(/\s+/g, " ")), width, "…"), ...(said.length ? ["", ...said] : [])];
+/** Writes how long something took, such as "12 min". */
+function lasted(time: number): string {
+  const minutes = Math.floor(Math.max(0, time) / 60_000);
+  if (minutes < 60) return minutes ? `${minutes} min` : "under 1 min";
+  return `${Math.floor(minutes / 60)} h${minutes % 60 ? ` ${minutes % 60} min` : ""}`;
+}
+
+/** Writes when something happened: the time, and the day in front of it when that was not today. */
+function clockOf(time: number): string {
+  const [then, now] = [new Date(time), new Date()];
+  const clock = [then.getHours(), then.getMinutes()].map((part) => String(part).padStart(2, "0")).join(":");
+  return then.toDateString() === now.toDateString() ? clock : `${then.toDateString().slice(4, 10)} ${clock}`;
+}
+
+/** Writes how long the last round takes, or when it ended and how long it took, with what came of it. No part is cut into two lines. */
+function outcomeLines({ began, ended, counts }: Glance, atWork: boolean, width: number): string[] {
+  const took = began === undefined ? undefined : lasted((ended ?? Date.now()) - began);
+  const times = ended !== undefined ? [clockOf(ended), ...(took ? [`took ${took}`] : [])] : atWork && took ? [`for ${took}`] : [];
+  const lines: string[] = [];
+  for (const part of [...times, ...counts]) {
+    const longer = `${lines.at(-1)} · ${part}`;
+    if (lines.length && visibleWidth(longer) <= width) lines[lines.length - 1] = longer;
+    else lines.push(part);
+  }
+  return lines.map((line) => grey(truncateToWidth(line, width, "…")));
+}
+
+/**
+ * Draws what stands on the card of an agent, inside of its frame: the name of its work, how long and what came of it, and then what was
+ * said, the newest first. The rounds before get the lines that are left.
+ *
+ * @param exchange - the agent and what was said
+ * @param width - the columns there are
+ * @param height - the most lines
+ * @returns the lines
+ */
+// TEST:agents.test.ts[card]
+function face({ agent, turns }: Exchange, width: number, height: number): string[] {
+  const seen = glance(turns);
+  const lines = [
+    truncateToWidth(bold(clean(agent.title).replace(/\s+/g, " ")), width, "…"),
+    ...outcomeLines(seen, agent.state === "working", width),
+  ];
+  /** Adds turns as long as there is room, with an empty line in front of them. */
+  const add = (some: Turn[], most: number, style?: (text: string) => string) => {
+    if (some.length && height - lines.length >= 2) lines.push("");
+    for (const turn of some) {
+      const room = Math.min(most, height - lines.length);
+      if (room > 0) lines.push(...short(turn, agent, width, room, style));
+    }
+  };
+  add(seen.round, LINES);
+  add(seen.earlier, EARLIER_LINES, grey);
+  return lines.slice(0, height);
 }
 
 /** The cards of all agents. */
@@ -161,10 +222,12 @@ export class AgentCards implements Component, Focusable {
   }
 
   render(width: number): string[] {
-    // Only the state of an agent at work changes with the time.
+    // Only an agent at work changes with the time: its state blinks, and its minutes are counted.
     const beat = this.#exchanges.some(works) && bright();
-    const of = JSON.stringify([width, this.focused, this.#chosen, beat]);
-    if (this.#drawn?.of !== of) this.#drawn = { of, lines: this.#draw(width) };
+    const minute = this.#exchanges.some(({ agent }) => agent.state === "working") && Math.floor(Date.now() / 60_000);
+    const height = Math.max(LOW_CARD, Math.min(CARD, this.#height() - 4));
+    const of = JSON.stringify([width, height, this.focused, this.#chosen, beat, minute]);
+    if (this.#drawn?.of !== of) this.#drawn = { of, lines: this.#draw(width, height) };
     return filled(this.#drawn.lines, this.#height());
   }
 
@@ -183,7 +246,8 @@ export class AgentCards implements Component, Focusable {
     this.#chosen = task;
   }
 
-  #draw(width: number): string[] {
+  /** Draws all cards, each with this many lines inside of its frame: of one height, they do not jump when something is said. */
+  #draw(width: number, height: number): string[] {
     // The scroll bar covers the last column.
     const inner = Math.max(1, width - 1);
     const live = this.#exchanges.filter(({ agent }) => agent.state !== "gone");
@@ -199,15 +263,12 @@ export class AgentCards implements Component, Focusable {
     for (let at = 0; at < live.length; at += columns) {
       const row = live.slice(at, at + columns);
       if (lines.length) lines.push("");
-      const faces = row.map((exchange) => face(exchange, Math.max(1, size - FRAME)));
-      // Those beside each other are of one height.
-      const height = Math.max(...faces.map((each) => each.length));
-      const cards = row.map((exchange, i) => {
+      const cards = row.map((exchange) => {
         const { task, role, model } = exchange.agent;
         const { hue } = stateOf(exchange);
         const title = `${named(task)} ${grey(`${role} · ${clean(model.slice(model.indexOf("/") + 1))}`)}`;
         const parts = { title, end: badge(exchange), heavy: stands(task) };
-        return frame(hue, filled(faces[i]!, height), size, parts);
+        return frame(hue, filled(face(exchange, Math.max(1, size - FRAME), height), height), size, parts);
       });
       row.forEach(({ agent: { task } }, i) => {
         const from = i * (size + GAP);
@@ -339,6 +400,8 @@ export class AgentWindow implements Component, Focusable {
       else {
         const who = kind === "order" ? ink("violet")(`Commander to ${task}`) : ink(SEAT_HUES[role])(`${task} to the commander`);
         lines.push(truncateToWidth(`${bold(who)}${said}`, width));
+        // The sentence for the user stands in front of the whole text, which is mostly in another language.
+        if (turn.gist) lines.push(...marked(" ".repeat(BAR), bold(turn.gist), width, agent.folder), "");
         lines.push(...markdown(text, BAR, width, agent.folder));
         lines.push(...facts.flatMap((fact) => marked(" ".repeat(BAR), grey(fact), width, agent.folder)));
       }

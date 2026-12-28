@@ -12,7 +12,7 @@ import { failureOf, useModel } from "../src/recovery.ts";
 import type { Choice } from "../src/roles.ts";
 import { purposeIn } from "../src/purpose.ts";
 import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, headCommit, hold, movedSince, ownFiles, snapshot } from "../src/snapshot.ts";
-import { type Answer, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder, owesReport } from "../src/tasks.ts";
+import { type Answer, type Order, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder, owesReport } from "../src/tasks.ts";
 import { useVersion } from "../src/version.ts";
 import { neededSoon } from "../src/warm.ts";
 import { oneLine } from "../src/world.ts";
@@ -68,6 +68,12 @@ const REPORT_PARAMETERS = {
   type: "object",
   properties: {
     outcome: OUTCOME,
+    gist: {
+      type: "string",
+      description:
+        "The result for the user, who reads only this: one short sentence in the language of the user, at most 80 columns (40 Chinese " +
+        "characters), in words that need no knowledge of the code. With the outcome question it is what has to be decided",
+    },
     summary: { type: "string", description: "What you did, what does not fit, or why it failed. Say plainly what is not done or not checked." },
     question: { type: "string", description: "The question, with the choices you see. Only for the outcome question." },
     commits: { type: "array", items: { type: "string" }, description: "The commits you made" },
@@ -83,7 +89,7 @@ const REPORT_PARAMETERS = {
     },
     files: { type: "array", items: { type: "string" }, description: "Files somebody should read" },
   },
-  required: ["outcome", "summary"],
+  required: ["outcome", "gist", "summary"],
   additionalProperties: false,
 };
 
@@ -331,10 +337,9 @@ export default function worker(pi: ExtensionAPI): void {
    * stays one message, it cannot mix with what the user is typing, and pi tells the two apart.
    *
    * @param ctx - the context of the event
-   * @param text - the instruction
-   * @param models - the models of the task from now on, when the user set others
+   * @param order - the instruction, with the models of the task from now on when the user set others
    */
-  const instruct = async (ctx: ExtensionContext, text: string, models?: Choice[]): Promise<void> => {
+  const instruct = async (ctx: ExtensionContext, { text = "", gist, models }: Order): Promise<void> => {
     // A run that is going on ends with the model it has.
     coming = models ?? coming;
     // Into a run of the commander the text is steered; a new run has to be waited for.
@@ -354,7 +359,9 @@ export default function worker(pi: ExtensionAPI): void {
     begin("commander");
     if (fresh) lookBefore();
     if (fresh) starting = Date.now() + START_WAIT;
-    pi.sendUserMessage(`${FROM_COMMANDER}\n${text}`, { deliverAs: "steer" });
+    // The instruction is mostly English. This line alone tells the agent which language the user reads.
+    const shown = gist ? `\n\nThe user sees this instruction as ${JSON.stringify(gist)}. Write \`gist\` of your report in that language.` : "";
+    pi.sendUserMessage(`${FROM_COMMANDER}\n${text}${shown}`, { deliverAs: "steer" });
   };
 
   /** Takes the orders that were not taken yet. The log says which, so an order is never carried out twice. */
@@ -397,7 +404,7 @@ export default function worker(pi: ExtensionAPI): void {
         if (dropped) rest("stopped");
       } else {
         // One at a time: the next one has to know whether the run of this one began.
-        void instruct(ctx, order.text ?? "", order.models);
+        void instruct(ctx, order);
         return;
       }
     }

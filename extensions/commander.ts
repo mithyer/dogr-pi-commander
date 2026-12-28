@@ -989,6 +989,13 @@ export default function commander(pi: ExtensionAPI): void {
   const card = {
     saw: { type: "string", description: "What you see that makes this step needed, for the user: one or two plain sentences in their language" },
     plan: { type: "string", description: "Who gets what now and why, for the user: one or two plain sentences in their language" },
+    gist: {
+      type: "string",
+      description:
+        "What the agent works on from now on, for the user: one short sentence in their language, at most 80 columns (40 Chinese " +
+        "characters), in words that need no knowledge of the code. It stands on the card of the agent, so leave out its name, why it is " +
+        "needed, and commits. After a hint say what it still works on",
+    },
   };
 
   tool(
@@ -1114,7 +1121,7 @@ export default function commander(pi: ExtensionAPI): void {
       // Read this late, because the user may just have had something committed.
       const git = await scope.folderFacts(folder);
       const agent = await crew.start({
-        ...{ role, title, instruction, folder, models, limits },
+        ...{ role, title, instruction, folder, models, limits, gist: params.gist },
         ...(params.model ? {} : { set }),
         ...(tree ? { space: tree.space } : {}),
         ...(project ? { around: project } : {}),
@@ -1387,7 +1394,7 @@ export default function commander(pi: ExtensionAPI): void {
       if (!wentOn) return "Not sent: the user wants to stop after these failures. Ask how to go on.";
       const others = othersFor(crew, ctx, agent);
       const models = others && "models" in others ? others : undefined;
-      await crew.send(params.task, params.instruction, params.title?.trim() || undefined, models);
+      await crew.send(params.task, params.instruction, { gist: params.gist, title: params.title?.trim() || undefined, others: models });
       wentOn();
       const goes = models ? ` The user set other models meanwhile: from this instruction on it uses ${models.models[0]!.model}.` : "";
       return `Sent to ${params.task}.${others && "stays" in others ? ` ${others.stays}` : goes} End your turn now; you are woken when it needs you.`;
@@ -1441,7 +1448,7 @@ export default function commander(pi: ExtensionAPI): void {
         return `Not opened: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
       }
       const now = await crew.reopen(agent.task, {
-        ...{ instruction: params.instruction, limits, ...(set ?? { models }) },
+        ...{ instruction: params.instruction, gist: params.gist, limits, ...(set ?? { models }) },
         ...(tree ? { space: tree.space } : {}),
         ...(params.title ? { title: params.title } : {}),
       });

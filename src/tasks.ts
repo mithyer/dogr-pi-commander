@@ -67,6 +67,8 @@ export interface Order {
   kind: "instruction" | "stop" | "end";
   /** The text of an instruction. */
   text?: string;
+  /** What the instruction comes to in one sentence, for the user and in their language; missing in those from before version 0.9.34. */
+  gist?: string;
   /** When an instruction was given, in milliseconds: a debugger that was asked after a coder's change counts as its check. */
   at?: number;
   /** The trees of a debugger's changes that this instruction asks a reviewer to check. */
@@ -118,6 +120,8 @@ export interface Report {
   outcome: "done" | "rejected" | "failed" | "question";
   /** What was done, what does not fit, or why it failed. */
   summary: string;
+  /** The same in one sentence, for the user and in their language; missing in reports from before version 0.9.34. */
+  gist?: string;
   /** The question, when the outcome is one. */
   question?: string;
   /** The commits it made. */

@@ -2,7 +2,7 @@
 
 import { type AgentFacts, factsOfTask } from "../crew.ts";
 import { type Note, type Order, type Report, TaskFolder } from "../tasks.ts";
-import { clean, outcomeWord } from "./talk.ts";
+import { clean, oneLine, outcomeWord } from "./talk.ts";
 
 /** One thing that went from one to the other, or that happened between them. */
 export interface Turn {
@@ -12,6 +12,12 @@ export interface Turn {
   kind: "order" | "report" | "ask" | "event";
   /** The text, safe to draw. That of an instruction and of a report is Markdown. */
   text: string;
+  /** What an instruction or a report comes to, in one sentence for the user. */
+  gist?: string;
+  /** What can be counted of a report or of a change of files, in a few words each, such as "2 commits". */
+  counts?: string[];
+  /** When it happened, in milliseconds. For an instruction it is when the agent took it. */
+  at?: number;
   /** What a report lists besides: its checks, commits and files. */
   facts?: string[];
   /** For a report whether the work is done, for a question whether the call may run. Nothing while a question is open. */
@@ -36,6 +42,12 @@ const RESTS: Partial<Record<string, string>> = {
   unreported: "Stopped after you typed, without a report",
 };
 
+/** What is said when a closed agent is there again. */
+const REOPENED = "Opened again";
+
+/** The word about a question that nobody answered yet. */
+const WAITS = "waits for the commander";
+
 /** Who answered a question, for the user. */
 const ANSWERED: Record<Extract<Note, { kind: "answered" }>["by"], string> = {
   commander: "by the commander",
@@ -43,9 +55,24 @@ const ANSWERED: Record<Extract<Note, { kind: "answered" }>["by"], string> = {
   nobody: "because nobody answered",
 };
 
+/** Writes a number with its word, such as "1 file" or "3 files". */
+const count = (number: number, word: string) => `${number} ${word}${number === 1 ? "" : "s"}`;
+
+/** Gives the sentence for the user as a part of a turn. A model wrote it, so it may be missing or hold more than a line. */
+const gistOf = (gist: unknown): { gist?: string } => {
+  const line = oneLine(gist);
+  return line ? { gist: line } : {};
+};
+
 /** Makes a turn of a report. An agent wrote it, so none of its lists can be trusted to be one. */
-function reported({ outcome, summary, question, checks, commits, files }: Report): Turn {
+function reported({ outcome, summary, gist, question, checks, commits, files }: Report, at: number): Turn {
   const list = <T>(of: T[] | undefined): T[] => (Array.isArray(of) ? of : []);
+  const [ran, passed] = [list(checks).length, list(checks).filter((check) => check?.passed).length];
+  const counts = [
+    ...(list(commits).length ? [count(list(commits).length, "commit")] : []),
+    // Not how many failed: a debugger breaks the program on purpose to see a test fail, and that is no bad sign.
+    ...(ran ? [`${passed < ran ? `${passed} of ` : ""}${count(ran, "check")} passed`] : []),
+  ];
   const facts = [
     ...list(checks).map((check) => `${check?.passed ? "Passed" : "Failed"}: ${clean(check?.command)}`),
     ...(list(commits).length ? [`Commits: ${list(commits).map(clean).join(", ")}`] : []),
@@ -55,7 +82,10 @@ function reported({ outcome, summary, question, checks, commits, files }: Report
     kind: "report",
     // A question comes first: it is what somebody has to answer.
     text: [question, summary].map(clean).filter(Boolean).join("\n\n"),
+    ...gistOf(gist),
     ...(facts.length ? { facts } : {}),
+    ...(counts.length ? { counts } : {}),
+    at,
     verdict: outcome === "done" ? "good" : outcome === "failed" ? "bad" : "attention",
     word: outcomeWord(outcome),
   };
@@ -73,31 +103,31 @@ export function turnsOf(notes: Note[], orders: Order[]): Turn[] {
   const turns: Turn[] = [];
   /** The questions by their number, so that an answer finds its own. */
   const asked = new Map<number, Turn>();
-  const given = (order: Order | undefined, word?: string) => {
-    if (order?.kind === "instruction") turns.push({ kind: "order", text: clean(order.text), ...(word ? { word } : {}) });
+  const given = (order: Order | undefined, how: { word: string } | { at: number }) => {
+    if (order?.kind === "instruction") turns.push({ kind: "order", text: clean(order.text), ...gistOf(order.gist), ...how });
     else if (order?.kind === "stop") turns.push({ kind: "event", text: "The commander interrupted it" });
   };
   let taken = 0;
   for (const note of notes) {
     switch (note.kind) {
       case "took":
-        given(orders[note.order]);
+        given(orders[note.order], { at: note.at });
         taken = Math.max(taken, note.order + 1);
         break;
       case "reopened":
         // What it had not taken when it was closed is void.
-        for (const order of orders.slice(taken, note.orders)) if (order.kind === "instruction") given(order, "never taken");
+        for (const order of orders.slice(taken, note.orders)) if (order.kind === "instruction") given(order, { word: "never taken" });
         taken = Math.max(taken, note.orders);
         for (const turn of asked.values()) turn.word = "not answered";
         asked.clear();
-        turns.push({ kind: "event", text: "Opened again" });
+        turns.push({ kind: "event", text: REOPENED });
         break;
       case "report":
-        turns.push(reported(note.report));
+        turns.push(reported(note.report, note.at));
         break;
       case "ask": {
         const { id, tool, what } = note.question;
-        const turn: Turn = { kind: "ask", text: `${clean(tool)}: ${clean(what)}`, word: "waits for the commander" };
+        const turn: Turn = { kind: "ask", text: `${clean(tool)}: ${clean(what)}`, word: WAITS };
         turns.push(turn);
         asked.set(id, turn);
         break;
@@ -120,8 +150,8 @@ export function turnsOf(notes: Note[], orders: Order[]): Turn[] {
         const [added, removed] = note.lines ?? [0, 0];
         if (!note.files) turns.push({ kind: "event", text: "May have changed files; git could not tell" });
         else if (note.files.length) {
-          const count = `${note.files.length} file${note.files.length === 1 ? "" : "s"}`;
-          turns.push({ kind: "event", text: `Changed ${count}, +${added} -${removed}: ${note.files.map(clean).join(", ")}` });
+          const [files, lines] = [count(note.files.length, "file"), `+${added} -${removed}`];
+          turns.push({ kind: "event", text: `Changed ${files}, ${lines}: ${note.files.map(clean).join(", ")}`, counts: [`${files} ${lines}`] });
         }
         break;
       }
@@ -130,34 +160,61 @@ export function turnsOf(notes: Note[], orders: Order[]): Turn[] {
         for (const turn of asked.values()) turn.word = "not answered";
         asked.clear();
         const text = RESTS[note.why];
-        if (text) turns.push({ kind: "event", text: note.error ? `${text}: ${clean(note.error)}` : text, verdict: "bad" });
+        const at = note.at === undefined ? {} : { at: note.at };
+        if (text) turns.push({ kind: "event", text: note.error ? `${text}: ${clean(note.error)}` : text, verdict: "bad", ...at });
         break;
       }
     }
   }
-  for (const order of orders.slice(taken)) given(order, "not taken yet");
+  for (const order of orders.slice(taken)) given(order, { word: "not taken yet" });
   return turns;
 }
 
+/** What a small block shows of an agent. */
+export interface Glance {
+  /** The last round, the newest first: what the agent was asked and what it answered. */
+  round: Turn[];
+  /** The same of the rounds before. */
+  earlier: Turn[];
+  /** When the last round began, in milliseconds; missing when it did not or when that is not known. */
+  began?: number;
+  /** When it ended; missing while the agent works on it. */
+  ended?: number;
+  /** What came of the round, in a few words each. */
+  counts: string[];
+}
+
+/** Tells whether a turn ends the work on an instruction: a report, or that the agent came to rest without one. */
+const ends = ({ kind, verdict }: Turn) => kind === "report" || (kind === "event" && verdict !== undefined);
+
 /**
- * Picks what a small block shows: the last instruction and the newest of what followed. Answered questions are only counted, because
- * an agent can ask dozens of times.
+ * Picks what a small block shows. A question about a tool call is left out once it is answered, because an agent can ask dozens of times.
  *
  * @param turns - everything that was said
- * @returns at most four turns, from the oldest to the newest
+ * @returns the last round and those before it
  */
-// TEST:exchange.test.ts[latest]
-export function latest(turns: Turn[]): Turn[] {
-  const from = turns.findLastIndex((turn) => turn.kind === "order");
-  const round = turns.slice(from + 1);
-  const answered = round.filter((turn) => turn.kind === "ask" && turn.verdict);
-  const refused = answered.filter((turn) => turn.verdict === "bad").length;
-  const count = `Asked about ${answered.length} tool call${answered.length === 1 ? "" : "s"}${refused ? `, ${refused} refused` : ""}`;
-  return [
-    ...turns.slice(Math.max(0, from), from + 1),
-    ...(answered.length ? [{ kind: "event", text: count } as const] : []),
-    ...round.filter((turn) => !answered.includes(turn)).slice(-2),
-  ];
+// TEST:exchange.test.ts[glance]
+export function glance(turns: Turn[]): Glance {
+  // The commander can add something while the agent works, so a round may have several instructions. The first one begins it.
+  const last = turns.findLastIndex(({ kind }) => kind === "order");
+  // What a closed agent did not finish belongs to the rounds before, or its time would be counted, too.
+  const before = turns.slice(0, Math.max(0, last)).findLastIndex((turn) => ends(turn) || turn.text === REOPENED);
+  // The files that changed are noted after the report, so a round begins with its instruction and not right behind the last report.
+  const from = Math.max(0, turns.findIndex(({ kind }, at) => at > before && kind === "order"));
+  const round = turns.slice(from);
+  const began = round[0]?.kind === "order" ? round[0].at : undefined;
+  const end = round.findLast(ends);
+  /** Leaves out that a model failed or that the agent was interrupted when it went on afterwards. */
+  const said = (some: Turn[]) =>
+    some.filter((turn) => turn.kind === "order" || turn.kind === "report" || turn === end || (turn.kind === "ask" && turn.word === WAITS)).reverse();
+  // The lines that changed are noted after the report but come first: they are what was done.
+  const changed = round.findLast(({ kind, counts }) => kind === "event" && counts);
+  return {
+    ...{ round: said(round), earlier: said(turns.slice(0, from)) },
+    ...(began === undefined ? {} : { began }),
+    ...(end?.at === undefined ? {} : { ended: end.at }),
+    counts: [...(changed?.counts ?? []), ...(end?.counts ?? [])],
+  };
 }
 
 /** How urgent an agent is for the user: one that asks, then those at work, then those that rest, then those that are gone. */

@@ -241,10 +241,19 @@ after `/stop` no model was asked.
 **The agents beside the conversation** (owner's decision of 2026-12-25). The user asked for the conversation at the left and, at the
 right, a card for each agent with what the commander and it said to each other; a click opens a floating window.
 
-- A card has a frame in the color of its state, with the agent, its role and its model at the left and the state at the right. It shows the
-  title, the last instruction and the newest two of what followed: a report, an open question, a change of files or of the model.
-  Answered questions are only counted, because an agent can ask dozens of times. Showing everything in every card was turned down because
-  one agent would fill the side, and cards that scroll by themselves because two wheels inside each other get in each other's way.
+- A card has a frame in the color of its state, with the agent, its role and its model at the left and the state at the right. It has 14
+  lines inside, fewer in a low window (asked, 2026-12-28: twice as high, the newest first). They show the title; how long the agent works,
+  or when it was done and how long it took; the changed files, commits and passed checks; then the last round, the newest first: an open
+  question, the report, the instruction. The rounds before follow in grey as far as there is room. Showing everything in every card was
+  turned down because one agent would fill the side, and cards that scroll by themselves because two wheels inside each other get in each
+  other's way.
+- An instruction and a report stand there as one sentence for the user (`gist`, asked on 2026-12-28), because their texts are thousands of
+  characters long, mostly English, and begin with what the other side needs to know. Whoever writes the text writes the sentence with it: the
+  commander in `agent_start`, `agent_send` and `agent_reopen`, the agent in `report`. So no model is called only for that. The agent learns
+  the language of the user from the sentence of its instruction. Without one, as in tasks from before 0.9.34, the beginning of the text
+  stands there. The floating window shows the sentence above the whole text.
+- How many checks failed is not said: a debugger breaks the program on purpose to see a test fail, and beside "done" that looked like a
+  mistake. That a model failed is said only while nothing came after it.
 - A click, or Ctrl+T with the arrows and Enter, opens a floating window with everything of that agent. It begins at the end and follows it
   until the user scrolls up; the left and right arrows lead to the other agents. Escape, its cross or a click beside it closes it.
 - The line between the two sides is dragged with the mouse. Each side keeps at least 36 columns, and two clicks bring the line back. Its

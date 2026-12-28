@@ -215,6 +215,8 @@ export interface StartWanted {
   title: string;
   /** What the agent is told to do. */
   instruction: string;
+  /** The same in one sentence, for the user. */
+  gist?: string;
   /** The folder it works in. */
   folder: string;
   /** The folder of the commander, when the other one is a submodule of it. */
@@ -237,6 +239,8 @@ export interface StartWanted {
 export interface ReopenWanted {
   /** The first instruction. */
   instruction: string;
+  /** The same in one sentence, for the user. */
+  gist?: string;
   /** The space of the worktree it works in; left out for the home space. */
   space?: string;
   /** The models of its task that can be used now, in their order; at least one. */
@@ -468,18 +472,19 @@ export class Crew {
   // TEST:crew.test.ts[start, broken start, reopen]
   async #bringUp(
     kept: TaskFolder,
-    wanted: Pick<StartWanted, "role" | "folder" | "space" | "models">,
+    wanted: Pick<StartWanted, "role" | "folder" | "space" | "models" | "gist">,
     brief: { text: string; reviews?: string[] },
     plugins: string[],
     bridge?: Bridge,
     session?: string,
   ): Promise<AgentFacts> {
-    const { role, folder, space, models } = wanted;
+    const { role, folder, space, models, gist } = wanted;
     const { id, reviewer, readOnly } = kept.task();
     // The plan lies with the task and not in the project, so it never ends up in a commit by mistake.
     const plan = role === "planner" ? join(kept.path, "plan.md") : undefined;
     if (plan) kept.save({ ...kept.task(), plan });
-    kept.order({ kind: "instruction", at: Date.now(), ...brief, ...(plan ? { text: `${brief.text}\n\nThe plan file: ${plan}` } : {}) });
+    const text = plan ? `${brief.text}\n\nThe plan file: ${plan}` : brief.text;
+    kept.order({ kind: "instruction", at: Date.now(), ...brief, text, ...(gist ? { gist } : {}) });
 
     const { pi, extension, env } = this.#parts;
     const prompts = ["agent", reviewer ? "reviewer" : role].map((name) => join(this.#parts.prompts, `${name}.md`));
@@ -629,11 +634,13 @@ export class Crew {
    *
    * @param id - the id of its task
    * @param instruction - the text
-   * @param title - a new name for its task, when this is another piece of work
-   * @param others - the models it uses from this instruction on and what the user set for them, when that is not what it has
+   * @param more - what goes with it: `gist` says the same in one sentence for the user, `title` is a new name for its task when this is
+   *   another piece of work, and `others` has the models it uses from this instruction on and what the user set for them, when that is
+   *   not what it has
    */
   // TEST:crew.test.ts[news, one writer, review], extension.test.ts[reuse, presets]
-  async send(id: string, instruction: string, title?: string, others?: { models: Choice[]; set: Choice[] }): Promise<void> {
+  async send(id: string, instruction: string, more: { gist?: string; title?: string; others?: { models: Choice[]; set: Choice[] } } = {}): Promise<void> {
+    const { gist, title, others } = more;
     this.canSend(id);
     const folder = this.#here(id);
     if (title) folder.save({ ...folder.task(), title });
@@ -642,7 +649,7 @@ export class Crew {
       const task = folder.task();
       folder.save({ ...task, ...others, began: task.began ?? task.models[0]!.model });
     }
-    folder.order({ kind: "instruction", at: Date.now(), ...brief, ...(others ? { models: others.models } : {}) });
+    folder.order({ kind: "instruction", at: Date.now(), ...brief, ...(gist ? { gist } : {}), ...(others ? { models: others.models } : {}) });
   }
 
   /**

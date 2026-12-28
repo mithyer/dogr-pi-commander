@@ -49,13 +49,15 @@ test("cards: beside each other where there is room, and a click opens the one un
   assert.match(wide[0]!, /^╭─ c1 coder · b ─+ working ─╮ ╭─ c2 coder · b ─+ done ─╮/);
   assert.match(wide[1]!, /^│ title of c1 +│ │ title of c2 +│/);
   assert.match(wide[2]!, /^│ +│ │ +│/);
-  // A long instruction takes two lines, however long it is.
-  assert.match(wide[4]!, /…/);
-  // The marks of Markdown are left out, and both cards have the height of the higher one.
-  assert.match(wide[5]!, /^│ +│ │ ← Done\. 14 tests pass\. +│/);
-  assert.match(wide[6]!, /^╰─+╯ ╰─+╯/);
-  assert.deepEqual(wide.slice(8, 10).map((line) => line.trimEnd().replace(/ {2,}/g, "  ")), ["  Closed", "  c3 title of c3  done"]);
-  for (const [x, y] of [[2, 1], [60, 0], [5, 9]] as const) click(x, y);
+  // The newest comes first, without the marks of Markdown. A long instruction takes four lines, however long it is.
+  assert.match(wide[3]!, /^│ → word .*│ │ ← Done\. 14 tests pass\. +│/);
+  assert.match(wide[4]!, /│ → word /);
+  assert.match(wide[6]!, /^│ [^│]*… +│/);
+  assert.match(wide[7]!, /^│ +│ │ [^│]*… +│/);
+  // All cards are of one height, whatever they hold.
+  assert.match(wide[15]!, /^╰─+╯ ╰─+╯/);
+  assert.deepEqual(wide.slice(17, 19).map((line) => line.trimEnd().replace(/ {2,}/g, "  ")), ["  Closed", "  c3 title of c3  done"]);
+  for (const [x, y] of [[2, 1], [60, 0], [5, 18]] as const) click(x, y);
   assert.deepEqual(opened, ["c1", "c2", "c3"]);
   // The gap between two cards belongs to neither.
   assert.equal(click(wide[0]!.indexOf("╮") + 1, 0), undefined);
@@ -64,6 +66,40 @@ test("cards: beside each other where there is room, and a click opens the one un
   assert.match(narrow[0]!, /c1/);
   assert.ok(!narrow[0]!.includes("c2"));
   for (const width of [10, 50, 100]) for (const line of cards.render(width)) assert.ok(visibleWidth(line) <= width, `${width}`);
+});
+
+test("card: the sentence for the user, the time, what came of it, and the rounds before", (t) => {
+  t.mock.timers.enable({ apis: ["Date"], now: new Date(2026, 0, 5, 14, 35).getTime() });
+  const ago = (minutes: number) => Date.now() - minutes * 60_000;
+  let height = 40;
+  const cards = new AgentCards(() => {}, () => height);
+  /** Draws the card of one agent and gives what stands in it. */
+  const inside = (shown: Exchange) => {
+    cards.exchanges = [shown];
+    const lines = plain(cards.render(61));
+    return lines.slice(1, lines.findIndex((line) => line.startsWith("╰"))).map((line) => line.slice(2, -2).trimEnd());
+  };
+  const rounds: Turn[] = [
+    { kind: "order", text: "Old ".repeat(90), at: ago(300) },
+    { ...REPORT, gist: "登录页做好了。", at: ago(200) },
+    { kind: "order", text: "A long text in English.", gist: "修好登录页的两个小毛病", at: ago(75) },
+  ];
+  const working = inside(exchange("c1", "working", rounds));
+  assert.deepEqual(working.slice(0, 6), ["title of c1", "for 1 h 15 min", "", "→ 修好登录页的两个小毛病", "", "← 登录页做好了。"]);
+  assert.match(working[7]!, /^ {2}Old .*…$/, "an older text gets two lines");
+  assert.equal(working.length, 14);
+  t.mock.timers.tick(60_000);
+  assert.match(plain(cards.render(61))[2]!, /for 1 h 16 min/, "the time goes on although nothing was said");
+
+  const changed: Turn = { kind: "event", text: "Changed 3 files", counts: ["3 files +40 -2"] };
+  const done = inside(exchange("c1", "report", [...rounds, { ...REPORT, counts: ["2 commits", "5 checks passed"], at: ago(11) }, changed]));
+  assert.deepEqual(done.slice(0, 5), ["title of c1", "14:25 · took 1 h 5 min · 3 files +40 -2 · 2 commits", "5 checks passed", "", "← Done. 14 tests pass."]);
+  const failed = inside(exchange("c1", "error", [rounds[2]!, { kind: "event", text: "Its model failed: away", verdict: "bad", at: ago(1500) }]));
+  assert.deepEqual(failed.slice(1, 4), ["Jan 04 13:36 · took under 1 min", "", "· Its model failed: away"]);
+  // A low window keeps room for more than one card, and what is newest is the last to go.
+  height = 12;
+  const low = inside(exchange("c1", "working", rounds));
+  assert.deepEqual([low.length, low[3], low[5]], [8, "→ 修好登录页的两个小毛病", "← 登录页做好了。"]);
 });
 
 test("cards: the arrows choose one and Enter opens it, also after the order changed", () => {
@@ -95,7 +131,7 @@ function floating(shown: Exchange) {
 
 test("window: every turn is there, with what a report lists", () => {
   const turns: Turn[] = [
-    { kind: "order", text: "First line.\n\n- a point" },
+    { kind: "order", text: "First line.\n\n- a point", gist: "In one sentence." },
     { kind: "ask", text: "bash: curl example.com", verdict: "bad", word: "refused by the commander" },
     REPORT,
     { kind: "order", text: "Go on.", word: "not taken yet" },
@@ -104,7 +140,7 @@ test("window: every turn is there, with what a report lists", () => {
   const end = inside();
   window.handleInput("\x1b[H");
   const text = [...inside(), "=", ...end].join("\n");
-  assert.match(text, /^coder · a\/b · \/made-up\/shop\n\nCommander to c1\n {2}First line\.\n\n {2}- a point\n\n\? bash: curl example\.com refused by/);
+  assert.match(text, /^coder · a\/b · \/made-up\/shop\n\nCommander to c1\n {2}In one sentence\.\n\n {2}First line\.\n\n {2}- a point\n\n\? bash: curl example\.com refused by/);
   assert.match(text, /c1 to the commander done\n {2}Done\. 14 tests pass\.\n {2}Commits: abc1\n\nCommander to c1 not taken yet\n {2}Go on\.$/);
   for (const width of [10, 60]) for (const line of window.render(width)) assert.equal(visibleWidth(line), width);
 });

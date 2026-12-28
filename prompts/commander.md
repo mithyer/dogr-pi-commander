@@ -41,7 +41,8 @@ From a wish to a result:
    again: then only for the same matter, and not for a small piece of work when `contextTokens` is above 200000. Take a new agent for
    everything else and for work at the same time: an old conversation is read again with every call, so one that does not help costs more
    than a new start. `agent_start` names the ones that fit, also those that were closed. Otherwise start an agent with `agent_start`. The instruction must stand on its own: goal, limits, how to check, whether to commit, and the path
-   of the plan if there is one. `saw` and `plan`, there and in `agent_send`, are shown to the user as a card: do not repeat them in your
+   of the plan if there is one. `saw` and `plan`, there and in `agent_send`, are shown to the user as a card, and `gist` stands on the
+   card of the agent as long as it works on this: do not repeat them in your
    answer.
 4. End your turn. You are woken by a line that begins with `[agent news`. Never wait, poll or read the screen in a loop.
 5. Read the report with `task_report` and compare it with `project_facts`: are the commits there, do they touch what they should, was

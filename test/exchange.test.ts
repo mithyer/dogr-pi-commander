@@ -6,9 +6,9 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
 import { type Note, type Order, type Report, TaskFolder } from "../src/tasks.ts";
-import { ExchangeReader, type Turn, latest, turnsOf } from "../src/ui/exchange.ts";
+import { ExchangeReader, type Turn, glance, turnsOf } from "../src/ui/exchange.ts";
 
-const order = (text: string): Order => ({ kind: "instruction", text });
+const order = (text: string, gist?: string): Order => ({ kind: "instruction", text, ...(gist ? { gist } : {}) });
 const ask = (id: number, what: string): Note => ({ kind: "ask", question: { id, tool: "bash", what, reason: "made-up" }, at: 1 });
 const report = (more: Partial<Report>): Note => ({ kind: "report", report: { outcome: "done", summary: "All good.", ...more }, at: 1 });
 
@@ -29,12 +29,15 @@ test("turns: everything stands in its order, with who decided what", () => {
     ask(2, "npm publish"),
     { kind: "rest", why: "error", error: "away" },
   ];
-  assert.deepEqual(turnsOf(notes, [order("Do it."), { kind: "stop" }, order("Go on.")]), [
-    { kind: "order", text: "Do it." },
+  assert.deepEqual(turnsOf(notes, [order("Do it.", " It is\n\x1b[2Jdone. "), { kind: "stop" }, order("Go on.")]), [
+    { kind: "order", text: "Do it.", gist: "It is done.", at: 1 },
     { kind: "ask", text: "bash: curl example.com", verdict: "bad", word: "refused by the commander" },
     { kind: "event", text: "Went from a/one to b/two" },
-    { kind: "event", text: "Changed 1 file, +3 -1: a.ts" },
-    { kind: "report", text: "Which one?\n\nAll good.", facts: ["Passed: npm test", "Commits: abc1"], verdict: "attention", word: "question" },
+    { kind: "event", text: "Changed 1 file, +3 -1: a.ts", counts: ["1 file +3 -1"] },
+    {
+      ...{ kind: "report", text: "Which one?\n\nAll good.", facts: ["Passed: npm test", "Commits: abc1"], verdict: "attention", word: "question" },
+      ...{ counts: ["1 commit", "1 check passed"], at: 1 },
+    },
     { kind: "event", text: "The commander interrupted it" },
     { kind: "ask", text: "bash: npm publish", word: "not answered" },
     { kind: "event", text: "Its model failed: away", verdict: "bad" },
@@ -55,19 +58,33 @@ test("turns: what an agent wrote cannot break the window", () => {
   assert.equal(turn!.kind, "report");
 });
 
-test("latest: the last instruction, the number of answered questions and the newest two", () => {
-  const asked = (verdict: Turn["verdict"]): Turn => ({ kind: "ask", text: "bash: x", verdict });
-  const turns: Turn[] = [
-    { kind: "order", text: "old" },
-    { kind: "report", text: "old" },
-    { kind: "order", text: "new" },
-    ...[asked("good"), asked("bad"), asked("good")],
-    { kind: "event", text: "first" },
-    { kind: "event", text: "second" },
-    { kind: "ask", text: "bash: open" },
+test("glance: the last round comes first, the newest in front, with its time and what came of it", () => {
+  const checks = [{ command: "a", passed: true }, { command: "b", passed: false }, { command: "c", passed: true }];
+  const notes: Note[] = [
+    { kind: "took", order: 0, at: 10 },
+    ask(1, "x"),
+    { kind: "answered", id: 1, allow: true, by: "commander" },
+    report({ summary: "first", checks }),
+    { kind: "after", files: ["a.ts", "b.ts"], lines: [3, 1], at: 20 },
+    { kind: "rest", why: "report" },
+    { kind: "took", order: 1, at: 30 },
+    { kind: "took", order: 2, at: 40 },
+    { kind: "model", model: "b/two", after: "a/one" },
+    ask(2, "y"),
   ];
-  assert.deepEqual(latest(turns).map(({ text }) => text), ["new", "Asked about 3 tool calls, 1 refused", "second", "bash: open"]);
-  assert.deepEqual(latest([]), []);
+  const orders = [order("one"), order("two"), order("a hint"), order("three")];
+  const texts = (turns: Turn[]) => turns.map(({ text }) => text);
+  const first = glance(turnsOf(notes.slice(0, 6), orders.slice(0, 1)));
+  assert.deepEqual([texts(first.round), first.earlier, first.began, first.ended], [["first", "one"], [], 10, 1]);
+  assert.deepEqual(first.counts, ["2 files +3 -1", "2 of 3 checks passed"]);
+  // A hint while the agent works does not begin a round, and only a question that waits is worth a line.
+  const second = glance(turnsOf(notes, orders.slice(0, 3)));
+  assert.deepEqual([texts(second.round), texts(second.earlier), second.began, second.ended], [["bash: y", "a hint", "two"], ["first", "one"], 30, undefined]);
+  assert.deepEqual(second.counts, []);
+  const stopped = glance(turnsOf([...notes, { kind: "rest", why: "error", error: "away", at: 50 }], orders));
+  assert.deepEqual([texts(stopped.round), stopped.began], [["three"], undefined], "it was not taken yet");
+  assert.deepEqual(texts(stopped.earlier), ["a hint", "two", "first", "one"], "a failure counts only while nothing came after it");
+  assert.deepEqual(glance([]), { round: [], earlier: [], counts: [] });
 });
 
 test("turns: an agent that was opened again, with the instruction it had never taken", () => {
@@ -75,6 +92,7 @@ test("turns: an agent that was opened again, with the instruction it had never t
   assert.deepEqual(turns.map(({ text, word }) => [text, word]), [
     ...[["one", undefined], ["bash: made-up", "not answered"], ["two", "never taken"], ["Opened again", undefined], ["three", "not taken yet"]],
   ]);
+  assert.deepEqual(glance(turns).round.map(({ text }) => text), ["three"], "the time before does not count");
 });
 
 test("reader: the newest comes first among equals, also with more than nine of a role", (t) => {

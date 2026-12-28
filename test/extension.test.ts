@@ -183,9 +183,9 @@ test("gateway: the user is asked once about a step, also when they allowed the t
 });
 
 test("cards: handing out work says what is seen and who gets what", () => {
-  for (const name of ["agent_start", "agent_send"]) {
+  for (const name of ["agent_start", "agent_send", "agent_reopen"]) {
     const { required } = load().tools.get(name).parameters;
-    assert.ok(required.includes("saw") && required.includes("plan"), name);
+    assert.ok(["saw", "plan", "gist"].every((each) => required.includes(each)), name);
   }
 });
 
@@ -875,13 +875,13 @@ test("other spaces: their agents are listed, and the user decides whether an age
 
 test("reopen: the user is asked about an agent the commander did not close, and not about one it did", async (t) => {
   const { r, scope, user, asked, call, start } = await inSpace(t, {});
-  await start("coder", "report");
+  await start("coder", "report", { gist: "one" });
   const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
   await until(() => folder.notes().some((note) => note.kind === "rest"));
   const session = join(r.dir, "one.jsonl");
   writeFileSync(session, "made-up");
   folder.note({ ...folder.notes().find((note) => note.kind === "started")!, session });
-  const again = () => call("agent_reopen", { task: "c1", instruction: "report" });
+  const again = () => call("agent_reopen", { task: "c1", instruction: "report", gist: "two" });
   await assert.rejects(again(), /still open/);
   await call("agent_stop", { task: "c1", how: "end" });
   await assert.rejects(call("agent_send", { task: "c1", instruction: "more" }), /agent_reopen/);
@@ -898,6 +898,10 @@ test("reopen: the user is asked about an agent the commander did not close, and 
   assert.deepEqual(asked, ["Open an agent again"]);
   user.confirm = true;
   assert.match(await again(), /^Opened coder c1/);
+  // The sentence for the user stands beside each instruction, whichever tool gave it.
+  await call("agent_send", { task: "c1", instruction: "report", gist: "three" });
+  const given = folder.orders().filter(({ kind }) => kind === "instruction");
+  assert.deepEqual(given.map(({ gist }) => gist), ["one", "two", "two", "three"]);
 });
 
 test("reuse: a resting agent of the same role is offered before a new one starts, with what it knows", async (t) => {

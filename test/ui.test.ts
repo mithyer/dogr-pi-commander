@@ -1330,7 +1330,8 @@ test("window: the wheel scrolls the side it is over and never the other one", as
   /** Turns the wheel by some steps over a column, up or down, and returns what was drawn then. */
   const wheel = async (x: number, up: boolean) => {
     terminal.written = "";
-    for (let i = 0; i < 120; i++) terminal.press(`\x1b[<${up ? 64 : 65};${x};10M`);
+    // More steps than all cards have lines.
+    for (let i = 0; i < 300; i++) terminal.press(`\x1b[<${up ? 64 : 65};${x};10M`);
     await sleep(200);
     return terminal.text;
   };

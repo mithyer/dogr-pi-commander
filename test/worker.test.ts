@@ -80,7 +80,7 @@ async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ mo
   return { crew, folder, work, dir, model, child, open, rest, type: (message: string) => child.stdin!.write(`${JSON.stringify({ type: "prompt", message })}\n`) };
 }
 
-const DONE: Answer = { tool: "report", args: { outcome: "done", summary: "made the file", commits: [], checks: [{ command: "ls", passed: true }] } };
+const DONE: Answer = { tool: "report", args: { outcome: "done", gist: "Die Datei ist da.", summary: "made the file", commits: [], checks: [{ command: "ls", passed: true }] } };
 
 test("report: one call beside it still ends the run without another request", async (t) => {
   const write = { tool: "write", args: { path: "note.txt", content: "hello" } };
@@ -94,7 +94,7 @@ test("report: one call beside it still ends the run without another request", as
 });
 
 /** A report that something does not fit. */
-const REJECTED: Answer = { tool: "report", args: { outcome: "rejected", summary: "the edge case breaks" } };
+const REJECTED: Answer = { tool: "report", args: { outcome: "rejected", gist: "One case breaks.", summary: "the edge case breaks" } };
 
 test("rejected: a debugger can say that the work does not fit, and nobody else", async (t) => {
   const outcomes = (request: string) => JSON.parse(request).tools.find((tool: any) => tool.function.name === "report").function.parameters.properties.outcome.enum;
@@ -114,7 +114,7 @@ test("rejected: a debugger can say that the work does not fit, and nobody else",
 
 test("report: an instruction is carried out and handed over", async (t) => {
   const { crew, folder, work, model, rest } = await agent(t, [{ tool: "write", args: { path: "note.txt", content: "hello" } }, DONE, DONE]);
-  folder.order({ kind: "instruction", text: "Make the file.\nIts second line." });
+  folder.order({ kind: "instruction", text: "Make the file.\nIts second line.", gist: "Eine Datei anlegen" });
   const notes = await rest();
   // The commander reads the same files the real worker wrote.
   assert.deepEqual(crew.news(30).map((each) => [each.agent.state, each.outcome]), [["report", "done"]]);
@@ -128,6 +128,9 @@ test("report: an instruction is carried out and handed over", async (t) => {
   assert.equal(model.requests.length, 2);
   assert.match(model.requests[0]!, /\[instruction of the commander\]\\nMake the file\.\\nIts second line\./);
   assert.match(model.requests[0]!, /Your place in this work[^]*Your role: coder/);
+  // The sentence for the user goes both ways, and it is what tells the agent their language.
+  assert.match(model.requests[0]!, /second line\.\\n\\nThe user sees this instruction as \\"Eine Datei anlegen\\"\. Write `gist` of your report in that language\./);
+  assert.equal(crew.report("c1").report?.gist, "Die Datei ist da.");
   const tools = JSON.parse(model.requests[0]!).tools.map((tool: any) => tool.function.name).sort();
   assert.deepEqual(tools, ["bash", "edit", "find", "grep", "ls", "read", "report", "write"]);
 
@@ -242,7 +245,7 @@ test("preset: other models of the user count from the next run on, and one that 
   folder.order({ kind: "instruction", text: "Two." });
   await until(() => model.requests.length === 2);
   // It is steered into the run that goes on, which ends with the model it has.
-  await crew.send("c1", "Three.", undefined, { models: others, set: others });
+  await crew.send("c1", "Three.", { others: { models: others, set: others } });
   assert.equal(folder.task().began, "local/fake");
   await rest(2);
   assert.deepEqual(names(), ["fake", "fake", "fake"]);
