@@ -3,8 +3,9 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { FOCUS_REMINDER, describe, remindQuestions, tell } from "../extensions/commander.ts";
+import { FOCUS_REMINDER, describe, remindGoal, remindQuestions, tell } from "../extensions/commander.ts";
 import { type AgentFacts, Crew } from "../src/crew.ts";
+import { WAKE_UNIT_VAR } from "../src/followup.ts";
 import { RENEWED_VAR, STOP_ALL } from "../src/launch.ts";
 import { nameSpace } from "../src/neighbors.ts";
 import { openScope } from "../src/scope.ts";
@@ -29,6 +30,7 @@ test("lock: only the tools of the commander may run", async () => {
     ...["space_status", "project_facts", "agent_start", "worktree_add", "worktree_remove", "branch_add", "branch_switch"],
     ...["git_commit", "git_push", "git_pull", "tag_add", "review_skip"],
     ...["agent_send", "agent_reopen", "agent_answer", "agent_stop", "agent_read", "pane_read", "task_report", "ask_user"],
+    ...["wake_after", "goal_status"],
   ]);
   for (const toolName of tools.keys()) assert.equal(await ask({ toolName }), undefined, toolName);
 });
@@ -1181,4 +1183,135 @@ test("question reminder: unanswered report questions and tool-call asks remind o
   assert.doesNotMatch(questionReminders()[2]!, /question 1/);
   // Standalone formatting helper check.
   assert.match(remindQuestions([{ agent: { task: "c1", role: "coder" }, asks: [1, 2] }]), /tool-call questions 1, 2/);
+});
+
+test("wake_after: schedules, fires once, shows in status/footer, respects /stop, caps streak, and drops expired wakes on cold start", async (t) => {
+  const prevUnit = process.env[WAKE_UNIT_VAR];
+  process.env[WAKE_UNIT_VAR] = "80";
+  t.after(() => (prevUnit === undefined ? delete process.env[WAKE_UNIT_VAR] : (process.env[WAKE_UNIT_VAR] = prevUnit)));
+
+  const { call, commands, handlers, sent, details, notified, statuses, ctx, r, scope } = await inSpace(t, {});
+  const followupFile = join(tasksPlace(r.env, scope.key), "followup.json");
+
+  // 1. Schedule, inspect space_status + footer, then cancel before firing.
+  const first = await call("wake_after", { minutes: 60, reason: "Wait for CI build" });
+  assert.match(first, /^Scheduled a wake-up at \d\d:\d\d \(in 60 min\): Wait for CI build/);
+  assert.ok(notified.some((line) => /Will resume automatically at \d\d:\d\d: Wait for CI build/.test(line)));
+  assert.match(await call("space_status"), /Scheduled wake-up at \d\d:\d\d.*Wait for CI build/);
+  await until(() => statuses.some((text) => /wake \d\d:\d\d/.test(text)));
+  assert.equal(await call("wake_after", { cancel: true }), "Cleared the scheduled wake-up.");
+  assert.equal(await call("wake_after", { cancel: true }), "No wake-up was scheduled.");
+  assert.doesNotMatch(await call("space_status"), /Scheduled wake-up/);
+
+  // 2. Schedule a short wake-up and let the watch fire it once.
+  sent.length = details.length = notified.length = 0;
+  await call("wake_after", { minutes: 1, reason: "Retry coder after quota reset" });
+  await until(() => sent.some((line) => line.includes("Your scheduled wake-up is due: Retry coder after quota reset")));
+  const idx = sent.findIndex((line) => line.includes("Your scheduled wake-up is due:"));
+  assert.match(sent[idx]!, /^\[note of dgrm, not a message of the user\] Your scheduled wake-up is due: Retry coder after quota reset/);
+  assert.equal(details[idx], undefined, "wake message stays internal without agent-news details");
+  assert.ok(notified.includes("Scheduled wake-up: Retry coder after quota reset"));
+
+  // 3. /stop clears both scheduled wake-up and active goal.
+  await call("goal_status", { state: "active", summary: "Ship release" });
+  await call("wake_after", { minutes: 60, reason: "Check release" });
+  await commands.get(STOP_ALL).handler("", { ...ctx, abort: () => {}, waitForIdle: async () => {} });
+  const afterStop = await call("space_status");
+  assert.doesNotMatch(afterStop, /Active goal:|Scheduled wake-up/);
+  await handlers.get("input")!({ source: "interactive", text: "resume" });
+
+  // 4. Cold start drops an already-expired wake without waking the model; renewed restart fires it.
+  await handlers.get("session_shutdown")!({});
+  writeFileSync(followupFile, JSON.stringify({ wake: { at: Date.now() - 10_000, reason: "Expired while closed" } }));
+  const cold = load();
+  const coldNotified: string[] = [];
+  await cold.handlers.get("session_start")!({ reason: "startup" }, { ...ctx, ui: { ...ctx.ui, notify: (m: string) => coldNotified.push(m) } });
+  await cold.handlers.get("session_shutdown")!({});
+  assert.deepEqual(cold.sent, [], "cold start does not wake model for an expired wake");
+  assert.ok(coldNotified.some((line) => line.includes("A scheduled wake-up expired while dgrm was closed: Expired while closed")));
+
+  writeFileSync(followupFile, JSON.stringify({ wake: { at: Date.now() - 10_000, reason: "Due across update" }, wakeStreak: 4 }));
+  process.env[RENEWED_VAR] = "1";
+  const warm = load();
+  await warm.handlers.get("session_start")!({ reason: "startup" }, { ...ctx, sessionManager: { getBranch: () => [] } });
+  t.after(() => warm.handlers.get("session_shutdown")!({}));
+  assert.ok(warm.sent.some((line) => line.includes("Your scheduled wake-up is due: Due across update")));
+
+  // 5. After 5th automatic wake, 6th is refused; unattended form answer does not reset streak; real user message does.
+  const warmCall = async (name: string, params: object = {}) =>
+    (await warm.tools.get(name).execute("1", params, undefined, undefined, ctx)).content[0].text;
+  assert.match(await warmCall("wake_after", { minutes: 10, reason: "Too many" }), /^Not scheduled: 5 automatic wake-ups/);
+  await warm.handlers.get("input")!({ source: "interactive", text: `${aloneText(60)}\nWait?\n   → yes` });
+  assert.match(await warmCall("wake_after", { minutes: 10, reason: "Still capped" }), /^Not scheduled: 5 automatic wake-ups/);
+  await warm.handlers.get("input")!({ source: "interactive", text: "Keep waiting" });
+  assert.match(await warmCall("wake_after", { minutes: 10, reason: "User is back" }), /^Scheduled a wake-up/);
+
+  // 6. Switching to a new or resumed conversation clears both goal and wake-up.
+  await warmCall("goal_status", { state: "active", summary: "Old thread goal" });
+  await warm.handlers.get("session_shutdown")!({});
+  await warm.handlers.get("session_start")!({ reason: "new" }, ctx);
+  const afterNew = await warmCall("space_status");
+  assert.doesNotMatch(afterNew, /Active goal:|Scheduled wake-up/);
+});
+
+test("goal_status: surfaces in space_status, reminds once when idle, stays quiet when working/asking/waiting, and clears on done", async (t) => {
+  const { start, call, tools, handlers, sent, details, ctx } = await inSpace(t, {});
+  const settled = async (aborted = false) => {
+    await handlers.get("agent_end")!({ messages: [] }, ctx);
+    await handlers.get("agent_settled")!({ aborted }, ctx);
+  };
+  const goalReminders = () => sent.filter((line) => line.includes("Your active goal is still open"));
+
+  // 1. Active goal appears in space_status and reminds once on idle settle (not on aborted turns).
+  assert.equal(await call("goal_status", { state: "active", summary: "Implement fix and verify" }), "Active goal recorded: Implement fix and verify");
+  assert.match(await call("space_status"), /Active goal: Implement fix and verify/);
+  await settled(true);
+  assert.equal(goalReminders().length, 0, "aborted turn does not remind");
+  await settled(false);
+  assert.equal(goalReminders().length, 1);
+  assert.equal(goalReminders()[0], remindGoal("Implement fix and verify"));
+  assert.equal(details[sent.lastIndexOf(goalReminders()[0]!)], undefined, "reminder stays internal without agent-news details");
+  await settled(false);
+  assert.equal(goalReminders().length, 1, "reminded at most once per idle spell");
+
+  // 2. Quiet while ask_user form is open, then reminds if user replies and commander still does nothing.
+  await handlers.get("input")!({ source: "interactive", text: "go ahead" });
+  const option = (label: string) => ({ label, what: "It happens.", pros: ["good"], cons: [] });
+  const questions = [{ topic: "branch", question: "Use main?", options: [option("Yes"), option("No")] }];
+  await tools.get("ask_user").execute("1", { questions }, undefined, undefined, { ...ctx, hasUI: true });
+  await settled(false);
+  assert.equal(goalReminders().length, 1, "quiet while ask_user form waits");
+
+  // 3. Quiet while wake_after is scheduled.
+  await handlers.get("input")!({ source: "interactive", text: "Yes" });
+  await call("wake_after", { minutes: 30, reason: "Wait for quota" });
+  await settled(false);
+  assert.equal(goalReminders().length, 1, "quiet while wake_after is scheduled");
+  await call("wake_after", { cancel: true });
+
+  // 4. Quiet while an agent is working; reminds once after stopping it with goal still active.
+  await start("coder", "work");
+  await settled(false);
+  assert.equal(goalReminders().length, 1, "quiet while an agent is working");
+  await call("agent_stop", { task: "c1", how: "end", why: "stopped" });
+  await settled(false);
+  assert.equal(goalReminders().length, 2, "reminds once when active goal becomes idle again");
+
+  // 5. Restored session with an unanswered ask_user form in branch stays quiet on settle.
+  await handlers.get("session_shutdown")!({});
+  const openFormBranch = [
+    { type: "message", message: { role: "user", content: "start" } },
+    { type: "message", message: { role: "toolResult", toolName: "ask_user", isError: false, details: { questions } } },
+  ];
+  await handlers.get("session_start")!({ reason: "startup" }, { ...ctx, sessionManager: { getBranch: () => openFormBranch } });
+  await settled(false);
+  assert.equal(goalReminders().length, 2, "restored open ask_user form suppresses goal reminder");
+
+  // 6. Marking done clears active goal and stops further reminders.
+  assert.equal(await call("goal_status", { state: "done" }), "Marked the goal finished.");
+  assert.equal(await call("goal_status", { state: "done" }), "No active goal was set.");
+  assert.doesNotMatch(await call("space_status"), /Active goal:/);
+  await handlers.get("input")!({ source: "interactive", text: "thanks" });
+  await settled(false);
+  assert.equal(goalReminders().length, 2, "no reminder once goal is done");
 });

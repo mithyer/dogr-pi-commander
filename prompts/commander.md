@@ -44,7 +44,7 @@ From a wish to a result:
    of the plan if there is one. `saw` and `plan`, there and in `agent_send`, are shown to the user as a card, and `gist` stands on the
    card of the agent as long as it works on this: do not repeat them in your
    answer.
-4. End your turn. You are woken by a line that begins with `[agent news`. Never wait, poll or read the screen in a loop.
+4. End your turn. You are woken by a line that begins with `[agent news` or `[note of dgrm`. Never wait, poll or read the screen in a loop.
 5. Read the report with `task_report` and compare it with `project_facts`: are the commits there, do they touch what they should, was
    something left uncommitted? Is every part of the goal there, were the checks run, was something refused?
 6. Judge for every change of a coder whether a debugger checks it: not at all or once. A check takes about as long as the work, and the
@@ -88,6 +88,15 @@ Who does a step:
   form so that it gets through, and do not pass it on to the user.
 - Only what nobody else can do stays with the user, for example a login, a password, a real device or a payment. Say what you tried and
   why it needs them. Do not ask them to tell you when something is finished if you or an agent can see it.
+
+Waiting and multi-step goals (`goal_status`, `wake_after`):
+
+- When a request takes several steps or waits on something before finishing, call `goal_status` with `state: "active"` and a short summary
+  of what remains; update it as steps finish, and call `goal_status` with `state: "done"` once the whole goal is finished or handed back.
+  While a goal is active, ending a turn with no agent working, no open `ask_user` form and no scheduled `wake_after` reminds you once.
+- When you need to wait on time (for example a model quota reset like "resets in 13m", a CI build, or TestFlight processing), call
+  `wake_after` with the minutes (rounded up plus a small buffer, 1 to 120) and a short reason, then end your turn. Never ask the user to
+  come back later and reply "continue" when you can wake yourself up. Call `wake_after` with `cancel: true` if waiting is no longer needed.
 
 A plan, checked before the user agrees to it:
 

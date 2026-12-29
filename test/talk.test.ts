@@ -79,7 +79,18 @@ test("steps: a push names the tag it is about", () => {
   const talk = new Talk();
   talk.apply({ type: "tool_execution_start", toolName: "git_push", args: { why: "x" } });
   talk.apply({ type: "tool_execution_start", toolName: "git_push", args: { why: "x", tag: "v1" } });
-  assert.deepEqual(talk.entries.map((entry: any) => entry.text), ["Preparing a push", "Preparing the push of the tag v1"]);
+  talk.apply({ type: "tool_execution_start", toolName: "wake_after", args: { minutes: 15, reason: "quota" } });
+  talk.apply({ type: "tool_execution_start", toolName: "wake_after", args: { cancel: true } });
+  talk.apply({ type: "tool_execution_start", toolName: "goal_status", args: { state: "active", summary: "Ship\nfix" } });
+  talk.apply({ type: "tool_execution_start", toolName: "goal_status", args: { state: "done" } });
+  assert.deepEqual(talk.entries.map((entry: any) => entry.text), [
+    "Preparing a push",
+    "Preparing the push of the tag v1",
+    "Scheduled a wake-up in 15 min",
+    "Cleared the scheduled wake-up",
+    "Tracking goal: Ship fix",
+    "Marked the goal finished",
+  ]);
 });
 
 test("news: the user reads the facts, not what the model is told", () => {

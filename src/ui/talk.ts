@@ -113,6 +113,8 @@ function step(name: string, args: PiRecord): string | undefined {
     git_push: args.tag ? `Preparing the push of the tag ${clean(args.tag)}` : "Preparing a push",
     git_pull: "Getting the news of the remote",
     tag_add: `Making the tag ${clean(args.name)}`,
+    wake_after: args.cancel ? "Cleared the scheduled wake-up" : `Scheduled a wake-up in ${clean(args.minutes)} min`,
+    goal_status: args.state === "done" ? "Marked the goal finished" : `Tracking goal: ${oneLine(args.summary)}`,
   };
   // The program says itself why a check is left out, and the questions stand in the conversation once they are asked.
   if (name === "review_skip" || name === ASK_USER) return undefined;

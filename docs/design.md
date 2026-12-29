@@ -474,8 +474,9 @@ kept outside the repository.
 | `git_push` | Pushes the branch that is checked out or one tag, after the user saw the commits (below) | `shell exec` with fixed commands | yes |
 | `git_pull` | Fetches, and moves the branch forward when that needs no merge (below) | `shell exec` with fixed commands | yes |
 | `tag_add` | Makes a tag with a message; none is ever moved | `shell exec` with a fixed command | yes |
-
-| `ask_user` | Opens the form with up to four questions, each with options, what speaks for and against them, and the advice (below) | none | no |
+| `ask_user` | Opens the form with up to four questions, each with options, what speaks for and against them, and the advice (below) | none | yes |
+| `wake_after` | Schedules a one-shot automatic wake-up (1 to 120 minutes) or cancels the pending one, persisted in `followup.json` outside the repository (section 7) | the space's state folder | yes |
+| `goal_status` | Marks the current multi-step goal `active` (with a short summary) or `done`, persisted in `followup.json` outside the repository (section 7) | the space's state folder | yes |
 
 ### Questions of the commander (asked, 2026-12-26)
 
@@ -861,6 +862,20 @@ A worktree always has a branch of its own. For work in the home folder the comma
 - A new branch switches the folder the user looks at. It is therefore made only while nobody else works in that folder, and never
   over uncommitted changes without asking.
 - On the current branch there is no merge to agree to. The ledger keeps the commit the goal started from, so the way back is known.
+
+### Scheduled wake-ups and active goals (asked, 2026-12-29)
+
+When an agent hits a timed wait (such as a model quota reset, a CI build or TestFlight processing) or stops midway through a multi-step
+goal, the commander should resume on its own instead of asking the user to come back later and type "continue". Rather than polling the
+model every few minutes (which wastes tokens and context), plain code handles both with two small state-only tools (`src/followup.ts`,
+persisted in `followup.json` next to the space's tasks):
+
+| Mechanism | Rule |
+|---|---|
+| `wake_after` | One pending wake-up per space (1 to 120 minutes; a new call replaces the previous one, `cancel: true` clears it). Checked on the existing `LOOK_EVERY` watch loop with zero model calls until due. Shown to the user in the conversation, a notice and `wake HH:MM` in the footer. |
+| Bounded unattended wakes | At most 5 automatic wake-ups may fire without a real message from the user in between (`MAX_WAKE_STREAK`); unattended form answers (`isAlone`) do not reset the streak. Reaching the cap refuses further scheduling until the user speaks. |
+| Restart and cleanup | Persisted across an update restart (`renewed = true`: a due wake fires on resume). On a cold start (`renewed = false`), an already-expired wake is dropped with a notice without waking the model; a future wake stays scheduled. `/stop`, `/new` and `/resume` clear both the wake-up and the goal. |
+| `goal_status` | Explicit `active` (with a short summary) or `done` marker, surfaced in `space_status`. Checked once on `agent_settled` (zero periodic LLM polling): if a goal is still `active` while no agent is working, no `ask_user` form is open, no `wake_after` is scheduled, and the commander is not halted, plain code sends one `[note of dgrm, not a message of the user]` reminder. Re-arms after user input, agent news, a fired wake, or a dispatch (`agent_start`/`agent_send`/`agent_reopen`). |
 
 ## 8. Safety (proposed)
 
