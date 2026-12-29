@@ -126,7 +126,8 @@ const WAITING_TEXTS: Record<Waiting, { name: string; about: string }> = {
       'The answer is the one that lets the work go on: "Yes", but never "Always allow". It counts for the questions of the program: a push, which ' +
       "nobody can take back, a commit, a call of a plugin, or going on with an agent after you typed into its pane. Changes that are not " +
       "committed are left as they are. When you are asked which conversation may be read, it is the newest. Whether the work goes on after " +
-      "failed reports always waits for you, and so does what you begin yourself, such as /new. What is refused without asking you stays refused.",
+      "failed reports always waits for you, and so does what you begin yourself, such as /new. What is refused without asking you stays refused. " +
+      'With "at once" such a question is not shown at all, so nobody can stop a push any more; the conversation still says what was agreed to.',
   },
   form: {
     name: "Questions in the form: take the advice",
@@ -142,8 +143,8 @@ const WAITING_WIDTH = Math.max(...Object.values(WAITING_TEXTS).map(({ name }) =>
 /** What stands behind the name: the switch, the time and its buttons, with the gaps. */
 const WAITING_REST = 32;
 
-/** The times between which the buttons go, in seconds. The file can hold any other. */
-const TIMES = [10, 30, 60, 120, 180, 300, 600, 900, 1800, 3600];
+/** The times between which the buttons go, in seconds. The file can hold any other. Only a confirmation can do without any time. */
+const TIMES = [0, 10, 30, 60, 120, 180, 300, 600, 900, 1800, 3600];
 
 /** The room for what is allowed for good, when its button stands on the same line. */
 const ALLOWED_WIDTH = 34;
@@ -491,12 +492,12 @@ export class SettingsWindow extends Steps {
       const { on, seconds } = unattended[kind];
       const { name, about } = WAITING_TEXTS[kind];
       const write = (change: object) => void this.#write({ unattended: { [kind]: change } });
-      const less = TIMES.findLast((time) => time < seconds);
+      const less = TIMES.findLast((time) => time < seconds && (time > 0 || kind === "confirmations"));
       const more = TIMES.find((time) => time > seconds);
       rows.push(...(narrow ? [`  ${name}`] : []), {
         lead: `  ${narrow ? "" : name.padEnd(WAITING_WIDTH)}`,
         buttons: [
-          { label: `${mark(on)} ${on ? `On, after ${duration(seconds)}` : "Off"}`, plain: true, hue: on ? "yellow" : undefined, press: () => write({ on: !on }) },
+          { label: `${mark(on)} ${!on ? "Off" : seconds ? `On, after ${duration(seconds)}` : "On, at once"}`, plain: true, hue: on ? "yellow" : undefined, press: () => write({ on: !on }) },
           // Without the switch a time would mean nothing.
           ...(on ? [small("-", () => write({ seconds: less ?? seconds })), small("+", () => write({ seconds: more ?? seconds }))] : []),
           small("?", () => (this.#explained = this.#explained === kind ? undefined : kind), "grey"),

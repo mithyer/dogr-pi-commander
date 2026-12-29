@@ -357,6 +357,11 @@ test("unattended: both switches are off at first, and the time is set beside the
   // The keys are on the question mark still; the switch is the first button of the row.
   press("\x1b[D", ENTER);
   assert.equal(saved().unattended.confirmations.on, true);
+  // A confirmation can go without any time, the form cannot.
+  for (let i = 0; i < 5; i++) click("-", first);
+  assert.match(row(first), /● On, at once +- +\+ +\? /);
+  for (const _ of [10, 30, 60]) click("+", first);
+  assert.match(row(first), /● On, after 1 min/);
   click("On, after 10 s", second);
   assert.deepEqual(saved().unattended.form, { on: false, seconds: 10 });
   for (const width of [34, 54, 74, 80, 81]) {

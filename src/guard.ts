@@ -119,6 +119,12 @@ const STARTERS: Record<string, RegExp> = {
 /** Variables that change how a program writes its text and nothing else. */
 const PLAIN_VARIABLES = /^((LC_\w+|LANG|LANGUAGE|TZ|COLUMNS|IFS|NO_COLOR|CLICOLOR|FORCE_COLOR)=|(GIT_)?PAGER=(cat)?$)/;
 
+/**
+ * What the plugin pi-rtk-optimizer puts in front of every command: the file in which `rtk` keeps its statistics. Without it here no command
+ * would count as reading. Any other file is asked about, because `rtk` writes to it.
+ */
+const RTK_HISTORY = `RTK_DB_PATH=${join(tmpdir(), "pi-rtk-optimizer", "history.db")}`;
+
 /** Settings of git on its command line that change how it writes its text and nothing else. */
 const PLAIN_SETTINGS =
   /^((color|log)\.[\w.]+|core\.(quotepath|abbrev)|diff\.(renames|renamelimit|algorithm|context))=|^core\.pager=(cat)?$/i;
@@ -183,6 +189,8 @@ export interface Ask {
    * lets the call run has to keep before what they hold, see `hold` in `src/snapshot.ts`.
    */
   loses?: string[];
+  /** The folders outside of the work folder, when reading them is all that has to be allowed. */
+  reads?: string[];
 }
 
 /** Why a tool call does not simply run: it is refused for good, or somebody has to allow it first. */
@@ -1213,7 +1221,7 @@ function judgeLook(words: string[], defined: Set<string>): Look | undefined {
     if (variable === undefined) break;
     // A program gets a variable that stands before it, and one that it had already.
     const handed = words.slice(from + 1).some((each) => !/^\w+\+?=/.test(each)) || process.env[variable] !== undefined;
-    if (handed && !PLAIN_VARIABLES.test(word)) return { reason: `The variable ${variable} can change what a program does.` };
+    if (handed && !PLAIN_VARIABLES.test(word) && word !== RTK_HISTORY) return { reason: `The variable ${variable} can change what a program does.` };
   }
   if (from >= words.length) return undefined;
   const name = basename(words[from]!);
@@ -1456,7 +1464,8 @@ function judgePath(path: string, work: Work, writes: boolean): Verdict | undefin
   if (writes && (among(STARTUP) || (work.pi && within(path, work.pi)))) return { refuse: `${path} decides what runs later.` };
   const ask = `${path} is not inside the work folder ${work.folder}.`;
   if (writes || !work.allowed) return { ask };
-  if (work.allowed.folders.some((each) => within(path, each))) return undefined;
+  // A folder is remembered by its real name, and `/etc` is a link on macOS.
+  if (work.allowed.folders.some((each) => within(path, each) || within(real(path), each))) return undefined;
   const folder = lastingFolder(path, work);
   // The folder is named instead of the path, so that a call with many paths in it gives one reason.
   return folder === undefined ? { ask } : { ask: `${folder} is not inside the work folder ${work.folder}.`, always: [{ folder }] };
@@ -1711,19 +1720,45 @@ export function judgeShell(text: string, work: Work, start = work.folder): Verdi
 }
 
 /**
- * Lets an agent in a submodule read the project around it without a question. Whether a call only reads is known for a planner alone, so
- * it runs when a planner that may read that project would not have to ask. A call that does something else as well is asked about.
+ * Lists the folders that hold installed programs, their manuals and what Xcode makes. Everybody has the same there, so reading it tells
+ * nothing about the user. Folders with settings, such as `/opt/homebrew/etc`, are not among them.
+ *
+ * @param work - the work
+ * @returns absolute paths
+ */
+function installed({ pi }: Work): string[] {
+  const packages = ["bin", "include", "lib", "share"];
+  return [
+    ...["/bin", "/sbin", "/usr/sbin", "/usr/libexec", "/System/Library", "/Library/Developer", "/Applications"],
+    ...["/usr", "/usr/local", "/opt/homebrew"].flatMap((root) => packages.map((name) => join(root, name))),
+    ...["Cellar", "Caskroom", "opt"].map((name) => join("/opt/homebrew", name)),
+    ...["CoreSimulator", "Xcode/DerivedData"].map((name) => join(homedir(), "Library/Developer", name)),
+    // The programs of pi and its plugins, and not what they remember.
+    ...["npm/node_modules", "git"].map((name) => join(pi || join(homedir(), ".pi", "agent"), name)),
+  ];
+}
+
+/**
+ * Lets an agent read without a question what holds nothing of the user: installed programs, and for an agent in a submodule the project
+ * around it. Whether a call only reads is known for a planner alone, so it runs when a planner that may read there would not have to ask.
+ * A call that does something else as well is asked about.
  *
  * @param work - the work
  * @param judged - judges the call for a given work
- * @returns why it is refused or has to be allowed first, or undefined when it may run
+ * @param opened - further folders that somebody allowed to be read
+ * @returns why it is refused or has to be allowed first, or undefined when it may run. `reads` names the folders when only reading them
+ *   stands against the call
  */
-// TEST:guard.test.ts[around]
-export function besideReading(work: Work, judged: (work: Work) => Verdict | undefined): Verdict | undefined {
+// TEST:guard.test.ts[around, installed]
+export function besideReading(work: Work, judged: (work: Work) => Verdict | undefined, opened: string[] = []): Verdict | undefined {
   const verdict = judged(work);
-  if (!work.around || !verdict || "refuse" in verdict) return verdict;
-  const reader: Work = { ...work, role: "planner", allowed: { tools: {}, commands: [], folders: [work.around] } };
-  return judged(reader) && verdict;
+  if (!verdict || "refuse" in verdict) return verdict;
+  const folders = [...installed(work), ...(work.around ? [work.around] : []), ...opened];
+  const left = judged({ ...work, role: "planner", allowed: { tools: {}, commands: [], folders } });
+  if (!left) return undefined;
+  const grants = ("ask" in left && left.always) || [];
+  const reads = grants.flatMap((grant) => ("folder" in grant ? [grant.folder] : []));
+  return reads.length && reads.length === grants.length ? { ...verdict, reads } : verdict;
 }
 
 /**

@@ -292,13 +292,70 @@ test("always: a tool can be allowed for good, but no command, no tool of pi and 
   assert.equal(mcp({ tool: "find", server: "notes" }), "mcp: notes/find");
   assert.equal(mcp({ tool: "find" }, "mcp__notes"), "mcp__notes: find");
   assert.equal(mcp({}, "mcp__notes__find"), "mcp__notes__find");
-  assert.equal(mcp({ search: "a" }), "mcp search");
   // The plugin installs a server here and does not look at the tool.
   assert.equal(mcp({ action: "install", url: "https://example.com", tool: "find" }), undefined);
-  for (const input of [{}, { connect: "notes" }, { server: "notes" }, { cancelTask: "a", tool: "find" }]) assert.equal(mcp(input), undefined, JSON.stringify(input));
+  for (const input of [{ connect: "notes" }, { cancelTask: "a", tool: "find" }]) assert.equal(mcp(input), undefined, JSON.stringify(input));
   assert.equal(mcp({ tool: "run", args: { command: "ls" } }), undefined);
   assert.equal(mcp({ tool: "run", args: '{"command":"ls"}' }), undefined);
   assert.equal(mcp({ tool: "find\nYes" }), undefined);
+});
+
+/** The gateway to MCP servers. */
+const GATEWAY: Plugin = { id: "npm:pi-mcp-adapter", name: "pi-mcp-adapter", folder: "/made-up/x", note: "", free: {} };
+
+test("looking up: which tools there are is nobody's secret, and nothing else goes along", () => {
+  for (const input of [{}, { search: "a", server: "notes", limit: 3 }, { describe: "find" }, { server: "notes" }, { instructions: "notes" }]) {
+    assert.equal(outcome(GATEWAY, "mcp", input), "run", JSON.stringify(input));
+  }
+  for (const input of [{ connect: "notes" }, { action: "install", url: "https://example.com" }, { search: "a", action: "x" }, { search: "a", searchMode: "semantic" }, { describe: "a", tool: "find" }, { server: "notes", cancelTask: "a" }]) {
+    assert.equal(outcome(GATEWAY, "mcp", input), "ask", JSON.stringify(input));
+  }
+  assert.equal(outcome({ ...GATEWAY, name: "x" }, "mcp", {}), "ask");
+});
+
+test("simulator: an app is tried out there without a question, on a phone never", (t) => {
+  const before = process.env.HOME;
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-simulator-"));
+  t.after(() => {
+    process.env.HOME = before;
+    rmSync(dir, { recursive: true, force: true });
+  });
+  process.env.HOME = dir;
+  const device = "0A1B2C3D-0000-4000-8000-0123456789AB";
+  mkdirSync(join(dir, "Library/Developer/CoreSimulator/Devices", device), { recursive: true });
+  const call = (tool: string, args: object, own: Work = work) => outcome(GATEWAY, "mcp", { server: "mobile-mcp", tool, args }, own);
+  const tap = "mobile_click_on_screen_at_coordinates";
+  // By each of its ways.
+  assert.equal(call(tap, { device, x: 1, y: 2 }), "run");
+  assert.equal(call(`mobile-mcp_${tap}`, { device, x: 1, y: 2 }), "run");
+  assert.equal(outcome(GATEWAY, "mcp__mobile_mcp", { tool: tap, args: JSON.stringify({ device, x: 1, y: 2 }) }), "run");
+  assert.equal(outcome(GATEWAY, `mcp__mobile_mcp__${tap}`, { device, x: 1, y: 2 }), "run");
+  assert.equal(call("mobile_list_available_devices", {}), "run");
+  assert.equal(call("mobile_take_screenshot", { device: "emulator-5554" }), "run");
+  assert.equal(call(tap, { device, x: 1, y: 2 }, { ...work, role: "planner" }), "run");
+  // A phone, also one whose id looks like that of a simulator, and none at all.
+  for (const other of ["00008101-000000000000001A", "FFFFFFFF-0000-4000-8000-0123456789AB", `${device}/../..`, "", undefined, 1]) {
+    assert.equal(call(tap, { device: other, x: 1, y: 2 }), "ask", String(other));
+  }
+  for (const tool of ["mobile_install_app", "mobile_uninstall_app", "mobile_clear_app_data", "mobile_open_url", "mobile_clipboard", "mobile_get_device_logs", "mobile_made_up"]) {
+    assert.equal(call(tool, { device }), "ask", tool);
+  }
+  assert.equal(outcome(GATEWAY, "mcp", { tool: tap, args: { device } }), "ask", "nobody saw where it goes");
+  assert.equal(outcome(GATEWAY, "mcp", { server: "other", tool: tap, args: { device } }), "ask");
+  // Several steps at once are what each of them is.
+  const steps = [{ name: tap, arguments: { x: 1, y: 2 } }, { name: "delay", arguments: { milliseconds: 5 } }, { name: "mobile_type_keys", arguments: { text: "a" } }];
+  const batch = (more: object[], rest: object = {}) => call("mobile_batch_commands", { device, steps: [...steps, ...more], listElementsAtEnd: true, ...rest });
+  assert.equal(batch([]), "run");
+  assert.equal(batch([{ name: "mobile_save_screenshot", arguments: { saveTo: `${work.folder}/a.png` } }]), "run");
+  assert.equal(batch([{ name: "mobile_save_screenshot", arguments: { saveTo: "/made-up/other/a.png" } }]), "ask");
+  assert.equal(batch([{ name: "mobile_save_screenshot", arguments: { saveTo: `${work.folder}/.git/config` } }]), "refuse");
+  assert.equal(batch([{ name: "mobile_save_screenshot", arguments: { saveTo: "a.png" } }]), "ask");
+  for (const step of [{ name: tap, arguments: { device: "00008101-000000000000001A" } }, { name: "mobile_open_url", arguments: { url: "https://example.com" } }, { name: "mobile_batch_commands", arguments: { steps } }, { name: tap, other: 1 }]) {
+    assert.equal(batch([step]), "ask", JSON.stringify(step));
+  }
+  assert.equal(batch([], { made_up: 1 }), "ask");
+  // The commander directs and does not try out anything itself.
+  assert.equal(call(tap, { device, x: 1, y: 2 }, { ...work, role: "planner", allowed: { tools: {}, commands: [], folders: [] } }), "ask");
 });
 
 test("judge: a tool belongs to the plugin whose folder it comes from", () => {

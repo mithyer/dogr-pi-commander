@@ -46,6 +46,34 @@ test("around: an agent in a submodule reads the project around it unasked, and t
   assert.equal(outcome("read", { path: "../docs/a.md" }, coder(`${WORK}/sub`)), "ask", "without a project around it nothing changes");
 });
 
+test("installed: programs are read unasked, settings and changes are not, and a folder that was allowed is named", () => {
+  const look = (tool: string, input: Record<string, unknown>, opened?: string[]) => besideReading(coder(), (each) => judge(tool, input, each), opened);
+  const shell = (command: string, opened?: string[]) => look("bash", { command }, opened);
+  for (const path of ["/usr/lib/a", "/opt/homebrew/lib/node_modules/a/b.js", "~/.pi/agent/npm/node_modules/a/index.ts", "~/Library/Developer/CoreSimulator/Devices/a"]) {
+    assert.equal(look("read", { path }), undefined, path);
+    assert.ok(look("write", { path }), `writing ${path}`);
+  }
+  for (const command of ["ls /usr/share | head", "grep -rn a /opt/homebrew/lib/node_modules/a"]) assert.equal(shell(command), undefined, command);
+  for (const path of ["/opt/homebrew/etc/a", "~/.pi/agent/sessions/a", "/usr/local/var/a"]) assert.ok(look("read", { path }), path);
+  assert.ok("refuse" in look("read", { path: "~/.pi/agent/auth.json" })!);
+  assert.ok("refuse" in look("read", { path: "~/.ssh/id_made_up" })!);
+  // `/etc` is a link on macOS. What was allowed holds for each of its names.
+  const { reads } = look("read", { path: "/etc/hosts" }) as { reads: string[] };
+  assert.deepEqual(reads, [realpathSync("/etc")]);
+  assert.deepEqual((shell("cat /etc/hosts | head -3") as { reads: string[] }).reads, reads);
+  for (const command of ["ls /etc", "cat /etc/shells"]) assert.equal(shell(command, reads), undefined, command);
+  // What the plugin pi-rtk-optimizer puts in front of every command, and the same variable with another file.
+  const counted = (file: string) => `export RTK_DB_PATH='${file}'; rtk ls /usr/share`;
+  assert.equal(shell(counted(join(tmpdir(), "pi-rtk-optimizer/history.db"))), undefined);
+  for (const file of [join(tmpdir(), "other.db"), `${homedir()}/pi-rtk-optimizer/history.db`]) assert.ok(shell(counted(file)), file);
+  // Whatever does something else as well is no reading.
+  for (const command of ["cat /etc/hosts && npm test", "cp a.txt /etc/hosts", "curl https://example.com"]) {
+    const verdict = shell(command, command.startsWith("cat") ? [] : reads);
+    assert.ok(verdict && !("reads" in verdict), command);
+  }
+  assert.ok(!("reads" in look("read", { path: homedir() })!), "the whole home folder is never opened");
+});
+
 test("tools: only those of an agent", () => {
   for (const tool of ["read", "grep", "find", "ls", "report"]) assert.equal(refuse(tool, {}, coder()), undefined, tool);
   for (const tool of ["codemode", "mcp__x__y", "powershell"]) assert.ok(refuse(tool, {}, coder()), tool);

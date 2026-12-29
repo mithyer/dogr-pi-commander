@@ -320,6 +320,8 @@ export default function commander(pi: ExtensionAPI): void {
   let userSpoke = Date.now();
   /** The questions of agents that the model was shown, as `task:number`. It can allow no other one. */
   const read = new Set<string>();
+  /** For each agent whose pane the user typed into, up to when the user agreed that the commander goes on, see `typedAt` of the crew. */
+  const goesOn = new Map<string, number>();
   /** The sessions of the user that the backend named and that may be read, by file. Only in memory: a new commander asks again. */
   const shown = new Set<string>();
   /** The sessions the user picked for panes whose backend cannot name them, by terminal, with the times the files had at the last read. */
@@ -407,16 +409,25 @@ export default function commander(pi: ExtensionAPI): void {
   };
 
   /**
-   * Asks the user before the commander acts on an agent whose pane the user typed into: the user wins.
+   * Asks the user before the commander acts on an agent whose pane the user typed into: the user wins. A yes holds until the user types
+   * there again: an agent asks the commander dozens of times, and one remark in its pane must not bring a question for each of them.
    *
+   * @param crew - the agents
    * @param agent - the agent
    * @param ctx - the context of the tool call
    * @returns whether it may act
    */
-  // TEST:extension.test.ts[user first]
-  const mayTouch = async (agent: AgentFacts, ask: Ask): Promise<boolean> =>
-    !agent.userTyped || agent.state === "gone" ||
-    ask("The user typed there", `You typed into ${agent.task} (${agent.title}). May the commander go on with it?`);
+  // TEST:extension.test.ts[user first, typed once]
+  const mayTouch = async (crew: Crew, agent: AgentFacts, ask: Ask): Promise<boolean> => {
+    if (!agent.userTyped || agent.state === "gone") return true;
+    // Looked at before the question: what the user types while it is open is newer than the yes.
+    const typed = crew.typedAt(agent.task);
+    if (goesOn.get(agent.task) === typed) return true;
+    const text = `You typed into ${agent.task} (${agent.title}). May the commander go on with it? A yes holds until you type there again.`;
+    if (!(await ask("The user typed there", text))) return false;
+    goesOn.set(agent.task, typed);
+    return true;
+  };
 
   /**
    * Asks the user before the work goes on after too many failures. Plain code asks, so that the model cannot go round in circles.
@@ -1405,7 +1416,7 @@ export default function commander(pi: ExtensionAPI): void {
       const agent = crew.report(params.task).agent;
       crew.canSend(params.task);
       const ask = asking(ctx, purpose(`send ${agent.role} ${agent.task} (${agent.title}) a further instruction`, params.plan, params.saw));
-      if (!(await mayTouch(agent, ask))) return `Not sent: the user keeps ${agent.task} for now.`;
+      if (!(await mayTouch(crew, agent, ask))) return `Not sent: the user keeps ${agent.task} for now.`;
       const refused = agent.role === "coder" ? await unchecked(crew, agent.folder, ctx, ask) : undefined;
       if (refused) return `Not sent: ${refused}`;
       if (agent.role !== "planner" && !(await mayShare(scope, agent.folder, ask))) {
@@ -1486,6 +1497,7 @@ export default function commander(pi: ExtensionAPI): void {
   tool(
     "agent_answer",
     "Decides whether a tool call of one of your agents may run, when it waits for you. It counts for that one call. When the question " +
+      "has `reads`, a yes also covers reading those folders until your next instruction. When it " +
       "has `repeat`, `further` also allows the calls that follow with the same tool and the same parameters named there; only places on the " +
       "screen, typed text and the like may be others. That ends with your next instruction or when the user types there. Read the question " +
       "with task_report first. Allow only what the user's goal and your instruction need; when you are not sure, ask the user and " +
@@ -1509,7 +1521,7 @@ export default function commander(pi: ExtensionAPI): void {
         // Checked first, so that the user is not asked about something that cannot be allowed now.
         if (asked?.writes) crew.oneWriter(agent.folder, agent.task);
         const ask = asking(ctx, purpose(`allow a call${row ? ", and further ones like it," : ""} of ${agent.role} ${agent.task} (${agent.title}): ${asked?.what ?? ""}`, params.reason));
-        if (!(await mayTouch(agent, ask))) return `Not allowed: the user keeps ${agent.task} for now.`;
+        if (!(await mayTouch(crew, agent, ask))) return `Not allowed: the user keeps ${agent.task} for now.`;
         if (asked?.writes && !(await mayShare(scope, agent.folder, ask))) {
           return `Not allowed: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
         }
@@ -1537,7 +1549,7 @@ export default function commander(pi: ExtensionAPI): void {
       const agent = crew.report(params.task).agent;
       const verb = params.how === "interrupt" ? "interrupted" : "ended";
       const ask = asking(ctx, purpose(`${params.how} ${agent.role} ${agent.task} (${agent.title})`, params.why));
-      if (!(await mayTouch(agent, ask))) return `Not ${verb}: the user keeps ${agent.task} for now.`;
+      if (!(await mayTouch(crew, agent, ask))) return `Not ${verb}: the user keeps ${agent.task} for now.`;
       if (params.how === "interrupt") {
         crew.interrupt(params.task);
         return `${params.task} is being interrupted.`;

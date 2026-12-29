@@ -138,7 +138,7 @@ const KNOWN: Record<string, { note: string; free?: Record<string, Check> }> = {
     note: "Keeps long output out of the conversation. Its shell commands follow the rules of an agent's own shell; other code is asked.",
     free: { ctx_execute: execute, ctx_batch: batch, ctx_search: kept, ctx_resume: resume },
   },
-  "pi-mcp-adapter": { note: "Brings the tools of your MCP servers. Calls are asked about first; the commander can let an agent repeat a step on one device." },
+  "pi-mcp-adapter": { note: "Brings the tools of your MCP servers. Calls are asked about first, except for looking up a tool and trying out an app in a simulator with mobile-mcp." },
   "@narumitw/pi-lsp": { note: "Asks language servers about mistakes and can repair them. Every call is asked about first." },
   "@juicesharp/rpiv-ask-user-question": { note: "Lets a model ask you a question; an agent waits in its pane for your answer. Every call is asked about first." },
   "pi-rtk-optimizer": { note: "Puts rtk in front of shell commands. The rules look at the command behind it." },
@@ -163,6 +163,24 @@ const GATEWAY = "pi-mcp-adapter";
  */
 const modeOf = (input: Record<string, unknown>) =>
   ["action", "cancelTask", "tool", "connect", "describe", "search"].find((key) => input[key]);
+
+/** What a call of the gateway holds that only shows which servers and tools there are. It may start a server that the user set up. */
+const LOOKING_UP = new Set(["describe", "instructions", "search", "server", "regex", "includeSchemas", "limit", "offset"]);
+
+/** The tool of mobile-mcp that does several steps at once. */
+const BATCH = "mobile_batch_commands";
+
+/**
+ * What mobile-mcp does on a screen, and what it reads there. Installing and removing apps, their data, web addresses and the logs of the
+ * computer are not among it.
+ */
+const ON_SCREEN = new Set(
+  [
+    ...["click_on_screen_at_coordinates", "double_tap_on_screen", "long_press_on_screen_at_coordinates", "drag_on_screen", "swipe_on_screen"],
+    ...["type_keys", "fill_text", "press_button", "launch_app", "terminate_app", "set_orientation"],
+    ...["list_elements_on_screen", "take_screenshot", "get_screen_size", "get_orientation", "get_foreground_app", "list_apps"],
+  ].map((name) => `mobile_${name}`),
+);
 
 /** Parameters whose text is run as a command by many tools. */
 const COMMANDS = /^(commands?|cmd|code|script)$/i;
@@ -291,9 +309,8 @@ function lasting({ name }: Plugin, tool: string, input: Record<string, unknown>)
     // A text in the place of the parameters could hide a command from the line above.
     if (typeof input.args === "string") return undefined;
     // Allowing the gateway itself would allow every tool behind it, so the one that is called is named.
-    const mode = modeOf(input);
-    if (mode === "tool") what = `${tool}: ${input.server ? `${input.server}/` : ""}${input.tool}`;
-    else if (tool === "mcp") what = mode === "describe" || mode === "search" ? `mcp ${mode}` : undefined;
+    if (modeOf(input) === "tool") what = `${tool}: ${input.server ? `${input.server}/` : ""}${input.tool}`;
+    else if (tool === "mcp") what = undefined;
   }
   return isToolName(what) ? what : undefined;
 }
@@ -319,6 +336,11 @@ export function judgePlugin(plugin: Plugin, tool: string, input: Record<string, 
   for (const text of commandsIn(input)) {
     const refuse = refusedCommand(text, work);
     if (refuse) return { refuse };
+  }
+  if (plugin.name === GATEWAY) {
+    if (tool === "mcp" && Object.keys(input).every((key) => LOOKING_UP.has(key))) return undefined;
+    const tried = triesOut(tool, input, work);
+    if (tried) return tried.verdict;
   }
   const name = work.allowed && lasting(plugin, tool, input);
   if (name && work.allowed?.tools[plugin.id]?.includes(name)) return undefined;
@@ -346,6 +368,59 @@ function behind(tool: string, input: Record<string, unknown>): { tool: string; a
   } catch {
     return undefined;
   }
+}
+
+/**
+ * Tells whether a device is a simulator of Xcode or an emulator of Android on this computer. A real iPhone can have an id of the same form,
+ * so the one of a simulator has to be there.
+ *
+ * @param device - the id that a call names
+ */
+function isSimulator(device: unknown): boolean {
+  if (typeof device !== "string") return false;
+  if (/^emulator-\d+$/.test(device)) return true;
+  return /^[0-9A-F]{8}(-[0-9A-F]{4}){3}-[0-9A-F]{12}$/i.test(device) && existsSync(join(homedir(), "Library/Developer/CoreSimulator/Devices", device));
+}
+
+/**
+ * Judges a call with which an agent tries out an app in a simulator. Such a device is there for tests, and one app takes hundreds of taps.
+ *
+ * @param tool - the name of the tool, or that of the gateway
+ * @param input - its parameters
+ * @param work - who calls it and where
+ * @returns what stands against it, if anything; undefined when it is another call, which is judged like any
+ */
+// TEST:plugins.test.ts[simulator]
+function triesOut(tool: string, input: Record<string, unknown>, work: Work): { verdict?: Verdict } | undefined {
+  // The commander itself does not do the work of an agent.
+  if (work.allowed) return undefined;
+  const isRecord = (value: unknown): value is Record<string, unknown> => typeof value === "object" && value !== null && !Array.isArray(value);
+  const through = tool === "mcp" || modeOf(input) === "tool";
+  if (through && Object.keys(input).some((key) => !["tool", "server", "args"].includes(key))) return undefined;
+  const call = through ? behind(tool, input) : { tool, args: input };
+  // The gateway also takes the name of a tool with that of its server before it.
+  const first = /^mcp__mobile_mcp__(?:mobile_mcp_)?(mobile_\w+)$/.exec(call?.tool ?? "")?.[1];
+  if (!first || !isRecord(call!.args)) return undefined;
+  /** Judges one step. */
+  const step = (name: unknown, args: Record<string, unknown>): { verdict?: Verdict } | undefined => {
+    if (name === "mobile_list_available_devices") return {};
+    if (!isSimulator(args.device) || commandsIn(args).length) return undefined;
+    // Where a path without its beginning leads only the server knows.
+    if (name === "mobile_save_screenshot" && typeof args.saveTo === "string" && isAbsolute(args.saveTo)) {
+      return { verdict: judge("write", { path: args.saveTo }, work) };
+    }
+    return ON_SCREEN.has(String(name)) ? {} : undefined;
+  };
+  if (first !== BATCH) return step(first, call!.args);
+  const { device, steps, stopOnError: _stop, listElementsAtEnd: _list, ...more } = call!.args;
+  if (!isSimulator(device) || !Array.isArray(steps) || Object.keys(more).length) return undefined;
+  const judged = steps.map((each) => {
+    if (!isRecord(each) || Object.keys(each).some((key) => !["name", "arguments"].includes(key))) return undefined;
+    if (each.name === "delay") return {};
+    // A step can name another device.
+    return isRecord(each.arguments ?? {}) ? step(each.name, { device, ...(each.arguments as object) }) : undefined;
+  });
+  return judged.every((each) => each !== undefined) ? { verdict: together(judged.map(({ verdict }) => verdict)) } : undefined;
 }
 
 /**

@@ -51,7 +51,7 @@ const MOST_BETWEEN = 5_000;
 export interface Wait {
   /** Whether it is answered at all. */
   on: boolean;
-  /** How long it waits for the user before, in seconds. */
+  /** How long it waits for the user before, in seconds; 0 when it is not shown at all, which only a confirmation can be. */
   seconds: number;
 }
 

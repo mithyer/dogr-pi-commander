@@ -150,6 +150,8 @@ export default function worker(pi: ExtensionAPI): void {
   const handedOn = new HandedOn();
   /** What the commander allowed together with further calls like it. Its next instruction and a word of the user end that. */
   let repeats: Repeat[] = [];
+  /** The folders outside of the work folder that the commander allowed to be read, for as long as `repeats`. */
+  let opened: string[] = [];
   /** The calls that throw something away and are not over yet. */
   const losing = new Set<string>();
   /** What ends each wait for an answer without one. Several calls can wait at once, when a script of the agent makes them. */
@@ -360,6 +362,7 @@ export default function worker(pi: ExtensionAPI): void {
     if (title !== named) pi.setSessionName(`${task.id}: ${(named = title)}`);
     failed.clear();
     repeats = [];
+    opened = [];
     begin("commander");
     if (fresh) lookBefore();
     if (fresh) starting = Date.now() + START_WAIT;
@@ -454,6 +457,7 @@ export default function worker(pi: ExtensionAPI): void {
     folder.note({ kind: "user" });
     // From here on the commander has to ask the user before it goes on with this agent, so nothing runs on its earlier word.
     repeats = [];
+    opened = [];
     // A remark of the user during a run does not make it the user's own run; the report is still owed.
     if (!busy) begin("user");
   });
@@ -542,7 +546,7 @@ export default function worker(pi: ExtensionAPI): void {
     const state = dirname(dirname(folder.path));
     const work = { ...task, state, pi: process.env.PI_CODING_AGENT_DIR };
     const plugin = pluginOf(plugins, pi.getAllTools().find(({ name }) => name === event.toolName)?.sourceInfo.path);
-    const verdict = besideReading(work, (each) => (plugin ? judgePlugin(plugin, event.toolName, input, each) : judge(event.toolName, input, each)));
+    const verdict = besideReading(work, (each) => (plugin ? judgePlugin(plugin, event.toolName, input, each) : judge(event.toolName, input, each)), opened);
     if (!verdict) return undefined;
     const block = (reason: string) => {
       folder.note({ kind: "refused", tool: event.toolName, reason: oneLine(reason) });
@@ -576,7 +580,7 @@ export default function worker(pi: ExtensionAPI): void {
     // The gateway hands the call on to its tool, and that one is of the same row.
     if (repeat && repeats.some((each) => isDeepStrictEqual(each, repeat))) return undefined;
     const id = folder.notes().filter((note) => note.kind === "ask").length + 1;
-    const more = { ...(verdict.writes ? { writes: true as const } : {}), ...(repeat ? { repeat } : {}) };
+    const more = { ...(verdict.writes ? { writes: true as const } : {}), ...(repeat ? { repeat } : {}), ...(verdict.reads ? { reads: verdict.reads } : {}) };
     const question = { id, tool: event.toolName, what, reason: verdict.ask, ...more };
     folder.note({ kind: "ask", question, at: Date.now() });
     const answer = await answerTo(id, ctx.signal);
@@ -585,6 +589,7 @@ export default function worker(pi: ExtensionAPI): void {
     // Only this extension knows what the call was, so it alone decides whether further ones can be allowed.
     const further = answer?.allow && answer.further && repeat;
     if (further) repeats.push(further);
+    if (answer?.allow && verdict.reads) opened.push(...verdict.reads);
     folder.note({ kind: "answered", id, allow: answer?.allow ?? false, by: answer ? "commander" : "nobody", ...(further ? { further: true } : {}) });
     if (answer?.allow) return run();
     const why = answer ? `The commander did not allow it${answer.reason ? `: ${answer.reason}` : ""}.` : "Nobody allowed it.";

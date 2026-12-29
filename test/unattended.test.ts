@@ -51,4 +51,5 @@ test("countdown: for one question at a time, and anew when the user is there", (
   assert.equal(after(-100, two), 5, "the clock was set back");
   assert.equal(after(5, two), 0);
   assert.equal(after(5, two), 0);
+  assert.equal(after(1, one, { on: true, seconds: 0 }), 0, "no time at all");
 });

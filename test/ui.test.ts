@@ -255,6 +255,30 @@ test("unattended: the form is sent with the advice, but not while the user has p
   await until(() => terminal.statuses.at(-1)?.state !== "blocked", "nobody is waited for any more");
 });
 
+test("at once: a question is agreed to before the window shows it, except the one after failures", async (t) => {
+  const { terminal, told, write, settings } = open(t);
+  const answers = () => ofType(told, "extension_ui_response");
+  attend(settings, { confirmations: { on: true, seconds: 1, atOnce: true } });
+  await until(() => told().length > 1, "pi listens");
+  write("ask");
+  await until(() => answers().length > 0, "it is answered");
+  assert.deepEqual(answers(), [{ type: "extension_ui_response", id: "q1", confirmed: true }]);
+  await until(() => terminal.text.includes("New branch: Yes (without you)"), "the conversation says so");
+  assert.ok(!terminal.text.includes("Switch anyway?"));
+  assert.ok(terminal.statuses.every(({ state }) => state !== "blocked"), "nobody is called");
+});
+
+test("at once: failures wait all the same", async (t) => {
+  const { terminal, told, write, settings } = open(t);
+  attend(settings, { confirmations: { on: true, seconds: 0 } });
+  await until(() => told().length > 1, "pi listens");
+  write("ask after failures");
+  await until(() => terminal.text.includes("Several failures"), "the question is drawn");
+  await sleep(1_500);
+  assert.equal(ofType(told, "extension_ui_response").length, 0);
+  terminal.press("\x1b");
+});
+
 test("unattended: whether the work goes on after failures waits for the user", async (t) => {
   const { terminal, told, write, settings } = open(t);
   attend(settings, { confirmations: { on: true, seconds: 1 } });

@@ -429,6 +429,31 @@ test("user first: a pane the user typed into is neither interrupted nor closed w
   assert.match(await call("agent_stop", { task: "c1", how: "end" }), /closed/);
 });
 
+test("typed once: a yes about a pane the user typed into holds until the user types there again", async (t) => {
+  const { start, call, user, asked, r, scope } = await inSpace(t, {});
+  await start("coder", "work");
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  /** Has the agent ask and the commander allow it. */
+  const allow = async (id: number) => {
+    folder.note({ kind: "ask", question: { id, tool: "bash", what: "curl example.com", reason: "network" }, at: 1 });
+    await call("task_report", { task: "c1" });
+    const text = await call("agent_answer", { task: "c1", question: id, allow: true });
+    folder.note({ kind: "answered", id, allow: true, by: "commander" });
+    return text;
+  };
+  folder.note({ kind: "user" });
+  user.confirm = false;
+  assert.match(await allow(1), /^Not allowed: the user keeps c1/);
+  user.confirm = true;
+  for (const id of [2, 3, 4]) assert.match(await allow(id), /^Allowed/);
+  assert.equal(asked.length, 2, "a no is no answer for the next time, a yes is");
+  assert.match(await call("agent_send", { task: "c1", instruction: "report" }), /^Sent/);
+  assert.equal(asked.length, 2);
+  folder.note({ kind: "user" });
+  assert.match(await allow(5), /^Allowed/);
+  assert.deepEqual(asked, Array(3).fill("The user typed there"));
+});
+
 /** Puts the pane t2 of the user, which is working, into this folder. */
 function userWorksIn(dir: string, folder: string | undefined): void {
   const file = join(dir, "world.json");

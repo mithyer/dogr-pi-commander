@@ -99,6 +99,8 @@ export interface Question {
   writes?: true;
   /** Set when further calls like this one can be allowed with it. */
   repeat?: Repeat;
+  /** Set when the call only reads outside of the work folder: a yes counts for everything in these folders until the next instruction. */
+  reads?: string[];
 }
 
 /** What the commander decided about a question. */

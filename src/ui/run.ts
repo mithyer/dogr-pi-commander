@@ -12,6 +12,7 @@ import { installedPlugins, pluginsFor } from "../plugins.ts";
 import { answersText } from "../questions.ts";
 import { choosePreset, chosenPreset, presetFile } from "../preset.ts";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
+import { agreesAt } from "../unattended.ts";
 import { VERSION, isNewer } from "../version.ts";
 import { ExchangeReader } from "./exchange.ts";
 import { worksIn } from "./links.ts";
@@ -253,6 +254,20 @@ export function runUi(
       talk.answered(question, choice.label, alone, request !== undefined);
       screen.update();
       tellStatus();
+    };
+    /** Agrees to the questions that the user does not want to see at all, before the window shows them. */
+    // TEST:ui.test.ts[at once]
+    const agreeAtOnce = () => {
+      for (const question of [...talk.questions]) {
+        const at = agreesAt(question.title, question.choices.map(({ label }) => label));
+        if (at === undefined) continue;
+        try {
+          const { on, seconds } = readSettings(file).unattended.confirmations;
+          if (on && seconds === 0) answer(at, question, { alone: 0 });
+        } catch {
+          // With a mistake in the settings the user is asked, as always.
+        }
+      }
     };
     /** Whether the user said something that pi has not begun to work on. */
     let asked = false;
@@ -528,6 +543,7 @@ export function runUi(
           if (reply) send(reply);
         }
         status.take(record);
+        agreeAtOnce();
         // The window first: new questions bring back a form that was put aside, and that is what the terminal is told.
         screen.update();
         tellStatus();

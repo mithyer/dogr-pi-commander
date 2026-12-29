@@ -69,6 +69,20 @@ test("unattended: each kind of question has its own switch and time, and the tim
   assert.throws(() => writeSettings(file, { unattended: { form: { seconds: 0 } } }), /whole number/);
   assert.throws(() => writeSettings(file, { unattended: { form: 1 } }), /has to be an object/);
   assert.equal(readSettings(file).unattended.form.seconds, 600);
+
+  // Only a confirmation can do without any time. The file says it so that an older version still reads it.
+  const confirmations = () => readSettings(file).unattended.confirmations;
+  const saved = () => JSON.parse(readFileSync(file, "utf8")).unattended.confirmations;
+  writeSettings(file, { unattended: { confirmations: { seconds: 0 } } });
+  assert.deepEqual([confirmations(), saved()], [{ on: true, seconds: 0 }, { on: true, seconds: 1, atOnce: true }]);
+  writeSettings(file, { unattended: { confirmations: { on: false } } });
+  assert.deepEqual(confirmations(), { on: false, seconds: 0 });
+  writeSettings(file, { unattended: { confirmations: { on: true, seconds: 10 } } });
+  assert.deepEqual([confirmations(), saved()], [{ on: true, seconds: 10 }, { on: true, seconds: 10 }]);
+  writeFileSync(file, JSON.stringify({ unattended: { confirmations: { on: true, seconds: 30, atOnce: true } } }));
+  assert.equal(confirmations().seconds, 30, "an older version changed the time");
+  writeFileSync(file, JSON.stringify({ unattended: { confirmations: { on: true, seconds: 0 } } }));
+  assert.equal(confirmations().seconds, 0, "written by hand");
 });
 
 test("read: content that is not an object is named, not spread into the file", (t) => {

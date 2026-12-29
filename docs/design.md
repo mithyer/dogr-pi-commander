@@ -503,11 +503,12 @@ form (five minutes). Each has its own time. Once one is on, such a question is a
 | What is agreed to | The questions of plain code, a push and a tag included (owner's decision of 2026-12-26), except the one after too many failures. |
 | Which button | "Yes", never "Always allow" or "Allow this session". With changes that are not committed "Leave them", which commits nothing. The newest conversation when one is to be read. A question without a button known to agree, as one of a plugin can be, waits (`agreesAt`). One that a plugin asks by itself with Yes and No is answered with "Yes" as well (owner's decision of 2026-12-27), although the phone cannot answer it (below): the switch is the user's own word for all of them. |
 | The form | What the user filled in, and the recommended option where nothing is. Without a recommendation it stays "no answer: take this for no permission". |
+| At once | The time of the confirmations can be 0 (asked, 2026-12-29). `src/ui/run.ts` then answers before the window, the status of the terminal and the phone hear of the question (`agreeAtOnce`), and the conversation has a plain line instead of a yellow one. The form cannot do that: nobody could ever answer the commander. |
 | What waits all the same | Whether the work goes on after too many failures (owner's decision of 2026-12-26): nothing else stops agents that fail again and again. It is known by its title (`FAILURES`). A confirmation of the window itself (`/new`, `/resume`, `/stop`), and a form that was put aside or is covered. |
 | The time | It is shown above the buttons. Any key and the mouse start it anew. Only what is on top counts, and each question has its own time. A computer that slept goes on where it was: at most five seconds count between two looks. |
 | What stays refused | Everything that nobody can allow. No question is left out or changed by this; only the answer comes from elsewhere. |
 | Afterwards | The conversation says "without you, after ..." for a question. The message of the form begins with `[note of dgrm`, so that the commander knows it too; it does not count as a word of the user, who alone clears the failures in a row and the panes that may not be read. |
-| Settings file | `"unattended": {"confirmations": {"on": true, "seconds": 60}, "form": {"on": true, "seconds": 300}}`, one for all commanders of the computer. A key of its own, because an older `dgrm` that runs beside this one refuses a limit it does not know. |
+| Settings file | `"unattended": {"confirmations": {"on": true, "seconds": 60}, "form": {"on": true, "seconds": 300}}`, one for all commanders of the computer. A key of its own, because an older `dgrm` that runs beside this one refuses a limit it does not know. It would also refuse 0 seconds and start no agent, so "at once" is written as `"seconds": 1, "atOnce": true`; with any other time `atOnce` does not count. |
 
 While the question after failures waits, the commander stands still, as with any question of plain code: a call that another agent asks about
 meanwhile is refused after ten minutes. The parts are `src/unattended.ts` (which button, and the countdown) and `src/ui/screen.ts` (`#count`).
@@ -723,6 +724,8 @@ talk -> goal and acceptance -> user agrees -> plan -> code -> check -> report
 - **"Done" is a claim.** A task is finished when its acceptance check passed, not when the agent stopped.
 - **Stopping without a report is not a result.** The agent is asked for the report once, then the task counts as failed, also for the
   limit of failures.
+- **A yes holds.** When the user agreed that the commander goes on with an agent in whose pane they typed, that counts until they type there
+  again (2026-12-29). Before, one remark brought the question back for every call that agent asked about: 17 times in 20 minutes.
 - **The user wins.** An instruction waits while a run the user began is going on. After the user typed into a pane, the commander asks
   before it instructs, interrupts or closes that agent. What the commander's own instruction led to is still told.
 - **What the user lets go on still belongs to the instruction.** While the last instruction has no report (the agent was interrupted, its
@@ -850,7 +853,7 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 
 | Risk | Rule |
 |---|---|
-| An agent reads or writes outside its folder | The commander is asked (below). The folders for temporary files are free, and for an agent in a submodule reading the project around it. The planner writes its plan file and temporary files; any other change is asked about (below). |
+| An agent reads or writes outside its folder | The commander is asked (below). The folders for temporary files are free, and so is reading installed programs and, for an agent in a submodule, the project around it. The planner writes its plan file and temporary files; any other change is asked about (below). |
 | An agent or the commander calls a tool that a plugin brought | Asked about, unless the tool was tried (section 3). |
 | An agent uses the network or changes the programs of the computer | The commander is asked. |
 | An agent runs a git command beyond the usual work | The commander is asked (below). |
@@ -909,6 +912,25 @@ a row of steps (below).
 - The hook sees the call, not what it does: a script, a changed test or code given to an interpreter (`python3 -c`) can do anything without being asked about. This stops mistakes,
   it does not contain an agent that works against the user. That needs a sandbox of the system.
 
+### What is not asked about any more (asked, 2026-12-29)
+
+After the rows below there were still 80 questions of agents in 12 hours, and the commander had allowed nearly every one. Each costs it two
+calls of its model and the agent about 15 seconds. 54 went through the gateway to MCP servers, 20 were for reading outside of the folder.
+
+| What | Rule |
+|---|---|
+| Looking up tools | `mcp` with nothing but `search`, `describe`, `server`, `instructions` and what belongs to them, also for the commander itself. It may start a server that the user set up. |
+| A simulator | For agents, what mobile-mcp does and reads on the screen of a simulator (`ON_SCREEN` in `src/plugins.ts`), also as a list of steps. The device has to be there as a simulator of Xcode, or be an emulator of Android; a real phone is asked about as before. A picture that is saved is judged like a file that is written. Installing, removing, data, addresses and logs are asked about. |
+| Installed programs | Reading them (`installed` in `src/guard.ts`): packages of the system and of Homebrew, Xcode, the plugins of pi. Not the folders with settings. |
+| What a plugin adds | pi-rtk-optimizer puts `export RTK_DB_PATH=...` in front of every command, so no command counted as reading. That variable with exactly its own file is no reason to ask (`RTK_HISTORY`). |
+| A folder that was allowed | A yes to a call that only reads outside of the folder holds for that folder until the next instruction or a word of the user. The question names it in `reads`. One that also holds keys, logins, the files of the commander or the whole home folder is never opened that way. |
+
+**Measured** by judging the 88 questions since 2026-12-28 21:00 again: 59 are not asked any more. What is left are a real phone, folders of
+the user, the network, and git that changes branches or throws something away.
+
+What this gives up: an app in a simulator can be connected to something real, for example to a terminal of the user, and nobody looks at what
+an agent types there. The instruction has to say what is not to be touched.
+
 ### Allowing a row of steps (asked, 2026-12-28)
 
 Of those 171 questions 90 were asked twice or were about the agent's own conversation, which was repaired before (0.9.31). Of the other 81
@@ -917,7 +939,7 @@ all but about 12 were the same step again: a tap, a swipe or a text on the same 
 | Point | Rule |
 |---|---|
 | What is offered | The question has `repeat` with the tool and what has to stay the same. The worker extension writes it (`repeatOf` in `src/plugins.ts`), and it alone decides what is covered. |
-| For which calls | A tool of a plugin, called with a `device` and with nothing but plain values. Not the shell, code, files and the network, not a tool with rules of its own, not a planner's call. `mobile_batch_commands` takes a list of steps, so it is asked about every time. |
+| For which calls | A tool of a plugin, called with a `device` and with nothing but plain values. Not the shell, code, files and the network, not a tool with rules of its own, not a planner's call. `mobile_batch_commands` takes a list of steps, so it is never part of a row. |
 | What may differ | Places on the screen, typed text, the direction, length and time of a gesture, and how a screen is shown (`LOOSE`). Everything else is compared, also what is not known: another device, app, file, address or button is another question. |
 | How long | Until the next instruction, a word of the user in that pane, or the end of the agent. It is kept in the memory of the agent only. |
 | What it gives up | The commander does not see the later steps. They stand in the pane of the agent, and the window says "allowed until its next instruction". What is refused by plain code stays refused, because that is looked at before. |

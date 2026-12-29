@@ -654,6 +654,23 @@ test("several questions: calls that a script makes at once wait together, and ea
   assert.deepEqual(folder.notes().flatMap((note) => (note.kind === "answered" ? [note.by] : [])), Array(4).fill("commander"));
 });
 
+test("reads: a yes to reading a folder holds for all of it until the next instruction", async (t) => {
+  const read = (path: string) => ({ tool: "read", args: { path } });
+  const { crew, folder, rest } = await agent(t, [read("/etc/hosts"), read("/etc/shells"), DONE, read("/etc/hosts"), DONE]);
+  const asked = () => folder.notes().flatMap((note) => (note.kind === "ask" ? [note.question] : []));
+  folder.order({ kind: "instruction", text: "Look." });
+  await until(() => asked().length === 1);
+  assert.deepEqual(asked()[0]!.reads, [realpathSync("/etc")]);
+  crew.answer("c1", 1, true);
+  await rest();
+  assert.equal(asked().length, 1);
+  const before = folder.notes().length;
+  folder.order({ kind: "instruction", text: "Look again." });
+  await until(() => asked().length === 2);
+  crew.answer("c1", 2, false);
+  await until(() => folder.notes().slice(before).some((note) => note.kind === "rest"));
+});
+
 test("further: the same step on the same device is asked about once, until the next instruction or a word of the user", async (t) => {
   const add = (text: string, device = "one") => ({ tool: "mcp", args: { server: "notes", tool: "add", args: { text, device } } });
   const direct = { tool: "mcp__notes__add", args: { text: "d", device: "one" } };

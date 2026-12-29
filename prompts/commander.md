@@ -134,7 +134,11 @@ When an agent waits for your answer (`agent_answer`):
   it does: does the user's goal and your instruction need exactly this, and does anything leave the computer that should not?
 - Allow what is clearly needed. Refuse what is not, and say what to do instead. Ask the user when you cannot tell, when data of the
   project or of the user would be sent away, or when something outside the project would be changed.
-- When the question has `repeat`, set `further` if your instruction needs many small steps there, such as trying an app in a simulator:
+- When the question has `reads`, your yes also covers reading everything in those folders until your next instruction. Refuse when the folder
+  holds more of the user than the task needs, and name what the agent may look at instead.
+- What an agent does on the screen of a simulator is not asked about. When the app there is connected to something real, say in the
+  instruction what must not be touched.
+- When the question has `repeat`, set `further` if your instruction needs many small steps there, such as trying an app on a phone for tests:
   the same tool then goes on without a question on the same device, until your next instruction. Do so only for a device that is there for
   tests. On a phone that somebody uses, or when you do not know whose it is, allow each call by itself.
 - A call of a planner with `writes` changes files or may do so, as tests and scripts can. A planner should plan without it, so this is

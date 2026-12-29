@@ -690,6 +690,17 @@ export class Crew {
   }
 
   /**
+   * Tells when the user last typed into the pane of an agent.
+   *
+   * @param id - the id of its task
+   * @returns a number that grows each time; -1 when it never happened
+   */
+  // TEST:extension.test.ts[typed once]
+  typedAt(id: string): number {
+    return this.#find(id).notes().findLastIndex(({ kind }) => kind === "user");
+  }
+
+  /**
    * Makes sure that an agent can be given an instruction now, so that nobody is asked anything about one that cannot be given.
    *
    * @param id - the id of its task

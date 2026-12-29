@@ -239,7 +239,8 @@ export class Talk {
   answered(question: Question, label: string, alone?: number, phone = false): void {
     this.questions = this.questions.filter((each) => each !== question);
     // The user has to find what was decided without them.
-    if (alone !== undefined) this.#notice(`${question.title}: ${label} (without you, after ${duration(alone)})`, "warning");
+    if (alone === 0) this.#notice(`${question.title}: ${label} (without you)`, "info");
+    else if (alone !== undefined) this.#notice(`${question.title}: ${label} (without you, after ${duration(alone)})`, "warning");
     else this.#notice(`${question.title}: ${label}${phone ? " (from the phone)" : ""}`, "info");
   }
 

@@ -326,10 +326,14 @@ function checked(found: unknown, place: string, chosen?: string): Settings {
   for (const [name, value] of Object.entries(unattended)) {
     if (!WAITING.includes(name as Waiting)) throw wrong(`"unattended" has no "${name}", only ${WAITING.join(", ")}.`);
     if (!isRecord(value)) throw wrong(`"${name}" in "unattended" has to be an object.`);
-    const wait = { ...UNATTENDED[name as Waiting], ...value } as Wait;
+    const { atOnce = false, ...rest } = value;
+    if (typeof atOnce !== "boolean") throw wrong(`"atOnce" of "${name}" in "unattended" has to be true or false.`);
+    const wait = { ...UNATTENDED[name as Waiting], ...rest, ...(atOnce && rest.seconds === 1 ? { seconds: 0 } : {}) } as Wait;
+    // The form is how the commander asks what it cannot decide. Without any time nobody could ever answer it.
+    const least = name === "confirmations" ? 0 : 1;
     if (typeof wait.on !== "boolean") throw wrong(`"on" of "${name}" in "unattended" has to be true or false.`);
-    if (!Number.isInteger(wait.seconds) || wait.seconds < 1 || wait.seconds > LONGEST_WAIT) {
-      throw wrong(`"seconds" of "${name}" in "unattended" has to be a whole number from 1 to ${LONGEST_WAIT}.`);
+    if (!Number.isInteger(wait.seconds) || wait.seconds < least || wait.seconds > LONGEST_WAIT) {
+      throw wrong(`"seconds" of "${name}" in "unattended" has to be a whole number from ${least} to ${LONGEST_WAIT}.`);
     }
     settings.unattended[name as Waiting] = { on: wait.on, seconds: wait.seconds };
   }
@@ -465,7 +469,11 @@ export function writeSettings(file: string, change: any, chosen?: string): Setti
   if (antigravity !== undefined) next.antigravity = antigravity;
   for (const [name, value] of Object.entries(unattended)) {
     if (!isRecord(value)) throw wrong(`"${name}" in "unattended" has to be an object.`);
-    next.unattended = { ...next.unattended, [name]: { ...next.unattended?.[name], ...value } };
+    const { atOnce, ...old } = next.unattended?.[name] ?? {};
+    // An older `dgrm` that runs beside this one refuses a file with 0 seconds and could start no agent. It does not look at `atOnce`, and
+    // when it changes the time, `atOnce` counts no longer.
+    const time = value.seconds === 0 && name === "confirmations" ? { seconds: 1, atOnce: true } : value.seconds === undefined && atOnce ? { atOnce } : {};
+    next.unattended = { ...next.unattended, [name]: { ...old, ...value, ...time } };
   }
   for (const [id, use] of Object.entries(plugins)) {
     if (!isRecord(use)) throw wrong(`the switches of "${id}" have to be an object.`);
