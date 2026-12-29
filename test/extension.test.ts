@@ -1066,7 +1066,15 @@ test("submodule: an agent works in one, and the steps of the commander reach it"
   const there = { submodule: "libs/one" };
   assert.match(await call("space_status"), /for the parameter submodule: \["libs\/one","two"\]/);
   await assert.rejects(start("coder", "work", { submodule: "none" }), /No submodule "none" is checked out in your folder\. There are "libs\/one", "two"\./);
-  await assert.rejects(start("coder", "work", { ...there, worktree: "x" }), /Name the worktree alone/);
+  await assert.rejects(start("coder", "work", { ...there, worktree: "x" }), /made no worktree/);
+
+  // A worktree made for a submodule accepts that same submodule alongside `worktree`, and refuses any other one.
+  await call("worktree_add", { branch: "feat/sub-wt", ...there });
+  await assert.rejects(start("planner", "report", { worktree: "feat/sub-wt", submodule: "two" }), /Name the worktree alone/);
+  assert.match(await start("planner", "report", { worktree: "feat/sub-wt", ...there }), /^Started planner p1 .* in the worktree /);
+  await until(() => sent.some((line) => line.includes("planner p1 handed in")));
+  await call("agent_stop", { task: "p1", how: "end", why: "over" });
+  await call("worktree_remove", { branch: "feat/sub-wt" });
 
   // As after `git submodule update`.
   one.git("checkout", "--quiet", "--detach");

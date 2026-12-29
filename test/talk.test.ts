@@ -46,6 +46,35 @@ test("steps: handing out work shows a card, a step and what did not happen", () 
   ]);
 });
 
+test("steps: a failed or refused dispatch removes its plan card so retries do not repeat it", () => {
+  const talk = new Talk();
+  const args = { saw: "Upstream changed.", plan: "Start a planner in a worktree.", role: "planner", title: "check" };
+  // Live: the card appears while running, is removed on failure, and stays on the succeeding retry.
+  talk.apply({ type: "tool_execution_start", toolCallId: "c1", toolName: "agent_start", args });
+  assert.equal(talk.entries.filter((entry) => entry.kind === "plan").length, 1);
+  talk.apply({ type: "tool_execution_end", toolCallId: "c1", toolName: "agent_start", isError: true, result: { content: [{ type: "text", text: "Name the worktree alone." }] } });
+  assert.equal(talk.entries.filter((entry) => entry.kind === "plan").length, 0);
+  talk.apply({ type: "tool_execution_start", toolCallId: "c2", toolName: "agent_start", args });
+  talk.apply({ type: "tool_execution_end", toolCallId: "c2", toolName: "agent_start", isError: false, result: { content: [{ type: "text", text: "Not started: 1 earlier planner." }] } });
+  assert.equal(talk.entries.filter((entry) => entry.kind === "plan").length, 0);
+  talk.apply({ type: "tool_execution_start", toolCallId: "c3", toolName: "agent_start", args });
+  talk.apply({ type: "tool_execution_end", toolCallId: "c3", toolName: "agent_start", isError: false, result: { content: [{ type: "text", text: "Started planner p1." }] } });
+  assert.equal(talk.entries.filter((entry) => entry.kind === "plan").length, 1);
+  // A later unrelated failure leaves the earlier succeeded card intact.
+  talk.apply({ type: "tool_execution_start", toolCallId: "c4", toolName: "space_status", args: {} });
+  talk.apply({ type: "tool_execution_end", toolCallId: "c4", toolName: "space_status", isError: true, result: { content: [{ type: "text", text: "Oops." }] } });
+  assert.equal(talk.entries.filter((entry) => entry.kind === "plan").length, 1);
+
+  // History reload applies the same rule.
+  talk.load([
+    { role: "assistant", content: [{ type: "toolCall", id: "h1", name: "agent_start", arguments: args }] },
+    { role: "toolResult", toolCallId: "h1", toolName: "agent_start", isError: true, content: [{ type: "text", text: "Name the worktree alone." }] },
+    { role: "assistant", content: [{ type: "toolCall", id: "h2", name: "agent_start", arguments: args }] },
+    { role: "toolResult", toolCallId: "h2", toolName: "agent_start", isError: false, content: [{ type: "text", text: "Started planner p1." }] },
+  ]);
+  assert.equal(talk.entries.filter((entry) => entry.kind === "plan").length, 1);
+});
+
 test("steps: a push names the tag it is about", () => {
   const talk = new Talk();
   talk.apply({ type: "tool_execution_start", toolName: "git_push", args: { why: "x" } });

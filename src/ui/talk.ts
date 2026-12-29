@@ -140,6 +140,8 @@ export class Talk {
   #oursNext = false;
   /** The text of the commander that still grows. */
   #growing?: Extract<Entry, { kind: "commander" }>;
+  /** Plan cards shown for dispatches that have not finished yet; rolled back if the call fails or does not start. */
+  #plans: { id?: string; entry: Extract<Entry, { kind: "plan" }> }[] = [];
 
   /**
    * Takes in one record of pi. It has to get every one, also those it does nothing with: what our own extension says before a question of its
@@ -159,6 +161,7 @@ export class Talk {
       case "agent_settled":
         this.busy = false;
         this.#growing = undefined;
+        this.#plans = [];
         break;
       case "message_start":
         if (record.message?.role === "assistant") this.#growing = undefined;
@@ -170,10 +173,10 @@ export class Talk {
         this.#message(record.message);
         break;
       case "tool_execution_start":
-        this.#called(record.toolName, record.args ?? {});
+        this.#called(record.toolName, record.args ?? {}, typeof record.toolCallId === "string" ? record.toolCallId : undefined);
         break;
       case "tool_execution_end":
-        this.#result(record.result, record.isError, record.toolName);
+        this.#result(record.result, record.isError, record.toolName, typeof record.toolCallId === "string" ? record.toolCallId : undefined);
         break;
       case "auto_retry_start":
         this.#notice("The model did not answer; trying again.", "warning");
@@ -201,6 +204,7 @@ export class Talk {
     this.entries = [];
     this.asked = [];
     this.#growing = undefined;
+    this.#plans = [];
     for (const message of messages) {
       if (message.role === "user") {
         this.said(textOf(message.content));
@@ -209,10 +213,14 @@ export class Talk {
       }
       else if (message.role === "assistant") {
         this.#message(message);
-        for (const part of message.content ?? []) if (part.type === "toolCall") this.#called(part.name, part.arguments ?? {});
-      } else if (message.role === "toolResult") this.#result(message, message.isError, message.toolName);
-      else this.#message(message);
+        for (const part of message.content ?? []) {
+          if (part.type === "toolCall") this.#called(part.name, part.arguments ?? {}, typeof part.id === "string" ? part.id : undefined);
+        }
+      } else if (message.role === "toolResult") {
+        this.#result(message, message.isError, message.toolName, typeof message.toolCallId === "string" ? message.toolCallId : undefined);
+      } else this.#message(message);
     }
+    this.#plans = [];
     this.entries.push(...notices);
   }
 
@@ -249,6 +257,7 @@ export class Talk {
     this.entries = [];
     this.asked = [];
     this.#growing = undefined;
+    this.#plans = [];
   }
 
   /** Adds a line that the history of pi does not hold. */
@@ -280,17 +289,22 @@ export class Talk {
   }
 
   /** Shows what a tool call is about. */
-  #called(name: string, args: PiRecord): void {
+  #called(name: string, args: PiRecord, id?: string): void {
     const [saw, plan] = [clean(args.saw), clean(args.plan)];
-    if (saw || plan) this.entries.push({ kind: "plan", saw, plan });
+    if (saw || plan) {
+      const entry: Extract<Entry, { kind: "plan" }> = { kind: "plan", saw, plan };
+      this.entries.push(entry);
+      this.#plans.push({ id, entry });
+    }
     const text = step(name, args);
     if (text) this.entries.push({ kind: "line", text, tone: "info", ...(BESIDE.has(name) ? { beside: true } : {}) });
     this.#growing = undefined;
   }
 
   /** Shows a tool call that did not do what it was called for, and opens the questions of one that asks the user. */
-  // TEST:talk.test.ts[asked]
-  #result(result: PiRecord | undefined, failed: boolean, name?: string): void {
+  // TEST:talk.test.ts[asked, steps]
+  #result(result: PiRecord | undefined, failed: boolean, name?: string, id?: string): void {
+    const pending = this.#takePlan(name, id);
     if (name === ASK_USER && !failed && Array.isArray(result?.details?.questions)) {
       const fresh = (result.details.questions as Asked[]).map(cleanAsked);
       // Asked again, a question takes the place of its older self.
@@ -299,7 +313,25 @@ export class Talk {
       return;
     }
     const text = clean(textOf(result?.content));
-    if (failed || /^Not [a-z]+:/.test(text)) this.entries.push({ kind: "line", text: firstLine(text), tone: "warning" });
+    const undone = failed || /^Not [a-z]+:/.test(text);
+    // Drop the unexecuted plan card when a dispatch call fails or refuses, so a retry does not show the same card twice.
+    if (undone && pending) {
+      const at = this.entries.indexOf(pending);
+      if (at >= 0) this.entries.splice(at, 1);
+    }
+    if (undone) this.entries.push({ kind: "line", text: firstLine(text), tone: "warning" });
+  }
+
+  /** Finds and removes the pending plan card that belongs to a finished tool call. */
+  #takePlan(name?: string, id?: string): Extract<Entry, { kind: "plan" }> | undefined {
+    if (!this.#plans.length) return undefined;
+    const at =
+      id !== undefined
+        ? this.#plans.findIndex((each) => each.id === id)
+        : name === undefined || BESIDE.has(name)
+          ? this.#plans.findIndex((each) => each.id === undefined)
+          : -1;
+    return at >= 0 ? this.#plans.splice(at, 1)[0]!.entry : undefined;
   }
 
   /** Takes in what an extension asks or tells; `ours` when it is the one of this program. */

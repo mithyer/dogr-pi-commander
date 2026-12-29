@@ -1008,8 +1008,16 @@ export default function commander(pi: ExtensionAPI): void {
     home: string,
   ): Promise<{ folder: string; tree?: Worktree; around?: string }> => {
     if (params.worktree) {
-      if (params.submodule) throw new Error("Name the worktree alone, without the submodule: it belongs to one repository already.");
       const tree = trees.find(params.worktree);
+      if (params.submodule) {
+        // Accept a redundant `submodule` when it names the same repository the worktree belongs to; refuse any mismatch.
+        const inside = await scope.submodules(home);
+        const named = inside.find(({ path }) => path === params.submodule!.replace(/\/+$/, ""));
+        const repo = named ? await scope.repository(named.folder) : undefined;
+        if (!repo || repo.data !== tree.data) {
+          throw new Error("Name the worktree alone, without the submodule: it belongs to one repository already.");
+        }
+      }
       const done = params.checks ? crew.report(params.checks).agent.folder : tree.folder;
       // Somewhere else the debugger would look at other files than those the work is in.
       if (done !== tree.folder) throw new Error(`${params.checks} worked in ${done}, not in the worktree ${params.worktree}.`);
