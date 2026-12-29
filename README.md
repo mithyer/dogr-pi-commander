@@ -150,9 +150,8 @@ check out, you are shown why.
 
 ### Models and limits
 
-Type `/setting` (or press Ctrl+O) in the commander's window. On the page **Models**, first add the models you want to use, below the
-table: a model and, if you like, a thinking level. It gets a name from those two, which you can change. Then click a place in the table to
-put one of them there:
+Type `/setting` (or press Ctrl+O) in the commander's window. On the page **Models**, click any place in the preset table to pick directly
+from every model pi offers and choose its thinking level (or `none` to clear it):
 
 | Role | Main | Backup |
 |---|---|---|

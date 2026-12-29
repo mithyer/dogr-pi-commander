@@ -386,7 +386,7 @@ test("form: covered by the settings it still blocks", async (t) => {
   await sleep(600);
   const before = terminal.statuses.length;
   terminal.press("\x0f");
-  await until(() => terminal.text.includes("With their thinking level"), "the settings are open");
+  await until(() => terminal.text.includes("Counts for this space"), "the settings are open");
   // Longer than the window waits before it reads the agents again, which tells the terminal, too.
   await sleep(1_200);
   terminal.press("\x1b");
@@ -935,7 +935,7 @@ test("settings: a click beside the window closes it", async (t) => {
   const { terminal, told, write } = open(t);
   await until(() => told().length > 1, "pi listens");
   terminal.press("\x0f");
-  await until(() => terminal.text.includes("With their thinking level"), "the settings are open");
+  await until(() => terminal.text.includes("Counts for this space"), "the settings are open");
   terminal.written = "";
   for (const end of ["M", "m"]) terminal.press(`\x1b[<0;1;1${end}`);
   await until(() => terminal.text.includes("/ for commands"), "the window below is drawn again");
@@ -952,7 +952,7 @@ test("window: only what has the keys shows a cursor", async (t) => {
   await until(() => cursor.test(terminal.written), "the box has the cursor");
   terminal.written = "";
   terminal.press("\x0f");
-  await until(() => terminal.text.includes("With their thinking level"), "the settings are open");
+  await until(() => terminal.text.includes("Counts for this space"), "the settings are open");
   assert.ok(terminal.text.includes("/ for commands"));
   assert.doesNotMatch(terminal.written, cursor);
   terminal.written = "";
@@ -995,9 +995,12 @@ test("commands: /resume goes back to an earlier conversation, and the model that
   writeFileSync(earlier, [{ type: "session", version: 3, id: "e", cwd: folder }, { type: "message", id: "m", parentId: null, message: { role: "user", content: "Add an export" } }].map((line) => `${JSON.stringify(line)}\n`).join(""));
   const { terminal, told, write } = open(t, { ...ALONE, conversations: folder });
   await until(() => told().some((record) => record.type === "get_messages"), "the history is asked for");
-  // As in the test of the settings: the first model becomes the one of the commander.
+  // As in the test of the settings: pick the first available model and default level for the commander.
   terminal.press("\x0f");
-  for (const key of ["\x1b[B", "\r", "\x1b[B", "\r"]) terminal.press(key);
+  await until(() => terminal.text.includes("Counts for this space"), "the settings are open");
+  for (const key of ["\x1b[B", "\r"]) terminal.press(key);
+  await until(() => terminal.text.includes("local/fast"), "the models are listed");
+  for (const key of ["\r", "\r"]) terminal.press(key);
   await until(() => ofType(told, "set_model").length === 1, "the commander has another model");
   terminal.press("\x1b");
   write("/resume");
@@ -1025,8 +1028,10 @@ test("window: the settings give the commander a model, and pi moves to it at onc
   await until(() => told().some((record) => record.type === "get_messages"), "the history is asked for");
   terminal.press("\x0f");
   await until(() => told().some((record) => record.type === "get_available_models"), "the models are asked for");
-  // The presets, then the place of the commander; in the list the first model follows "none".
-  for (const key of ["\x1b[B", "\r", "\x1b[B", "\r"]) terminal.press(key);
+  // Down to commander main, Enter opens all pi models, search "str" + Enter opens thinking levels, search "hi" + Enter saves.
+  for (const key of ["\x1b[B", "\r"]) terminal.press(key);
+  await until(() => terminal.text.includes("local/strong"), "the models are listed");
+  for (const key of [..."str", "\r", ..."hi", "\r"]) terminal.press(key);
   await until(() => told().some((record) => record.type === "set_thinking_level"), "the commander is moved");
   assert.deepEqual(saved().roles.commander, { main: "m1" });
   const [model, level] = told().filter((record) => record.type?.startsWith("set_"));
@@ -1061,7 +1066,7 @@ test("window: a click on a button of the settings reaches the button under the p
   const { terminal, told, settings } = open(t);
   await until(() => told().some((record) => record.type === "get_messages"), "the history is asked for");
   terminal.press("\x0f");
-  await until(() => terminal.text.includes("With their thinking level"), "the page is drawn");
+  await until(() => terminal.text.includes("Counts for this space"), "the page is drawn");
   // Where the button stands, taken from second settings over the same file, as large as the floating window: 76 columns and 25 lines of
   // the 80 and 30 of this terminal, in the middle.
   const nothing = () => {};
@@ -1071,12 +1076,12 @@ test("window: a click on a button of the settings reaches the button under the p
   );
   probe.open();
   const lines = probe.render(76).map(stripTerminalSequences);
-  const row = lines.findIndex((line) => line.includes("Models  ") && line.includes("+ New"));
+  const row = lines.findIndex((line) => line.includes("Preset  ") && line.includes("+ New"));
   const column = lines[row]!.indexOf("+ New");
   assert.ok(row > 0);
   // A press and a release of the left button, as a terminal reports them (counted from 1).
   for (const end of ["M", "m"]) terminal.press(`\x1b[<0;${column + 3};${row + 3}${end}`);
-  await until(() => terminal.text.includes("Thinking"), "the form of a new model is open");
+  await until(() => terminal.text.includes("New preset"), "the form of a new preset is open");
 });
 
 test("window: the conversation is remembered and the terminal told how to come back, until the user quits", async (t) => {

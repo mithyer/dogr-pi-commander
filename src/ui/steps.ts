@@ -170,9 +170,10 @@ export abstract class Steps implements Component, Focusable {
    *
    * @param title - what is chosen
    * @param options - the list, or a line that says why there is none
-   * @param take - gets the value of the chosen one, after the step was left
+   * @param take - gets the value of the chosen one
+   * @param keep - when true, keeps this list on the stack so `take` can enter a follow-up step that Escape returns to
    */
-  protected list(title: string, options: () => Option[] | string, take: (value: string) => void): View {
+  protected list(title: string, options: () => Option[] | string, take: (value: string) => void, keep = false): View {
     const filter = new Input({ prompt: "  > ", placeholder: "type to search", placeholderStyle: grey });
     return {
       // Row 0 leads back, where there is a way back; Enter has to take the first find.
@@ -193,7 +194,16 @@ export abstract class Steps implements Component, Focusable {
           ...found.map(({ label, value, note, tail }) => ({
             lead: `  ${note ? `${grey(note)}  ` : ""}`,
             ...(tail ? { tail: grey(`  ${tail}`) } : {}),
-            buttons: [{ label, plain: true, press: () => { this.back(); take(value); } }],
+            buttons: [
+              {
+                label,
+                plain: true,
+                press: () => {
+                  if (!keep) this.back();
+                  take(value);
+                },
+              },
+            ],
           })),
         ];
       },

@@ -13,9 +13,6 @@ const DOWN = "\x1b[B";
 const RIGHT = "\x1b[C";
 const ENTER = "\r";
 
-/** The way from the first place of the table to the first model below it: four further places, the buttons of the preset, "+ New". */
-const DOWN_TO_MODEL = Array<string>(7).fill(DOWN);
-
 /** A page over its own settings file, with what it told the window. */
 function open(t: TestContext, content?: string, height = 200) {
   const dir = mkdtempSync(join(tmpdir(), "dgrm-models-"));
@@ -53,87 +50,74 @@ function open(t: TestContext, content?: string, height = 200) {
   };
   const press = (...keys: string[]) => keys.forEach((key) => page.handleInput(key));
   const saved = () => JSON.parse(readFileSync(file, "utf8"));
-  /** Makes a model with its level by clicks. */
-  const template = (model: string, level: string) => {
-    click("+ New", "Models  ");
-    click("choose", "Model");
+  /** Picks a model and thinking level for a place by clicks. */
+  const pick = (row: string, current: string, model: string, level: string) => {
+    click(current, row);
     click(model);
-    click("default", "Thinking");
     click(level);
-    click("Save");
   };
-  return { page, state, used, switched, lines, text, click, press, saved, template };
+  return { page, state, used, switched, lines, text, click, press, saved, pick };
 }
 
-test("clicks: a model is made, given to the commander, and removed only when nothing uses it", (t) => {
-  const { lines, text, click, press, used, saved, template } = open(t);
-  /** Opens the form of the model from its line in the list. */
-  const change = () => click("strong · high", "  strong · high  ");
-  /** What stands behind the model in that list. */
-  const users = () => /strong · high +(.*?) *│/.exec(lines().slice(lines().findIndex((line) => line.includes("With their thinking"))).join("\n"))![1];
-  template("local/strong", "high");
+test("clicks: a model and thinking level are picked directly on a place, updated, and cleared with pruning", (t) => {
+  const { text, click, press, used, saved, pick } = open(t);
+  assert.doesNotMatch(text(), /With their thinking level/, "no separate template list");
+
+  pick("commander", "–", "local/strong", "high");
   assert.deepEqual(saved().templates, [{ id: "m1", model: "local/strong", thinking: "high" }]);
-  assert.match(text(), /strong · high/);
-
-  click("–", "commander");
-  click("strong · high");
+  assert.deepEqual(saved().roles.commander, { main: "m1" });
   assert.deepEqual(used, [{ model: "local/strong", thinking: "high" }]);
-  assert.equal(users(), "commander");
+  assert.match(text(), /commander +strong · high/);
 
-  // The keys are on the place of the commander, and the line of the model is the last one.
-  press(...DOWN_TO_MODEL, ENTER);
-  assert.match(text(), /Change a model/);
-  click("Remove");
-  assert.match(text(), /Press again to remove/);
-  click("Press again to remove");
-  assert.match(text(), /is used by commander/);
-  assert.equal(saved().templates.length, 1);
-  press("\x1b");
-
+  // Clicking the set place shows the current model first; Enter goes straight to thinking levels with current focused.
   click("strong · high", "commander");
+  assert.match(text(), /● local\/strong +high[^]*none[^]*local\/fast/);
+  press(ENTER);
+  assert.match(text(), /Thinking · strong[^]*● high/);
+  // Escape from thinking levels returns to the model list, not all the way out.
+  press("\x1b");
+  assert.match(text(), /● local\/strong/);
+  press(ENTER);
+  click("low");
+  assert.deepEqual(saved().templates, [{ id: "m2", model: "local/strong", thinking: "low" }]);
+  assert.deepEqual(used.at(-1), { model: "local/strong", thinking: "low" });
+
+  // Clearing with none prunes the unused template and moves the commander nowhere.
+  click("strong · low", "commander");
   click("none");
-  assert.equal(users(), "not used");
-  change();
-  click("Remove");
-  click("Press again to remove");
   assert.deepEqual(saved().templates, []);
-  assert.equal(used.length, 1, "an empty place moves the commander nowhere");
+  assert.deepEqual(saved().roles.commander, {});
+  assert.equal(used.length, 2, "an empty place moves the commander nowhere");
 });
 
-test("keys: the search takes the first find, a name is typed, and an edit keeps the id", (t) => {
+test("keys: searching models and levels picks directly by keyboard, and Escape closes from overview", (t) => {
   const { press, text, saved, state } = open(t);
-  // "+ New" of the models is the last button; then "Model" of the form, then the search.
-  press("\x1b[A", "\x1b[A", ENTER, ENTER, ..."str", ENTER);
-  assert.match(text(), /local\/strong/);
-  press(..."Quick", DOWN, DOWN, ENTER);
-  assert.deepEqual(saved().templates, [{ id: "m1", model: "local/strong", name: "Quick" }]);
-  // The new model stands right below. Edit it and take its name away again.
-  press(DOWN, ENTER);
-  press(..."\x7f".repeat(5), DOWN, DOWN, ENTER);
-  assert.deepEqual(saved().templates, [{ id: "m1", model: "local/strong" }]);
+  // Down from Preset to commander main, Enter opens model list, search "str", Enter opens levels, search "med", Enter saves.
+  press(DOWN, ENTER, ..."str", ENTER);
+  assert.match(text(), /Thinking · strong/);
+  press(..."med", ENTER);
+  assert.deepEqual(saved().templates, [{ id: "m1", model: "local/strong", thinking: "medium" }]);
+  assert.deepEqual(saved().roles.commander, { main: "m1" });
   press("\x1b");
   assert.equal(state.closed, 1);
 });
 
-test("debugger: A without B is said, and two equal models are refused", (t) => {
-  const { click, text, saved, template } = open(t);
-  template("local/strong", "high");
-  template("local/strong", "low");
-  click("–", "debugger A");
-  click("strong · high");
+test("debugger: A without B is said, the other side's model is marked, and two equal models are refused", (t) => {
+  const { click, text, saved, pick } = open(t);
+  pick("debugger A", "–", "local/strong", "high");
   assert.match(text(), /Set both debugger A and B/);
   click("–", "debugger B");
-  click("strong · low");
+  assert.match(text(), /local\/strong +used by debugger A/);
+  click("local/strong");
+  click("low");
   assert.match(text(), /two different models/);
   assert.deepEqual(saved().roles.debugger, { main: "m1" });
+  assert.deepEqual(saved().templates, [{ id: "m1", model: "local/strong", thinking: "high" }]);
 });
 
 test("presets: a new one is a copy, counts at once, and is named, used and deleted by clicks", (t) => {
-  const { text, lines, click, press, used, switched, saved, template } = open(t);
-  template("local/strong", "high");
-  template("local/fast", "low");
-  click("–", "coder");
-  click("strong · high");
+  const { text, lines, click, press, used, switched, saved, pick } = open(t);
+  pick("coder", "–", "local/strong", "high");
   assert.match(text(), /Preset +\[ ● Default \] \[ \+ New \]/);
   assert.ok(!text().includes("Delete"), "the only one stays");
 
@@ -145,20 +129,15 @@ test("presets: a new one is a copy, counts at once, and is named, used and delet
   assert.deepEqual(switched, ["Cheap"]);
   assert.match(lines().find((line) => line.includes("coder"))!, /strong · high/);
   // Only the one that counts here is changed, and the commander goes along with it.
-  click("strong · high", "coder");
-  click("fast · low");
-  click("–", "commander");
-  click("fast · low");
+  pick("coder", "strong · high", "local/fast", "low");
+  pick("commander", "–", "local/fast", "low");
   assert.deepEqual(used, [{ model: "local/fast", thinking: "low" }]);
   assert.deepEqual(saved().roles, { coder: { main: "m1" } });
   assert.deepEqual(saved().presets[1].roles, { coder: { main: "m2" }, commander: { main: "m2" } });
-  // Behind each model stands who uses it, in the other presets too.
-  assert.match(text(), /fast · low +commander, coder/);
-  assert.match(text(), /strong · high +in Default/);
 
   click("○ Default");
   assert.deepEqual(switched, ["Cheap", "Default"]);
-  assert.match(text(), /strong · high +coder/);
+  assert.match(lines().find((line) => line.includes("coder"))!, /strong · high/);
   click("● Default");
   assert.equal(switched.length, 2, "it is in use already");
   assert.equal(used.length, 1, "without a model for the commander it keeps the one it has");
@@ -175,6 +154,8 @@ test("presets: a new one is a copy, counts at once, and is named, used and delet
   click("Press again to delete");
   assert.deepEqual(switched, ["Cheap", "Default", "Cheap"]);
   assert.deepEqual(saved().presets.map(({ name }: { name: string }) => name), ["Cheap"]);
+  // Deleting Daily pruned the template only Daily used.
+  assert.deepEqual(saved().templates, [{ id: "m2", model: "local/fast", thinking: "low" }]);
   assert.deepEqual(used.at(-1), { model: "local/fast", thinking: "low" });
 });
 
@@ -208,9 +189,16 @@ test("presets: what is wrong with one is said, and it can be put right", (t) => 
   click("○ Broken");
   assert.match(text(), /coder +missing[^]*"main" of "coder" names a template that is not there/);
   click("missing");
-  click("right");
+  click("local/strong");
+  click("default");
   assert.ok(!text().includes("not there"));
-  assert.deepEqual(saved().presets[1].roles, { coder: { main: "m1" } });
+  assert.deepEqual(saved().templates, [{ id: "m2", model: "local/strong" }]);
+  assert.deepEqual(saved().presets[1].roles, { coder: { main: "m2" } });
+});
+
+test("places: models pi does not offer now are pointed out in the preset", (t) => {
+  const { text } = open(t, JSON.stringify({ templates: [{ id: "m1", model: "old/gone" }], roles: { coder: { main: "m1" } } }));
+  assert.match(text(), /Models in yellow are not offered by pi now/);
 });
 
 test("places: the table keeps its columns, cuts long names, and gives the backup its own line in a narrow window", (t) => {
@@ -422,8 +410,8 @@ test("tabs: Tab and the arrows go around, a click opens one, and the window keep
   click("Models");
   assert.match(text(), TITLES[0]!);
   // A further step stays in the window, and Escape leads back before it closes.
-  click("+ New", "Models  ");
-  assert.match(text(), /New model[^]*Back \(Esc\)/);
+  click("+ New", "Preset  ");
+  assert.match(text(), /New preset[^]*Back \(Esc\)/);
   assert.equal(lines().length, 30);
   press("\x1b");
   assert.equal(state.closed, 0);
@@ -451,7 +439,7 @@ test("cross: it closes the window from every step", (t) => {
   const cross = () => page.handleMouse({ type: "click", button: "left", x: lines()[0]!.indexOf("✕"), y: 0, width: 100 } as TuiMouseEvent);
   cross();
   assert.equal(state.closed, 1);
-  click("+ New", "Models  ");
+  click("–", "commander");
   cross();
   assert.equal(state.closed, 2);
 });
@@ -461,7 +449,7 @@ test("beside: a click there closes the window, but warns first when a form is no
   page.clickBeside();
   assert.equal(state.closed, 1);
   // A form in which nothing was entered loses nothing.
-  click("+ New", "Models  ");
+  click("+ New", "Preset  ");
   page.clickBeside();
   assert.equal(state.closed, 2);
   press(..."Quick");

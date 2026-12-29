@@ -673,14 +673,17 @@ a big problem, because a second debugger has to judge each one.
 
 ### Presets of models (asked)
 
-The user first keeps **templates**, which the window simply calls models, then gives them to the places of each role (owner's requirement of
-2026-12-24). A **preset** is a name with such places, so that the user can switch between whole combinations (asked on 2026-12-28). The settings are
-`~/.config/dogr-pi-commander/settings.json`, one file per computer, because the models differ between computers.
+A **preset** is a named combination of models for each role (asked on 2026-12-28). On 2026-12-29 the owner removed the separate model
+template list from the **Models** page: clicking any place in a preset opens all models pi offers, then lets the user pick its thinking
+level directly (or `none` to clear it). On disk (`~/.config/dogr-pi-commander/settings.json`, one file per computer), `templates` is still
+kept and managed automatically under the hood—reusing matching entries and pruning unused ones—so older `dgrm` versions running beside
+this one keep reading the same file.
 
 | Point | Rule |
 |---|---|
-| Template | A provider and model, and optionally a thinking level and a name. It stays until the user removes it; one that a role uses in any preset cannot be removed. |
-| Name | Without one of its own it is made from the model and the level, and follows them. The provider is added when two would read the same. Roles refer to a template by an id, so a new name breaks nothing. |
+| Direct pick | Clicking a role place searches every model pi offers, then chooses `default` or a thinking level (`off`..`max`); Escape from levels returns to the model list. When the place already has a model, that model stands first so Enter jumps straight to changing its level, followed by `none` to clear it. |
+| Under the hood | `writeSettings` stores each `{model, thinking?}` pick in `templates` automatically, reusing an existing unnamed entry when one matches and pruning templates no preset references any more. |
+| Name | Without a custom name from an older file it is made from the model and the level, and follows them. The provider is added when two would read the same. |
 | Places | The commander, the planner and the coder have `main` and, optionally, `backup`. |
 | Debugger | `main` and `main2` (`A` and `B`), both required and with different models, and optionally a backup each. A debugger starts with `A` then `B`; one that judges a debugger starts with `B` then `A`. |
 | Preset | A name and the places of all roles. The one that a space uses is the one that the page changes. The last one cannot be deleted. |

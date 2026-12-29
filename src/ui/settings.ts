@@ -4,7 +4,7 @@
 import { Input, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { ANY, type Grant, shortFolder } from "../grants.ts";
 import type { Plugin } from "../plugins.ts";
-import { type Choice, LEVELS, type Limits, type Preset, SEATS, type Seat, type Settings, type Slot, type Template, WAITING, type Waiting, debuggerIncomplete, labelOf } from "../roles.ts";
+import { type Choice, LEVELS, type Limits, type Preset, type Seat, type Settings, type Slot, type Template, WAITING, type Waiting, debuggerIncomplete, labelOf } from "../roles.ts";
 import { duration } from "../unattended.ts";
 import { VERSION } from "../version.ts";
 import { SEAT_HUES, bold, ink } from "./colors.ts";
@@ -303,7 +303,7 @@ export class SettingsWindow extends Steps {
     if (now) this.#actions.switched(now.presets.find((each) => each.id === id)!.name);
   }
 
-  /** The presets, the places of the one that counts here, and the models there are. */
+  /** The presets and the places of the one that counts here. */
   // TEST:settings.test.ts[presets, places, clicks]
   #overview(width: number): Row[] {
     const settings = this.#store.read();
@@ -330,10 +330,14 @@ export class SettingsWindow extends Steps {
     const room = Math.floor((width - PLACE_WIDTH - 2) / 2);
     const stacked = room < LEAST_CELL;
     const cell = Math.min(Math.max(8, ...labels.map(visibleWidth)), stacked ? Math.max(1, width - PLACE_WIDTH) : room);
+    let unavailable = false;
     const button = (seat: Seat, slot: Slot, title: string): Button => {
       const id = slots[seat][slot];
+      const template = templates.find((each) => each.id === id);
+      const gone = Boolean(template && this.#models && !this.#models.includes(template.model));
+      if (gone) unavailable = true;
       const label = truncateToWidth(named(id), cell, "…");
-      const hue = id === undefined ? "grey" : templates.some((each) => each.id === id) ? undefined : "yellow";
+      const hue = id === undefined ? "grey" : !template || gone ? "yellow" : undefined;
       return { label: label + " ".repeat(cell - visibleWidth(label)), plain: true, hue, press: () => this.#place(seat, slot, title) };
     };
     if (!stacked) rows.push(grey(`${" ".repeat(PLACE_WIDTH)}${"Main".padEnd(cell)}  Backup, when Main fails`));
@@ -347,6 +351,7 @@ export class SettingsWindow extends Steps {
     const trouble = Object.values(here.trouble);
     if (trouble.length) rows.push(...trouble.map((what) => yellow(`  ${what[0]!.toUpperCase()}${what.slice(1)}`)));
     else if (debuggerIncomplete(settings)) rows.push(yellow("  Set both debugger A and B, or neither: until then no debugger can be started."));
+    if (unavailable) rows.push(yellow("  Models in yellow are not offered by pi now."));
     rows.push("", {
       lead: "  ",
       buttons: [
@@ -355,29 +360,13 @@ export class SettingsWindow extends Steps {
         ...(presets.length > 1 ? [{ label: this.armed === preset ? "Press again to delete" : "Delete", press: (armed?: string) => this.#delete(preset, armed) }] : []),
       ],
     });
-
-    rows.push("", { lead: `${heading("Models")}  `, buttons: [{ label: "+ New", press: () => this.#form() }] });
-    rows.push(grey(templates.length ? "With their thinking level, for the presets of every space on this computer." : "None yet. Add one, then put it into a place above."));
-    const widest = Math.min(Math.max(0, ...templates.map((each) => visibleWidth(labelOf(each, templates)))), width - 2);
-    for (const template of templates) {
-      const users = PLACES.filter(({ seat, slots: places }) => places.some((slot) => slots[seat][slot] === template.id)).map(({ name }) => name);
-      const others = presets.filter((each) => each !== here && SEATS.some((seat) => Object.values(each.slots[seat]).includes(template.id))).map(({ name }) => name);
-      const used = [...(users.length ? [users.join(", ")] : []), ...(others.length ? [`in ${others.join(", ")}`] : [])].join("; ");
-      const label = truncateToWidth(labelOf(template, templates), widest, "…");
-      const gone = this.#models && !this.#models.includes(template.model);
-      rows.push({
-        lead: "  ",
-        buttons: [{ label: label + " ".repeat(widest - visibleWidth(label)), plain: true, press: () => this.#form(template) }],
-        tail: `  ${gone ? yellow("pi does not offer it now  ") : ""}${grey(used || "not used")}`,
-      });
-    }
     return rows;
   }
 
   /** Deletes a preset at the second press. The first one of those that are left counts here then. */
   #delete(preset: string, armed?: string): void {
     if (armed !== preset) return void (this.armed = preset);
-    const now = this.#apply(() => this.#store.choose(this.#store.write({ removePreset: preset }).presets[0]!.id));
+    const now = this.#apply(() => this.#store.choose(this.#store.write({ removePreset: preset, prune: true }).presets[0]!.id));
     if (now) this.#actions.switched(now.presets[0]!.name);
   }
 
@@ -580,95 +569,78 @@ export class SettingsWindow extends Steps {
     ];
   }
 
-  /** Opens the form for a new model, or for one that is there. */
-  #form(template?: Template): void {
-    const draft = { id: template?.id, model: template?.model, thinking: template?.thinking };
-    const name = new Input({ prompt: "  > ", placeholder: "empty: named after the model and level", placeholderStyle: grey });
-    name.setValue(template?.name ?? "");
-    const save = () => {
-      if (!draft.model) return this.tell("Choose a model first.", "error");
-      const made = { id: draft.id, model: draft.model, thinking: draft.thinking, name: name.getValue() };
-      if (this.#write({ template: made })) this.back();
-    };
-    const remove = (armed?: string) => {
-      if (armed !== template!.id) this.armed = template!.id;
-      else if (this.#write({ removeTemplate: template!.id })) this.back();
-    };
-    this.enter({
-      row: 1,
-      button: 0,
-      field: name,
-      head: () => ({ lead: `${heading(draft.id ? "Change a model" : "New model")}  `, buttons: this.leave }),
-      unsaved: () => draft.model !== template?.model || draft.thinking !== template?.thinking || name.getValue() !== (template?.name ?? ""),
-      rows: (width) => [
-        {
-          lead: "  Model     ",
-          buttons: [{ label: draft.model ?? "choose", press: () => this.#pickModel((model) => (draft.model = model)) }],
-        },
-        {
-          lead: "  Thinking  ",
-          buttons: [
-            {
-              label: draft.thinking ?? "default",
-              press: () =>
-                this.#choose(
-                  "Thinking level",
-                  () => ["default", ...LEVELS].map((level) => ({ label: level, value: level })),
-                  (level) => (draft.thinking = level === "default" ? undefined : level),
-                ),
-            },
-          ],
-        },
-        "",
-        "  Name (just type it)",
-        ...name.render(width),
-        "",
-        {
-          lead: "  ",
-          buttons: [
-            { label: "Save", press: save },
-            { label: "Cancel", press: () => this.back() },
-            ...(template ? [{ label: this.armed === template.id ? "Press again to remove" : "Remove", press: remove }] : []),
-          ],
-        },
-      ],
-    });
-  }
-
-  /** Lets the user choose one of the models of pi. */
-  #pickModel(take: (model: string) => void): void {
-    this.#choose(
-      "Model",
-      () => {
-        if (!this.#models) return "Asking pi for its models...";
-        if (!this.#models.length) return "pi offers no model. Log in to one with pi first.";
-        return this.#models.map((model) => ({ label: model, value: model }));
-      },
-      take,
-    );
-  }
-
   /**
-   * Lets the user choose the model of one place.
+   * Lets the user choose the model and thinking level of one place directly from all models pi offers.
    *
    * @param seat - whose place it is
    * @param slot - which one
    * @param title - what it is called
    */
+  // TEST:settings.test.ts[clicks, keys, debugger]
   #place(seat: Seat, slot: Slot, title: string): void {
-    if (!this.#store.read().templates.length) return this.tell("Add a model first, below.", "error");
-    this.#choose(
-      title,
-      () => {
-        const { templates } = this.#store.read();
-        return [{ label: "none", value: "" }, ...templates.map((each) => ({ label: labelOf(each, templates), value: each.id }))];
-      },
-      (id) => this.#write({ roles: { [seat]: { [slot]: id || null } } }),
+    const settings = this.#store.read();
+    const currentId = settings.slots[seat][slot];
+    const current = settings.templates.find((each) => each.id === currentId);
+    // For debugger A/B main slots, mark the model used by the other side so the user can tell them apart before clicking.
+    const opposite = seat === "debugger" && (slot === "main" || slot === "main2") ? (slot === "main" ? "main2" : "main") : undefined;
+    const otherModel = opposite ? settings.templates.find((each) => each.id === settings.slots.debugger[opposite])?.model : undefined;
+    const otherLabel = opposite === "main" ? "debugger A" : "debugger B";
+
+    this.enter(
+      this.list(
+        title,
+        () => {
+          if (!this.#models) return "Asking pi for its models...";
+          if (!this.#models.length && currentId === undefined) return "pi offers no model. Log in to one with pi first.";
+          const hasCurrent = Boolean(current && this.#models.includes(current.model));
+          const list = [
+            ...(hasCurrent ? [{ label: `${mark(true)} ${current!.model}`, value: current!.model, tail: current!.thinking ?? "default" }] : []),
+            ...(currentId !== undefined ? [{ label: "none", value: "", tail: "clear this place" }] : []),
+            ...this.#models
+              .filter((model) => !hasCurrent || model !== current!.model)
+              .map((model) => ({ label: model, value: model, ...(model === otherModel ? { tail: `used by ${otherLabel}` } : {}) })),
+          ];
+          return list;
+        },
+        (value) => {
+          if (!value) {
+            this.back();
+            this.#write({ roles: { [seat]: { [slot]: null } }, prune: true });
+            return;
+          }
+          this.#pickLevel(seat, slot, value, current);
+        },
+        true,
+      ),
     );
   }
 
-  /** Opens a list to choose from. */
-  #choose(...list: Parameters<Steps["list"]>): void {
-    this.enter(this.list(...list));
+  /**
+   * Lets the user choose the thinking level for a model just selected for a place. Escape returns to the model list; picking a level
+   * closes both lists and saves immediately.
+   *
+   * @param seat - whose place it is
+   * @param slot - which one
+   * @param model - the chosen model (`provider/id`)
+   * @param current - the template previously in this place, if any
+   */
+  // TEST:settings.test.ts[clicks, keys]
+  #pickLevel(seat: Seat, slot: Slot, model: string, current?: Template): void {
+    const levels = ["default", ...LEVELS];
+    const active = current?.model === model ? (current.thinking ?? "default") : undefined;
+    const activeIndex = active ? levels.indexOf(active) : -1;
+    const short = model.slice(model.indexOf("/") + 1);
+    this.enter({
+      ...this.list(
+        `Thinking · ${short}`,
+        () => levels.map((level) => ({ label: active ? `${mark(level === active)} ${level}` : level, value: level })),
+        (level) => {
+          // Leave the model list below this step as well so the overview is shown with the saved choice.
+          this.back();
+          this.#write({ roles: { [seat]: { [slot]: { model, ...(level === "default" ? {} : { thinking: level }) } } } });
+        },
+      ),
+      row: activeIndex >= 0 ? activeIndex + 1 : 1,
+    });
   }
 }

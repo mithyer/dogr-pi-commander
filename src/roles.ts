@@ -411,39 +411,55 @@ export function labelOf(template: Template, all: Template[]): string {
  * @param file - the path
  * @param change - any of: `template` (`{id?, model, thinking?, name?}`: without an id a new one, with an id that one is replaced),
  *   `removeTemplate` (an id), `preset` (`{id?, name, from?}`: with an id a new name for that one, without one a new preset, with the places of
- *   the one that `from` names), `removePreset` (an id), `roles` (per role the places to change in the preset that counts here; `null` empties a
- *   place), `limits` (the ones to change),
- *   `unattended` (per kind of question what to change of `{on, seconds}`), `antigravity` (true or false), `plugins` (per plugin the switches to change) and `allow` (`{grants, on}`: whether the
+ *   the one that `from` names), `removePreset` (an id), `roles` (per role the places to change in the preset that counts here; each value is
+ *   a template id, a direct `{model, thinking?}` choice, or `null` to empty the place), `prune` (true to drop templates no preset uses),
+ *   `limits` (the ones to change), `unattended` (per kind of question what to change of `{on, seconds}`), `antigravity` (true or false),
+ *   `plugins` (per plugin the switches to change) and `allow` (`{grants, on}`: whether the
  *   commander may do these things without a question)
  * @param chosen - the id of the preset that the space uses, as in {@link readSettings}
  * @returns the settings that count from now on
  * @throws Error when the change or the file has a mistake; nothing is written then
  */
-// TEST:roles.test.ts[write], preset.test.ts[write]
+// TEST:roles.test.ts[write, direct choice], preset.test.ts[write]
 export function writeSettings(file: string, change: any, chosen?: string): Settings {
   // Reading checks the file first: a file with a mistake is not overwritten.
   const before = readSettings(file, chosen);
   const wrong = (what: string) => new Error(`the change: ${what}`);
   if (!isRecord(change)) throw wrong("it has to be an object.");
   // A file may hold parts a newer version wrote; a change may not, a misspelled "role" would look saved and do nothing.
-  const parts = ["template", "removeTemplate", "preset", "removePreset", "roles", "limits", "unattended", "antigravity", "plugins", "allow"];
+  const parts = ["template", "removeTemplate", "preset", "removePreset", "roles", "prune", "limits", "unattended", "antigravity", "plugins", "allow"];
   const unknown = Object.keys(change).find((key) => !parts.includes(key));
   if (unknown !== undefined) throw wrong(`there is no "${unknown}", only ${parts.join(", ")}.`);
-  const { template, removeTemplate, preset, removePreset, roles = {}, limits = {}, unattended = {}, antigravity, plugins = {}, allow } = change as Record<string, any>;
+  const { template, removeTemplate, preset, removePreset, roles = {}, prune, limits = {}, unattended = {}, antigravity, plugins = {}, allow } = change as Record<string, any>;
   if (!isRecord(roles)) throw wrong('"roles" has to be an object.');
+  if (prune !== undefined && typeof prune !== "boolean") throw wrong('"prune" has to be true or false.');
   if (!isRecord(limits)) throw wrong('"limits" has to be an object.');
   if (!isRecord(plugins)) throw wrong('"plugins" has to be an object.');
   if (!isRecord(unattended)) throw wrong('"unattended" has to be an object.');
 
   const found = contentOf(file);
-  let templates: any[] = found.templates ?? [];
+  let templates: any[] = [...(found.templates ?? [])];
   if (template !== undefined) templates = withTemplate(templates, template, before.templates, wrong);
+  /** Whether a direct `{model, thinking?}` choice was written, so templates no preset uses can be cleaned up. */
+  let shouldPrune = prune === true;
   /** The presets with their places, all in the same form. The first one gets its places from `roles` and gives them back at the end. */
   let presets: any[] = (found.presets?.length ? found.presets : [FIRST]).map((each: any, at: number) => ({ ...each, roles: { ...(at ? each.roles : found.roles) } }));
   const { roles: seats } = presets.find(({ id }) => id === before.preset);
   for (const [seat, places] of Object.entries(roles)) {
     if (!isRecord(places)) throw wrong(`the places of "${seat}" have to be an object.`);
-    seats[seat] = Object.fromEntries(Object.entries({ ...seats[seat], ...places }).filter(([, id]) => id !== null));
+    const resolved: Record<string, unknown> = {};
+    for (const [slot, value] of Object.entries(places)) {
+      if (isRecord(value)) {
+        // Store direct model+level picks in `templates` under the hood so older dgrm versions can keep reading this file.
+        const { id, next } = resolveChoice(templates, value, wrong);
+        templates = next;
+        resolved[slot] = id;
+        shouldPrune = true;
+      } else {
+        resolved[slot] = value;
+      }
+    }
+    seats[seat] = Object.fromEntries(Object.entries({ ...seats[seat], ...resolved }).filter(([, id]) => id !== null));
   }
   if (preset !== undefined) presets = withPreset(presets, preset, wrong);
   if (removePreset !== undefined) {
@@ -461,6 +477,15 @@ export function writeSettings(file: string, change: any, chosen?: string): Setti
     );
     if (users.length) throw wrong(`"${labelOf(gone, templates)}" is used by ${users.join(", ")}. Give them another model first.`);
     templates = templates.filter((each) => each !== gone);
+  }
+  if (shouldPrune) {
+    // Keep every template still referenced by any preset on this computer.
+    const used = new Set(
+      presets.flatMap(({ roles: of }) =>
+        Object.values<any>(of ?? {}).flatMap((places) => (isRecord(places) ? Object.values(places) : [])),
+      ),
+    );
+    templates = templates.filter((each) => used.has(each.id));
   }
   const [{ roles: first, ...head }, ...others] = presets;
   const next = { ...found, templates, roles: first, limits: { ...found.limits, ...limits } };
@@ -528,6 +553,32 @@ function withPreset(list: any[], wanted: unknown, wrong: (what: string) => Error
   if ((id ?? from) !== undefined && !source) throw wrong("there is no such preset.");
   if (id !== undefined) return list.map((each) => (each === source ? { ...each, name } : each));
   return [...list, { id: `p${randomBytes(4).toString("hex")}`, name, roles: structuredClone(source?.roles ?? {}) }];
+}
+
+/**
+ * Turns a direct `{model, thinking?}` choice into a template id: reuses an existing unnamed template with the same model and level, or
+ * appends a new one. Keeps the on-disk schema compatible with older `dgrm` versions.
+ *
+ * @param list - the current templates list
+ * @param wanted - the direct choice object
+ * @param wrong - makes an error for invalid input
+ * @returns the template id and the updated templates list
+ */
+// TEST:roles.test.ts[direct choice]
+function resolveChoice(list: any[], wanted: Record<string, unknown>, wrong: (what: string) => Error): { id: string; next: any[] } {
+  const unknown = Object.keys(wanted).find((key) => !["model", "thinking"].includes(key));
+  if (unknown !== undefined) throw wrong(`a model choice has no "${unknown}".`);
+  const { model, thinking } = wanted;
+  if (!isModelName(model)) throw wrong("the model does not look like provider/id.");
+  const level = thinking ?? undefined;
+  if (level !== undefined && !(LEVELS as readonly unknown[]).includes(level)) {
+    throw wrong(`"thinking" of ${model} has to be one of ${LEVELS.join(", ")}.`);
+  }
+  const existing = list.find((each) => !each.name && each.model === model && (each.thinking ?? undefined) === level);
+  if (existing) return { id: existing.id, next: list };
+  const highest = Math.max(0, ...list.map((each) => Number(/^m(\d+)$/.exec(each.id)?.[1] ?? 0)));
+  const id = `m${highest + 1}`;
+  return { id, next: [...list, { id, model, ...(level !== undefined ? { thinking: level } : {}) }] };
 }
 
 /** Puts a template of a change into the list: a new one gets an id, one with an id replaces that one. */

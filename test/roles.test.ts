@@ -237,6 +237,52 @@ test("order: the author's own model checks its work last", () => {
   assert.deepEqual(orderFor(three, "a/b", undefined).map(({ model }) => model), ["c/d", "e/f", "a/b"]);
 });
 
+test("direct choice: a role place takes {model, thinking?} directly, reuses unnamed templates and prunes unused ones", (t) => {
+  const file = place(t);
+  // First direct pick creates an unnamed template under the hood.
+  const first = writeSettings(file, { roles: { coder: { main: { model: "a/one", thinking: "high" } } } });
+  assert.deepEqual(first.templates, [{ id: "m1", model: "a/one", thinking: "high" }]);
+  assert.deepEqual(first.roles.coder, [{ model: "a/one", thinking: "high" }]);
+
+  // Same model and level reuses m1 instead of duplicating it.
+  const reused = writeSettings(file, { roles: { planner: { main: { model: "a/one", thinking: "high" } } } });
+  assert.equal(reused.templates.length, 1);
+  assert.equal(reused.slots.planner.main, "m1");
+
+  // Two new choices in one write allocate distinct ids and prune nothing still referenced.
+  const both = writeSettings(file, {
+    roles: { debugger: { main: { model: "a/one", thinking: "low" }, main2: { model: "b/two" } } },
+  });
+  assert.deepEqual(both.templates.map(({ id }) => id), ["m1", "m2", "m3"]);
+
+  // Replacing coder and planner removes m1 once nothing references it, while keeping templates used by another preset.
+  const other = writeSettings(file, { preset: { name: "Other", from: "p1" } }).presets[1]!;
+  const afterReplace = writeSettings(file, { roles: { coder: { main: { model: "c/three" } }, planner: { main: null } } });
+  assert.ok(afterReplace.templates.some(({ id }) => id === "m1"), "still used by Other");
+  const afterDelete = writeSettings(file, { removePreset: other.id, prune: true });
+  assert.ok(!afterDelete.templates.some(({ id }) => id === "m1"), "pruned once Other is gone");
+
+  // Clearing a place with prune: true drops the template when unused.
+  const cleared = writeSettings(file, { roles: { coder: { main: null } }, prune: true });
+  assert.ok(!cleared.templates.some(({ model }) => model === "c/three"));
+
+  // A custom-named template from an older file is not reused for a direct pick.
+  writeSettings(file, { template: { model: "d/four", thinking: "low", name: "Mine" } });
+  const named = writeSettings(file, { roles: { coder: { main: { model: "d/four", thinking: "low" } } } });
+  assert.equal(named.templates.find(({ id }) => id === named.slots.coder.main)!.name, undefined);
+
+  // Invalid direct choices write nothing.
+  for (const bad of [
+    { roles: { coder: { main: { model: "--bad" } } } },
+    { roles: { coder: { main: { model: "a/one", thinking: "invalid" } } } },
+    { roles: { coder: { main: { model: "a/one", extra: 1 } } } },
+    { roles: { debugger: { main2: { model: "a/one", thinking: "high" } } } },
+    { prune: "yes" },
+  ]) {
+    assert.throws(() => writeSettings(file, bad), /^Error: the change: /, JSON.stringify(bad));
+  }
+});
+
 test("names: provider/id only", () => {
   for (const name of ["anthropic/claude-x", "open/a/b:c", "my.p/x@1", "openrouter/~anthropic/claude-sonnet-latest"]) assert.ok(isModelName(name), name);
   for (const name of ["x", "-a/b", "a/", "a/b c", "a/$(x)", 3, undefined]) assert.ok(!isModelName(name), String(name));
