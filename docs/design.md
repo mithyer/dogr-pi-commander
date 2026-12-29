@@ -726,6 +726,18 @@ talk -> goal and acceptance -> user agrees -> plan -> code -> check -> report
   limit of failures.
 - **A yes holds.** When the user agreed that the commander goes on with an agent in whose pane they typed, that counts until they type there
   again (2026-12-29). Before, one remark brought the question back for every call that agent asked about: 17 times in 20 minutes.
+- **Hidden focus reminder after every user prompt (asked, 2026-12-29).** When a commander has plugins enabled, plain code leaves them
+  unblocked so the model stays free when needed, and instead appends a short hidden note (`before_agent_start`, `customType: "commander-focus"`,
+  `display: false`) after each user prompt reminding it to direct its agents and hand troubleshooting to a debugger unless inspecting code
+  itself is strictly necessary. Because it is a hidden custom message appended after the user message, neither `dgrm` nor Collie displays it,
+  and the cached prompt prefix stays intact.
+- **Unanswered agent questions remind once, autonomously (asked, 2026-12-29).** `AgentFacts` and `space_status` include the last report's
+  `outcome` when `state` is `report`, and mark `outcome: "question"` with `waitsFor` so an open report question is no longer hidden behind
+  `state: "report"`. When the commander ends a turn (`agent_settled`) while an agent still waits on a report question or a live tool-call
+  permission (`asks`, checked against `answers.jsonl` so answers written just before settle do not false-fire), plain code reminds it once
+  to resolve the question autonomously (`agent_send`, `agent_answer`, or `agent_stop` when no longer needed) and only escalate to `ask_user`
+  when the user's decision is truly required. Questions tracked when `ask_user` opens are held quiet until the user replies, and reminded once
+  on the following settle if still left unanswered.
 - **The user wins.** An instruction waits while a run the user began is going on. After the user typed into a pane, the commander asks
   before it instructs, interrupts or closes that agent. What the commander's own instruction led to is still told.
 - **What the user lets go on still belongs to the instruction.** While the last instruction has no report (the agent was interrupted, its

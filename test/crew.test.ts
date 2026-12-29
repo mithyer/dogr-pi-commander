@@ -763,3 +763,25 @@ test("submodules: one writer for a project and its submodule, one for each submo
   const unchecked = (folder: string) => crew.unchecked(folder).map(({ task }) => task);
   assert.deepEqual([project, one, two].map(({ folder }) => unchecked(folder)), [["d1"], ["d1"], []]);
 });
+
+test("outcome and unansweredAsks: facts expose report outcome and exclude answers written before worker notes them", async (t) => {
+  const r = crewRig(t);
+  const { scope, crew } = await crewOf(r);
+  await crew.start(wanted(r, "work"));
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  await until(() => folder.notes().some((note) => note.kind === "busy"));
+  assert.equal(crew.report("c1").agent.outcome, undefined);
+  folder.note({ kind: "ask", question: { id: 1, tool: "bash", what: "cmd1", reason: "outside" }, at: Date.now() });
+  folder.note({ kind: "ask", question: { id: 2, tool: "bash", what: "cmd2", reason: "outside" }, at: Date.now() });
+  assert.deepEqual(crew.unansweredAsks("c1"), [1, 2]);
+  // Writing an answer removes it immediately even before the worker logs `answered`.
+  crew.answer("c1", 1, false, "no");
+  assert.deepEqual(crew.unansweredAsks("c1"), [2]);
+  folder.note({ kind: "report", report: { outcome: "question", summary: "Need a choice", question: "A or B?" }, at: Date.now() });
+  folder.note({ kind: "rest", why: "report", at: Date.now() });
+  assert.deepEqual([crew.report("c1").agent.state, crew.report("c1").agent.outcome], ["report", "question"]);
+  assert.deepEqual(crew.unansweredAsks("c1"), []);
+  // Sending a new instruction clears outcome while working.
+  await crew.send("c1", "work");
+  assert.deepEqual([crew.report("c1").agent.state, crew.report("c1").agent.outcome], ["working", undefined]);
+});

@@ -96,6 +96,8 @@ export interface AgentFacts {
   startCommit?: string;
   /** `working`, how it came to rest, or `gone`. */
   state: "working" | "gone" | Rest;
+  /** The outcome of the last report when `state` is `report`. */
+  outcome?: Report["outcome"];
   /** The error of the model, when that is why it rests. */
   error?: string;
   /** When it came to rest, in milliseconds; missing while it works. */
@@ -690,6 +692,22 @@ export class Crew {
   }
 
   /**
+   * Lists the tool-call question numbers of an agent that have not been answered yet, checking `answers.jsonl` as well because the worker
+   * logs an answer a moment later than the commander writes it.
+   *
+   * @param id - the id of its task
+   * @returns the waiting question numbers, the oldest first; empty when the agent is gone or not working
+   */
+  // TEST:crew.test.ts[question], extension.test.ts[question reminder]
+  unansweredAsks(id: string): number[] {
+    const folder = this.#find(id);
+    const agent = factsOfTask(folder);
+    if (!agent.asks?.length) return [];
+    const given = new Set(folder.answers().map((answer) => answer.id));
+    return agent.asks.flatMap(({ id }) => (given.has(id) ? [] : [id]));
+  }
+
+  /**
    * Tells when the user last typed into the pane of an agent.
    *
    * @param id - the id of its task
@@ -840,7 +858,15 @@ export class Crew {
     if (!gone && (!rest || began > restAt || waits(notes, orders))) return [];
     const report = fresh.findLast((note) => note.kind === "report")?.report;
     // The news tells how the commander's own work ended, not what the user did there afterwards.
-    const ended = gone || !rest ? agent : { ...agent, state: rest.why, ...(rest.error ? { error: rest.error } : {}) };
+    const ended =
+      gone || !rest
+        ? agent
+        : {
+            ...agent,
+            state: rest.why,
+            ...(rest.why === "report" && report ? { outcome: report.outcome } : {}),
+            ...(rest.error ? { error: rest.error } : {}),
+          };
     const { unchecked, discarded, touched, undecided, wrote } = this.#told(folder.task());
     // A run that failed or was interrupted left no finished change to decide about.
     const finished = rest?.why === "report" || rest?.why === "silent";
@@ -1112,6 +1138,7 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
   const justTook = lastInstruction(notes, orders) > lastAt("rest");
   const working = waits(notes, orders) || !rest || lastAt("busy") > lastAt("rest") || justTook;
   const state = gone ? "gone" : working ? "working" : rest.why;
+  const report = last("report")?.report;
   const asks = openQuestions(notes);
   return {
     task: task.id,
@@ -1127,6 +1154,7 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
     ...(task.reviewer ? { reviewer: true } : {}),
     ...(task.startCommit ? { startCommit: task.startCommit } : {}),
     state,
+    ...(state === "report" && report ? { outcome: report.outcome } : {}),
     ...(state === "error" && rest?.error ? { error: rest.error } : {}),
     ...(state !== "working" && rest?.at ? { rested: rest.at } : {}),
     ...(rest?.context ? { context: rest.context } : {}),

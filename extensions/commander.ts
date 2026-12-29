@@ -119,6 +119,15 @@ const WENT_BACK =
 const STOPPED =
   "[note of dgrm, not a message of the user] The user stopped all work. Do not go on by yourself: wait for what the user says next.";
 
+/**
+ * Appended silently after every user prompt so the commander stays focused on directing agents instead of doing their work itself.
+ * Hidden from the user interface (`display: false`) and placed after the user message so prompt caching is unaffected.
+ */
+// TEST:extension.test.ts[focus reminder]
+export const FOCUS_REMINDER =
+  "[note of dgrm, not a message of the user] Focus on directing your agents (planner, coder, debugger) to handle tasks. " +
+  "Do not inspect, investigate, or modify code yourself unless strictly necessary—hand troubleshooting to a debugger.";
+
 /** The time limit that counts while the settings cannot be read. */
 const LATE_WITHOUT_SETTINGS = { minutes: 30 };
 
@@ -147,8 +156,21 @@ export function describe(name: string, panes: PaneFacts[], agents: (AgentFacts &
   const lines = panes.map((pane) => {
     const agent = agents.find((each) => each.terminal === pane.terminal);
     // For an agent of ours the worker extension knows the state better than the backend.
-    const more = agent && { state: agent.state, role: agent.role, task: agent.task, goal: agent.title, userTyped: agent.userTyped, ...experience(agent) };
-    return JSON.stringify({ ...pane, ...more, ...(agent?.asks ? { waitsFor: `agent_answer, question ${agent.asks.map(({ id }) => id).join(", ")}` } : {}) });
+    const more = agent && {
+      state: agent.state,
+      ...(agent.outcome ? { outcome: agent.outcome } : {}),
+      role: agent.role,
+      task: agent.task,
+      goal: agent.title,
+      userTyped: agent.userTyped,
+      ...experience(agent),
+    };
+    const waitsFor = agent?.asks
+      ? `agent_answer, question ${agent.asks.map(({ id }) => id).join(", ")}`
+      : agent?.outcome === "question"
+        ? "answer to its report question (read with task_report)"
+        : undefined;
+    return JSON.stringify({ ...pane, ...more, ...(waitsFor ? { waitsFor } : {}) });
   });
   return [`Space ${JSON.stringify(name)}, ${panes.length} pane(s):`, ...lines].join("\n");
 }
@@ -269,6 +291,41 @@ export function remind(changes: Undecided[]): string {
   ].join(" ");
 }
 
+/** An agent that still waits for the commander to answer tool-call permissions or a report question. */
+export interface OpenQuestion {
+  /** The agent. */
+  agent: Pick<AgentFacts, "task" | "role">;
+  /** The tool-call question numbers still waiting for `agent_answer`, if any. */
+  asks?: number[];
+  /** Whether the agent rests on a report with the outcome `question`. */
+  report?: true;
+}
+
+/**
+ * Writes the reminder when the commander ends its turn while agents still wait on unanswered questions.
+ *
+ * @param open - the agents that still wait
+ * @returns the line
+ */
+// TEST:extension.test.ts[question reminder]
+export function remindQuestions(open: OpenQuestion[]): string {
+  const items = open.map(({ agent, asks }) => {
+    if (asks?.length) {
+      const ids = asks.join(", ");
+      const call = asks.length > 1 ? `tool-call questions ${ids}` : `tool-call question ${ids}`;
+      return `${agent.role} ${agent.task} still waits for your decision on ${call}: read it with task_report and decide with agent_answer yourself unless it truly needs the user.`;
+    }
+    return (
+      `${agent.role} ${agent.task} still waits on a question in its report: read it with task_report and handle it autonomously ` +
+      'with agent_send (or close it with agent_stop, how "end", if its task is no longer needed); ask the user with ask_user only when their decision is truly required.'
+    );
+  });
+  return [
+    "[agent news, not a message of the user] You ended your turn while agent question(s) are still unanswered. This is said once.",
+    ...items,
+  ].join(" ");
+}
+
 /**
  * Writes one piece of news for the model. It names facts only and never a text of the agent: that would stand where the user's words
  * stand. The one exception are plain names of changed files, which the model needs to judge a change. The model reads the report with
@@ -299,6 +356,11 @@ export function tell({ agent, outcome, late, questions, unchecked, discarded, to
     ...(touched ? ["It changed files in which a debugger made checks (see task_report): have it confirmed that the checks are as they were."] : []),
     ...(undecided ? [toDecideText(undecided)] : []),
     ...(wrote ? [`With permission, ${changedText(wrote)} A planner normally changes nothing, so tell the user.`] : []),
+    ...(outcome === "question"
+      ? [
+          "Handle it autonomously if you can: answer with agent_send, or close it with agent_stop (end) if its task is no longer needed; ask the user with ask_user only when their decision is truly required.",
+        ]
+      : []),
   ];
   return [`[agent news, not a message of the user] ${agent.role} ${agent.task} ${NEWS_TEXT[agent.state]}${claim}.`, ...seen].join(" ");
 }
@@ -334,6 +396,12 @@ export default function commander(pi: ExtensionAPI): void {
   let trouble = "";
   /** The coders whose change the model was told of and that it was not reminded of since. */
   const toDecide = new Set<string>();
+  /** The agents whose report had the outcome `question` and that the model was not reminded of since. */
+  const toAnswer = new Set<string>();
+  /** The tool-call questions (`task:number`) that the model was told of and not reminded of since. */
+  const toReply = new Set<string>();
+  /** Questions already tracked when the commander opened `ask_user`, held until the user replies so the open form is not interrupted. */
+  const waitingUser = new Set<string>();
   /** The tasks of other commanders beside which the user let this one work, by `Neighbor.key`. Only in memory: a new one asks again. */
   const beside = new Set<string>();
   /** Whether the model failed in the last run, so that it could not decide anything. */
@@ -619,6 +687,10 @@ export default function commander(pi: ExtensionAPI): void {
     for (const news of crew.news(minutes)) {
       // Only what starts work is reminded of: opening a commander must not cost by itself.
       if (wake && news.undecided) toDecide.add(news.agent.task);
+      if (wake && news.outcome === "question") toAnswer.add(news.agent.task);
+      if (wake && news.questions) {
+        for (const id of news.questions) toReply.add(`${news.agent.task}:${id}`);
+      }
       const { agent, outcome, late, questions } = news;
       if (wake) errands.push(...(questions?.map((question) => `${agent.task}:${question}`) ?? ["other"]));
       // Others read these details, too (Collie), and know one question.
@@ -637,6 +709,10 @@ export default function commander(pi: ExtensionAPI): void {
   pi.on("session_start", async (event, ctx) => {
     clearInterval(timer);
     passing = { commands: [], folders: [], programs: [] };
+    toDecide.clear();
+    toAnswer.clear();
+    toReply.clear();
+    waitingUser.clear();
     /** The name of the space, once it was looked at for the first time. */
     let name: string | undefined;
     /** Whether a look is under way; opening a space can take longer than the time between two looks. */
@@ -692,6 +768,9 @@ export default function commander(pi: ExtensionAPI): void {
     handler: async (_args, ctx) => {
       halted = true;
       toDecide.clear();
+      toAnswer.clear();
+      toReply.clear();
+      waitingUser.clear();
       // First the commander, so that it cannot start another agent behind this.
       ctx.abort();
       await ctx.waitForIdle();
@@ -709,21 +788,32 @@ export default function commander(pi: ExtensionAPI): void {
     if (event.source === "extension") return;
     halted = false;
     errands.push("other");
+    // The user replied (or submitted the open form), so questions held for that form can be checked again on the next settle.
+    waitingUser.clear();
     // Answers that the window sent without the user do not say that the user looked at anything.
     if (isAlone(event.text)) return;
     userSpoke = Date.now();
     hidden.clear();
   });
 
+  // Appends a short hidden reminder after every user prompt so the commander delegates instead of doing an agent's work itself.
+  // TEST:extension.test.ts[focus reminder]
+  pi.on("before_agent_start", async (event) => {
+    if (event.messageType !== "user") return undefined;
+    return { message: { customType: "commander-focus", content: FOCUS_REMINDER, display: false } };
+  });
+
   pi.on("agent_end", async (event) => {
     unanswered = failureOf(event.messages) !== undefined;
   });
 
-  // A turn that ends without a decision about a change gets one reminder. The commander stays free to decide either way.
-  // TEST:extension.test.ts[reminder]
+  // A turn that ends without deciding about a change or answering an agent's question gets one reminder.
+  // Questions held in `waitingUser` stay quiet while an `ask_user` form is open, and are checked again after the user replies.
+  // TEST:extension.test.ts[reminder, question reminder]
   pi.on("agent_settled", async (event) => {
     errands = [];
-    if (unanswered || event.aborted || !toDecide.size) return;
+    if (unanswered || event.aborted) return;
+    if (!toDecide.size && !toAnswer.size && !toReply.size) return;
     const { crew } = await parts();
     const open = [...toDecide].flatMap((id) => {
       try {
@@ -735,9 +825,47 @@ export default function commander(pi: ExtensionAPI): void {
       }
     });
     toDecide.clear();
-    if (!open.length) return;
+
+    const openAsk: OpenQuestion[] = [];
+    /** Pending tool-call question numbers grouped by task, excluding those held while an `ask_user` form waits. */
+    const byTask = new Map<string, number[]>();
+    for (const entry of [...toReply]) {
+      if (waitingUser.has(entry)) continue;
+      toReply.delete(entry);
+      const colon = entry.lastIndexOf(":");
+      const id = entry.slice(0, colon);
+      const num = Number(entry.slice(colon + 1));
+      byTask.set(id, [...(byTask.get(id) ?? []), num]);
+    }
+    for (const [id, nums] of byTask) {
+      try {
+        const { agent } = crew.report(id);
+        const still = crew.unansweredAsks(id).filter((num) => nums.includes(num));
+        if (still.length) openAsk.push({ agent, asks: still });
+      } catch {
+        // A task that cannot be read is told by the watch already.
+      }
+    }
+    const askedTasks = new Set(openAsk.map(({ agent }) => agent.task));
+    for (const id of [...toAnswer]) {
+      if (waitingUser.has(id)) continue;
+      toAnswer.delete(id);
+      if (askedTasks.has(id)) continue;
+      try {
+        const { agent } = crew.report(id);
+        if (agent.state === "report" && agent.outcome === "question") openAsk.push({ agent, report: true });
+      } catch {
+        // A task that cannot be read is told by the watch already.
+      }
+    }
+
+    if (!open.length && !openAsk.length) return;
     errands.push("other");
-    pi.sendMessage({ customType: "agent-news", content: remind(open), display: true }, { triggerTurn: true });
+    const content = [
+      ...(open.length ? [remind(open)] : []),
+      ...(openAsk.length ? [remindQuestions(openAsk)] : []),
+    ].join("\n\n");
+    pi.sendMessage({ customType: "agent-news", content, display: true }, { triggerTurn: true });
   });
 
   // Without this a short failure of the network would stop the whole work, although the agents go on.
@@ -1427,6 +1555,8 @@ export default function commander(pi: ExtensionAPI): void {
       const others = othersFor(crew, ctx, agent);
       const models = others && "models" in others ? others : undefined;
       await crew.send(params.task, params.instruction, { gist: params.gist, title: params.title?.trim() || undefined, others: models });
+      toAnswer.delete(params.task);
+      waitingUser.delete(params.task);
       wentOn();
       const goes = models ? ` The user set other models meanwhile: from this instruction on it uses ${models.models[0]!.model}.` : "";
       return `Sent to ${params.task}.${others && "stays" in others ? ` ${others.stays}` : goes} End your turn now; you are woken when it needs you.`;
@@ -1527,6 +1657,8 @@ export default function commander(pi: ExtensionAPI): void {
         }
       }
       const left = crew.answer(params.task, params.question, params.allow, params.allow ? undefined : params.reason, row);
+      toReply.delete(`${params.task}:${params.question}`);
+      waitingUser.delete(`${params.task}:${params.question}`);
       const covers = row ? ", and further calls like it until your next instruction" : further ? ", but only this call: the question has no `repeat`" : "";
       const next = left.length ? `It still waits for your answer to question ${left.join(", ")}.` : "End your turn now unless something else needs you.";
       const text = `${params.allow ? "Allowed" : "Refused"}${covers}. ${next}`;
@@ -1555,6 +1687,8 @@ export default function commander(pi: ExtensionAPI): void {
         return `${params.task} is being interrupted.`;
       }
       await crew.end(params.task);
+      toAnswer.delete(params.task);
+      waitingUser.delete(params.task);
       return `${params.task} is closed.`;
     },
   );
@@ -1680,6 +1814,9 @@ export default function commander(pi: ExtensionAPI): void {
     async (_parts, params, ctx) => {
       if (!ctx.hasUI) throw new Error("Nobody sees a form here. Write the question into your answer.");
       checkQuestions(params.questions);
+      // Hold reminders for currently tracked agent questions until the user submits this form.
+      for (const id of toAnswer) waitingUser.add(id);
+      for (const entry of toReply) waitingUser.add(entry);
       const text = "The form is open. The answers come as a message of the user; until then nothing is agreed.";
       // The window takes the questions from here, also when it shows the conversation again after a restart.
       return { text, last: true, details: { questions: params.questions } };

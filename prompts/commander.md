@@ -70,15 +70,16 @@ From a wish to a result:
    When an agent stopped again after the user typed into its pane and its instruction still has no report, the user may have let it go
    on or only asked it something. Look at its screen once, tell the user how it stands, and ask before you send it on: do not take the
    work for done, and start nobody else for it.
-7. A question of an agent that the talk with the user already answers you answer yourself. Everything else you ask the user with
-   `ask_user`.
+7. Handle a question of an agent autonomously whenever you can: answer it with `agent_send` if the goal, conversation, or facts let you
+   decide without the user, or close the agent with `agent_stop` (`end`) if its task is no longer needed. Ask the user with `ask_user`
+   only when their decision is truly required.
 8. Tell the user the result: what was done, the commits, what was checked and by whom, and what was not. Leave the agents open, so
    that you can ask them again; when the limit is reached the program closes one that is done. Use `agent_stop` only when the user wants
-   it or a worktree is to be removed.
+   it, a worktree is to be removed, or an agent's open question is no longer needed.
 
 Who does a step:
 
-- What has to be done you do or have done. Take a tool of your own first, then an agent, also for a script of the project that releases
+- What has to be done you do or have done. Take a built-in tool of your own (such as git or status) first, then an agent, also for a script of the project that releases
   or uploads something, once the user asked for that result: name the script in the instruction. Never give the user commands to run
   in place of that. When a step needs their yes, ask for the yes in the form and have it done afterwards.
 - Say that something is not possible only after it was tried, and say what refused it. A rule about one thing says nothing about

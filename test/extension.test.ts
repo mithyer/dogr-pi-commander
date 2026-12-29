@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { test } from "node:test";
-import { describe, tell } from "../extensions/commander.ts";
+import { FOCUS_REMINDER, describe, remindQuestions, tell } from "../extensions/commander.ts";
 import { type AgentFacts, Crew } from "../src/crew.ts";
 import { RENEWED_VAR, STOP_ALL } from "../src/launch.ts";
 import { nameSpace } from "../src/neighbors.ts";
@@ -210,6 +210,19 @@ test("describe: for an agent of ours the worker extension knows the state", () =
   const pane = { terminal: "t2", tab: "1", program: "pi", folder: "/", title: "", state: "unknown", failed: false, owner: "directed" } as const;
   const line = JSON.parse(describe("app", [pane], [agent]).split("\n")[1]!);
   assert.deepEqual([line.state, line.task, line.role, line.owner], ["report", "c1", "coder", "directed"]);
+  const waiting = JSON.parse(describe("app", [pane], [{ ...agent, outcome: "question" }]).split("\n")[1]!);
+  assert.deepEqual([waiting.outcome, waiting.waitsFor], ["question", "answer to its report question (read with task_report)"]);
+  const done = JSON.parse(describe("app", [pane], [{ ...agent, outcome: "done" }]).split("\n")[1]!);
+  assert.deepEqual([done.outcome, done.waitsFor], ["done", undefined]);
+});
+
+test("focus reminder: user prompts get a hidden reminder, custom messages do not", async () => {
+  const { handlers } = load();
+  const hook = handlers.get("before_agent_start")!;
+  assert.deepEqual(await hook({ type: "before_agent_start", messageType: "user", prompt: "why is it broken?" }), {
+    message: { customType: "commander-focus", content: FOCUS_REMINDER, display: false },
+  });
+  assert.equal(await hook({ type: "before_agent_start", messageType: "custom", message: { role: "custom" } }), undefined);
 });
 
 test("tell: news names facts and no text of the agent", () => {
@@ -1094,4 +1107,70 @@ test("submodule: an agent works in one, and the steps of the commander reach it"
   assert.match(await start("coder", "work", { ...there, fresh: "x" }), /^Not started: the user/);
   assert.deepEqual([asked, menus], [["Agents at work"], []]);
   assert.match(texts[0]!, /libs\/one or in the project around it\./);
+});
+
+test("question reminder: unanswered report questions and tool-call asks remind once, wait during ask_user, and show in space_status", async (t) => {
+  const { start, call, tools, handlers, sent, ctx, r, scope } = await inSpace(t, {});
+  const settled = async (aborted: boolean) => {
+    await handlers.get("agent_end")!({ messages: [] }, ctx);
+    await handlers.get("agent_settled")!({ aborted }, ctx);
+  };
+  const questionReminders = () => sent.filter((line) => line.includes("agent question(s) are still unanswered"));
+
+  // 1. Report with outcome "question": shows in space_status and reminds once if commander ignores it.
+  await start("debugger", "work");
+  const d1 = new TaskFolder(join(tasksPlace(r.env, scope.key), "d1"));
+  await until(() => d1.notes().some((note) => note.kind === "busy"));
+  d1.note({ kind: "report", report: { outcome: "question", summary: "Blocked on choice", question: "Pick A or B?" }, at: Date.now() });
+  d1.note({ kind: "rest", why: "report", at: Date.now() });
+  await until(() => sent.some((line) => line.includes('debugger d1 handed in a report with the outcome "question"')));
+  const status = await call("space_status");
+  assert.match(status, /"task":"d1".*"outcome":"question".*"waitsFor":"answer to its report question \(read with task_report\)"/);
+  await settled(true);
+  assert.equal(questionReminders().length, 0, "aborted turn does not remind");
+  await settled(false);
+  assert.equal(questionReminders().length, 1);
+  assert.match(questionReminders()[0]!, /debugger d1 still waits on a question in its report.*autonomously/);
+  await settled(false);
+  assert.equal(questionReminders().length, 1, "reminded once");
+
+  // 2. Answering with agent_send clears the question without reminding.
+  await call("agent_send", { task: "d1", instruction: "work" });
+  await until(() => d1.notes().filter((note) => note.kind === "busy").length >= 2);
+  d1.note({ kind: "report", report: { outcome: "question", summary: "Another choice", question: "C or D?" }, at: Date.now() });
+  d1.note({ kind: "rest", why: "report", at: Date.now() });
+  await until(() => sent.filter((line) => line.includes('debugger d1 handed in a report with the outcome "question"')).length === 2);
+  await call("agent_send", { task: "d1", instruction: "work" });
+  await settled(false);
+  assert.equal(questionReminders().length, 1, "handled via agent_send");
+
+  // 3. Escalating via ask_user holds the reminder while the form is open, then reminds if forgotten after the user replies.
+  await until(() => d1.notes().filter((note) => note.kind === "busy").length >= 3);
+  d1.note({ kind: "report", report: { outcome: "question", summary: "Needs user", question: "E or F?" }, at: Date.now() });
+  d1.note({ kind: "rest", why: "report", at: Date.now() });
+  await until(() => sent.filter((line) => line.includes('debugger d1 handed in a report with the outcome "question"')).length === 3);
+  const option = (label: string) => ({ label, what: "It happens.", pros: ["good"], cons: [] });
+  await tools.get("ask_user").execute("1", { questions: [{ topic: "choice", question: "E or F?", options: [option("E"), option("F")] }] }, undefined, undefined, { ...ctx, hasUI: true });
+  await settled(false);
+  assert.equal(questionReminders().length, 1, "held while ask_user form waits");
+  await handlers.get("input")!({ source: "interactive", text: "E" });
+  await settled(false);
+  assert.equal(questionReminders().length, 2, "reminds once after user replied if commander still forgot d1");
+
+  // 4. Live tool-call asks: answering one leaves only the other in the reminder, and answering all does not remind.
+  await call("agent_stop", { task: "d1", how: "end", why: "done" });
+  await start("coder", "work");
+  const c1 = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  await until(() => c1.notes().some((note) => note.kind === "busy"));
+  c1.note({ kind: "ask", question: { id: 1, tool: "bash", what: "cmd1", reason: "outside" }, at: Date.now() });
+  c1.note({ kind: "ask", question: { id: 2, tool: "bash", what: "cmd2", reason: "outside" }, at: Date.now() });
+  await until(() => sent.some((line) => line.includes("coder c1 waits until you decide whether 2 tool calls")));
+  await call("task_report", { task: "c1" });
+  await call("agent_answer", { task: "c1", question: 1, allow: true, reason: "needed" });
+  await settled(false);
+  assert.equal(questionReminders().length, 3);
+  assert.match(questionReminders()[2]!, /coder c1 still waits for your decision on tool-call question 2:/);
+  assert.doesNotMatch(questionReminders()[2]!, /question 1/);
+  // Standalone formatting helper check.
+  assert.match(remindQuestions([{ agent: { task: "c1", role: "coder" }, asks: [1, 2] }]), /tool-call questions 1, 2/);
 });

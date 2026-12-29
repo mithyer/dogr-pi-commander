@@ -61,9 +61,10 @@ test("news: the user reads the facts, not what the model is told", () => {
   talk.apply({ type: "message_end", message: news({ ...facts, state: "error", outcome: undefined }) });
   talk.apply({ type: "message_end", message: news({ ...facts, task: "d1", role: "debugger", outcome: "rejected" }) });
   talk.apply({ type: "message_end", message: news({ ...facts, task: "d1", role: "debugger", outcome: "failed" }) });
-  // A reminder and a retry concern the commander alone.
+  // A reminder, a retry and the silent focus note concern the commander alone.
   talk.apply({ type: "message_end", message: news() });
   talk.apply({ type: "message_end", message: { role: "custom", customType: "commander-retry", content: "go on" } });
+  talk.apply({ type: "message_end", message: { role: "custom", customType: "commander-focus", content: "[note of dgrm] focus", display: false } });
   assert.deepEqual(talk.entries, [
     { kind: "news", text: "coder c1 (both) handed in a report: done.", sense: "good", beside: true },
     { kind: "news", text: "coder c1 (both) waits for the commander to allow a tool call.", sense: "attention", beside: true },
@@ -164,6 +165,7 @@ test("load: the history of a session is shown again, with what was said meanwhil
   talk.note("The settings are broken.", "error");
   talk.load([
     { role: "user", content: "do it" },
+    { role: "custom", customType: "commander-focus", content: "[note of dgrm] focus", display: false },
     assistant("On it.", { content: [{ type: "text", text: "On it." }, { type: "toolCall", name: "space_status", arguments: {} }] }),
     { role: "toolResult", content: [{ type: "text", text: "Space app" }] },
     news({ task: "c1", role: "coder", title: "both", state: "silent" }),
