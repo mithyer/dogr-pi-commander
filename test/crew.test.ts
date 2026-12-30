@@ -156,6 +156,59 @@ test("limit: no more agents than the user allows", async (t) => {
   assert.deepEqual(crew.list(), []);
 });
 
+test("places: a check closes a coder that is done although its change waits, and nothing that works or has an unchecked test", async (t) => {
+  const r = crewRig(t);
+  const { crew } = await crewOf(r);
+  const limits = { agents: 3, rounds: 3, minutes: 30 };
+  const folders = ["one", "two", "three"].map((name) => join(r.dir, name));
+  for (const folder of folders) mkdirSync(folder);
+  for (const folder of folders) await crew.start({ ...wanted(r, "work"), folder, limits });
+  const stateOf = (id: string) => crew.list().find(({ task }) => task === id)?.state;
+  const done = async (id: string) => {
+    await crew.send(id, "report");
+    await until(() => stateOf(id) === "report");
+    crew.news(30);
+  };
+  const check = () => crew.start({ ...wanted(r, "report", "debugger"), folder: folders[0]!, checks: "c1", limits });
+  await done("c1");
+  await assert.rejects(check(), /which is the limit.*wait until another one is done.*higher limit of agents/);
+  await done("c2");
+  assert.throws(() => crew.room("planner", r.dir, limits), /which is the limit/, "only for a check");
+  const first = await check();
+  assert.deepEqual([first.task, first.closed], ["d1", "c2"]);
+  assert.ok(crew.undecided("c2"), "the decision still waits");
+});
+
+test("places: two undecided coders and a debugger with an unchecked test leave room for the second debugger", async (t) => {
+  const r = crewRig(t);
+  const { scope, crew } = await crewOf(r);
+  const limits = { agents: 3, rounds: 3, minutes: 30 };
+  const { folder } = repository(r.dir);
+  const other = join(r.dir, "other");
+  mkdirSync(other);
+  const rested = async (id: string) => {
+    await until(() => crew.list().find(({ task }) => task === id)?.state === "report");
+    crew.news(30);
+  };
+  await crew.start({ ...wanted(r, "report"), folder, limits });
+  await rested("c1");
+  await crew.start({ ...wanted(r, "report"), folder: other, limits });
+  await rested("c2");
+  await crew.start({ ...wanted(r, "report", "debugger"), folder, checks: "c1", limits, git: { changed: 0 } });
+  await rested("d1");
+  const note = new TaskFolder(join(tasksPlace(r.env, scope.key), "d1"));
+  const tree = snapshot(folder)!.tree!;
+  writeFileSync(join(folder, "a.test.txt"), "made up");
+  note.note({ kind: "before", tree, at: Date.now() });
+  note.note({ kind: "after", tree: snapshot(folder)!.tree!, files: ["a.test.txt"], at: Date.now() });
+  note.note({ kind: "rest", why: "report", at: Date.now() });
+  crew.news(30);
+  const second = await crew.start({ ...wanted(r, "report", "debugger"), folder, checks: "d1", limits, git: { changed: 0 } });
+  assert.equal(second.task, "d2");
+  assert.ok(["c1", "c2"].includes(second.closed!), second.closed);
+  assert.ok(crew.list().some(({ task }) => task === "d1"), "the one that is checked stays");
+});
+
 test("planner: its plan lies outside of the project and is read with the report", async (t) => {
   const r = crewRig(t);
   const { crew } = await crewOf(r);

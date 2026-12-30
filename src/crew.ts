@@ -545,7 +545,8 @@ export class Crew {
     // A resting agent counts as well: its pi is open and its tab takes the user's attention.
     const open = this.list().filter((agent) => agent.state !== "gone");
     if (open.length >= limits.agents && !this.#spare(checks)) {
-      throw new Error(`${open.length} agents are open, which is the limit. None of them is surely done. End one that is no longer needed: ${open.map((agent) => agent.task).join(", ")}.`);
+      const more = checks ? ` Or wait until another one is done: that one is closed for this check. With a higher limit of agents (/setting) checks need not wait.` : "";
+      throw new Error(`${open.length} agents are open, which is the limit. None of them is surely done. End one that is no longer needed: ${open.map((agent) => agent.task).join(", ")}.${more}`);
     }
     if (role !== "planner") this.oneWriter(folder);
   }
@@ -553,11 +554,19 @@ export class Crew {
   /**
    * Finds the agent that can best be closed when room is needed: agents stay open after their work, so that they can be asked again.
    *
-   * @param checks - the id of a task whose agent has to stay
+   * For a check one that is done may go as well although its change waits for a decision. Otherwise undecided coders could take every place,
+   * and nobody could check them. The decision is made from the files and needs no open agent.
+   *
+   * @param checks - the id of a task whose agent has to stay, because a debugger is to check it
    * @returns the one that rests longest among those with nothing left to do, or nothing when there is none
    */
-  // TEST:crew.test.ts[limit]
+  // TEST:crew.test.ts[limit, places]
   #spare(checks?: string): AgentFacts | undefined {
+    return this.#done(checks) ?? (checks ? this.#done(checks, true) : undefined);
+  }
+
+  /** Finds the one that rests longest among those that are done, except the task `checks`; `waiting` allows a change that nobody decided about. */
+  #done(checks: string | undefined, waiting = false): AgentFacts | undefined {
     const all = TaskFolder.all(this.#place);
     /** The outcome of the last report of a task. */
     const outcome = (folder: TaskFolder) => folder.notes().findLast((note) => note.kind === "report")?.report.outcome;
@@ -572,7 +581,7 @@ export class Crew {
         // A debugger found something in its work, which it did not correct yet.
         const wrong = all.some((other) => other.task().checks === task.id && isFailure(outcome(other)) && factsOfTask(other).state !== "gone");
         const { undecided, unchecked } = this.#told(task);
-        return !wrong && !undecided && !unchecked;
+        return !wrong && (!undecided || waiting) && !unchecked;
       })
       .map(factsOfTask)
       .sort((a, b) => (a.rested ?? 0) - (b.rested ?? 0))[0];
@@ -645,6 +654,30 @@ export class Crew {
   // TEST:crew.test.ts[start]
   list(): AgentFacts[] {
     return this.#open().map(factsOfTask);
+  }
+
+  /** @returns the threads that have a coder or debugger at work, each once */
+  // TEST:extension.test.ts[threads: no more than three]
+  writing(): string[] {
+    const working = this.list().filter(({ role, state }) => role !== "planner" && state === "working");
+    return [...new Set(working.flatMap(({ thread }) => thread ?? []))];
+  }
+
+  /**
+   * Lists what coders and debuggers changed for threads, gone agents included.
+   *
+   * @returns for each run its task, its thread, the folder and the files from the top of the repository; nothing when files of a task cannot
+   *   be read, because this only serves a hint
+   */
+  // TEST:extension.test.ts[threads: files]
+  changedFor(): { task: string; thread: string; folder: string; files: string[] }[] {
+    try {
+      return this.#worksWhere(() => true).flatMap(({ task, runs }) =>
+        runs.flatMap(({ thread, files }) => (thread && files.length ? [{ task: task.id, thread, folder: task.folder, files }] : [])),
+      );
+    } catch {
+      return [];
+    }
   }
 
   /**
