@@ -462,8 +462,10 @@ test("typed once: a yes about a pane the user typed into holds until the user ty
   user.confirm = true;
   for (const id of [2, 3, 4]) assert.match(await allow(id), /^Allowed/);
   assert.equal(asked.length, 2, "a no is no answer for the next time, a yes is");
-  assert.match(await call("agent_send", { task: "c1", instruction: "report" }), /^Sent/);
+  assert.match(await call("agent_send", { task: "c1", instruction: "work" }), /^Sent/);
   assert.equal(asked.length, 2);
+  // It takes the instruction a moment later, and what the user typed before that would not count any more.
+  await until(() => folder.notes().at(-1)?.kind === "busy");
   folder.note({ kind: "user" });
   assert.match(await allow(5), /^Allowed/);
   assert.deepEqual(asked, Array(3).fill("The user typed there"));
@@ -1707,6 +1709,8 @@ test("threads: files that two of them changed are named once in the news", async
   const ends = async (id: string, files: string[]) => {
     const task = taskOf(r.env, scope.key, id);
     const told = sent.filter((line) => line.includes(`coder ${id} handed in`)).length;
+    // An instruction that is taken only after these notes would begin another run.
+    await until(() => task.notes().at(-1)?.kind === "busy");
     task.note({ kind: "before", tree: "a", at: Date.now() });
     task.note({ kind: "after", tree: "b", files, at: Date.now() });
     task.note({ kind: "report", report: { outcome: "done", summary: "made up" }, at: Date.now() });
@@ -2010,7 +2014,7 @@ test("threads: an empty name counts as left out, and a wake-up of another thread
   await call("goal_status", { state: "parked", thread: "t1" });
   await call("wake_after", { minutes: 60, reason: "CI", thread: "t2" });
   await call("goal_status", { state: "done", thread: "t2" });
-  await until(() => c1.notes().filter((note) => note.kind === "took").length === 2);
+  await until(() => c1.notes().filter((note) => note.kind === "busy").length === 2);
   c1.note({ kind: "report", report: { outcome: "done", summary: "made up" }, at: Date.now() });
   c1.note({ kind: "rest", why: "report", at: Date.now() });
   await until(() => sent.some((line) => /coder c1 handed in a report.*thread t1 \("one"\)/.test(line)));
