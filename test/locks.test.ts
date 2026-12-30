@@ -509,3 +509,46 @@ test("booting: the minute counts from the instruction, however long the commande
   folder.order({ kind: "instruction", text: "work", at: Date.now() });
   assert.ok(held());
 });
+
+test("release path: a trailing slash alone is refused", () => {
+  for (const wrong of ["release:/", "release:///"]) assert.throws(() => readLocks([wrong]), /is no lock/);
+});
+
+test("circle with after: gives names a thread that holds a lock in the circle, not one without locks", (t) => {
+  const env = { HOME: home(t) };
+  const look = (key: string, thread: string) => circleOf({ env, place: tasksPlace(env, key), thread });
+
+  // Same space: t1 holds no lock, while t2 holds z and comes after t1.
+  const three = new Threads(env, "three");
+  three.activate("first");
+  three.activate("second", "new", Date.now(), ["t1"]);
+  three.claimLocks("t2", ["p:z"], []);
+  three.keepLocks("t2", ["p:z"]);
+  three.wait("t1", ["p:z"]);
+  assert.equal(look("three", "t1")?.gives, "t2");
+
+  // Two spaces: one.t2 holds nothing and began waiting last; only two.t1 and one.t1 hold locks in the circle.
+  const [one, two] = [new Threads(env, "one"), new Threads(env, "two")];
+  one.activate("a");
+  one.activate("b", "new");
+  one.activate(undefined, "t1", Date.now(), ["t2"]);
+  one.claimLocks("t1", ["p:x"], []);
+  one.keepLocks("t1", ["p:x"]);
+  two.activate("c");
+  two.claimLocks("t1", ["p:y"], []);
+  two.keepLocks("t1", ["p:y"]);
+  two.wait("t1", ["p:x"]);
+  // Ensure one.t2 has a later wait timestamp than two.t1.
+  const later = (two.find("t1")?.waits?.since ?? Date.now()) + 10;
+  one.wait("t2", ["p:y"]);
+  const file = join(tasksPlace(env, "one"), "threads.json");
+  const raw = JSON.parse(readFileSync(file, "utf8"));
+  raw.threads[1].waits.since = later;
+  writeFileSync(file, JSON.stringify(raw));
+
+  const [fromOne, fromTwo] = [look("one", "t2"), look("two", "t1")];
+  assert.ok(fromOne && fromTwo);
+  assert.notEqual(fromOne.gives, "t2");
+  assert.doesNotMatch(fromTwo.gives, /^t2\b/);
+  assert.equal([fromOne.gives === "t1", fromTwo.gives === "t1"].filter(Boolean).length, 1, "both sides agree on the same lock holder");
+});

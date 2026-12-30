@@ -7,7 +7,7 @@ import { type Bridge, bridgeFor } from "./antigravity.ts";
 import type { Env } from "./backend.ts";
 import { overlap, within } from "./guard.ts";
 import { agentCommand } from "./launch.ts";
-import { COMING_UP, Taken, claim, claimRuns, describeHolder, holderOf, isGone, locksCount, noteRoot, onInstruction } from "./locks.ts";
+import { COMING_UP, type ReleaseNames, Taken, claim, claimRuns, describeHolder, holderOf, isGone, locksCount, noteRoot, onInstruction } from "./locks.ts";
 import { pluginsFor } from "./plugins.ts";
 import { processRuns } from "./processes.ts";
 import { type Unchecked, type Work, commandFor, runsOf, sharesThread, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
@@ -66,6 +66,8 @@ export interface CrewParts {
   prompts: string;
   /** The environment of the commander. */
   env: Env;
+  /** Tells what the releases are called for the commander, once that is known. */
+  releases?: () => ReleaseNames | undefined;
 }
 
 /**
@@ -441,7 +443,7 @@ export class Crew {
   async #inTheWay(locks: string[], thread: string | undefined, writing?: { folder: string } & Pick<Needs, "others">, self?: TaskFolder): Promise<string | undefined> {
     if (writing) this.oneWriter(writing.folder, self && basename(self.path));
     const holder = holderOf(locks, { env: this.#parts.env, place: this.#place, thread, ...(self ? { self: self.path } : {}) });
-    return holder ? describeHolder(holder) : writing?.others?.();
+    return holder ? describeHolder(holder, this.#parts.releases?.()) : writing?.others?.();
   }
 
   /**
@@ -458,7 +460,7 @@ export class Crew {
     const task = folder?.task();
     const has = folder && task && onInstruction(folder.notes(), folder.orders()) && locksCount(folder, task) ? (task.locks ?? []) : [];
     const holder = holderOf(locks.filter((lock) => !has.includes(lock)), { env: this.#parts.env, place: this.#place, thread, ...(folder ? { self: folder.path } : {}) });
-    if (holder) throw new Taken(describeHolder(holder));
+    if (holder) throw new Taken(describeHolder(holder, this.#parts.releases?.()));
   }
 
   /**

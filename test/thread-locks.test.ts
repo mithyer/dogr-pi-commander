@@ -1,16 +1,20 @@
 // Named locks and locks of threads as the commander's model uses them, beside a second commander.
 
 import assert from "node:assert/strict";
-import { readFileSync, writeFileSync } from "node:fs";
+import { execFileSync } from "node:child_process";
+import { cpSync, mkdirSync, readFileSync, realpathSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { holderOf, projectLock, projectOf } from "../src/locks.ts";
+import { claimSpace } from "../src/claim.ts";
+import { handOver } from "../src/launch.ts";
+import { holderOf, projectLock, projectOf, spacePlaces } from "../src/locks.ts";
 import { nameSpace } from "../src/neighbors.ts";
-import { tasksPlace } from "../src/tasks.ts";
+import { openScope } from "../src/scope.ts";
+import { TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { Threads } from "../src/threads.ts";
 import { TAKING_OVER } from "../src/unattended.ts";
-import { repository, submodule, until } from "./fixture.ts";
-import { inSpace } from "./space.ts";
+import { crewRig, repository, submodule, until } from "./fixture.ts";
+import { inSpace, load } from "./space.ts";
 
 /** The id of no process: higher than any that a system gives. */
 const NOBODY = 99_999_999;
@@ -103,7 +107,7 @@ test("a tag: only the thread that holds the release of this repository makes one
   await assert.rejects(call("git_push", { why: "x", tag: "v1" }), /held by thread t1/);
   assert.match(await tag("v1", { thread: "t1" }), /^Made the tag v1/);
   assert.match(await tag("v1", { submodule: "lib" }), /^Made the tag v1/);
-  assert.match(await goal({ thread: "t2", locks: ["release:lib"] }), /t2 holds release until/);
+  assert.match(await goal({ thread: "t2", locks: ["release:lib"] }), /t2 holds release:lib until/);
   await assert.rejects(tag("v2", { submodule: "lib" }), /held by thread t2/);
   await assert.rejects(goal({ thread: "t2", locks: ["release:nowhere"] }), /No submodule "nowhere"/);
 });
@@ -192,4 +196,297 @@ test("a circle: a commander whose thread waits for one that waits for it is told
   assert.match(sent[0]!, /wait for each other.*t1 waits for staging of t1 of another commander \(space "Other"\), which waits for queue of t1\. .*should give way/);
   await new Promise((next) => setTimeout(next, 6_000));
   assert.equal(sent.length, 1);
+});
+
+test("branch_land: does not drop a thread lock while an agent of the thread still works, and tells waiters once it lands", async (t) => {
+  const { goal, start, call, project, env, scope, full, sent } = await beside(t);
+  const git = (...words: string[]) =>
+    execFileSync("git", ["-c", "user.name=made-up", "-c", "user.email=made-up@example.invalid", "-C", project.folder, ...words], { encoding: "utf8" });
+  const ownPlace = tasksPlace(env, scope.key);
+  const task = (id: string) => new TaskFolder(join(ownPlace, id));
+
+  await goal({ summary: "one", locks: ["staging"], newLock: "x" });
+  await goal({ summary: "two", thread: "new" });
+  await goal({ thread: "t2", locks: ["staging"] });
+  await call("branch_add", { branch: "feat", why: "work" });
+  await start("coder", "report", { thread: "t1" });
+  await until(() => task("c1").notes().at(-1)?.kind === "rest");
+  writeFileSync(join(project.folder, "a.txt"), "hello\n");
+  git("add", "a.txt");
+  git("commit", "--quiet", "-m", "feat: a");
+
+  // Planner p1 works for t1 without its own run lock, relying on t1's thread lock staging.
+  await start("planner", "work", { thread: "t1" });
+  await until(() => task("p1").notes().some((note) => note.kind === "took"));
+  await assert.rejects(call("branch_land", { why: "done", thread: "t1" }), /p1/);
+  assert.equal(holderOf([full("staging")], { env, place: ownPlace, thread: "t2", whole: true })?.task, "t1", "staging stays held while p1 works");
+
+  await call("agent_send", { task: "p1", instruction: "report" });
+  await until(() => sent.some((line) => line.includes("p1 handed in a report")));
+  assert.match(await call("branch_land", { why: "done", thread: "t1" }), /staging is free now, and thread t2 \("two"\) waited for it/);
+  assert.equal(holderOf([full("staging")], { env, place: ownPlace, thread: "t2", whole: true }), undefined);
+});
+
+test("a tag: refused while an agent of the same thread holds the run lock release", async (t) => {
+  const { goal, start, call, project, env, scope, sent } = await beside(t);
+  for (const word of ["name", "email"]) project.git("config", `user.${word}`, "made-up@example.invalid");
+  const task = new TaskFolder(join(tasksPlace(env, scope.key), "p1"));
+
+  await goal({ summary: "one" });
+  await start("planner", "work", { thread: "t1", locks: ["release"] });
+  await until(() => task.notes().some((note) => note.kind === "took"));
+  await assert.rejects(call("tag_add", { name: "v1", message: "x", thread: "t1" }), /p1/);
+
+  await call("agent_send", { task: "p1", instruction: "report" });
+  await until(() => sent.some((line) => line.includes("p1 handed in a report")));
+  assert.match(await call("tag_add", { name: "v1", message: "x", thread: "t1" }), /^Made the tag v1/);
+});
+
+test("release of a submodule: keeps its submodule path in status, wake-ups and refusals", async (t) => {
+  const { goal, call, project } = await beside(t);
+  const lib = submodule(project, "lib");
+  for (const git of [project.git, lib.git]) for (const word of ["name", "email"]) git("config", `user.${word}`, "made-up@example.invalid");
+
+  await goal({ summary: "one", locks: ["release:lib"] });
+  assert.match(await call("space_status"), /holds release:lib/);
+  await goal({ summary: "two", thread: "new" });
+  await goal({ thread: "t2", locks: ["release:lib"] });
+  assert.match(await call("goal_status", { state: "done", thread: "t1" }), /release:lib is free now/);
+  await goal({ thread: "t2", locks: ["release:lib"] });
+  await call("goal_status", { state: "parked", thread: "t2" });
+  await assert.rejects(call("tag_add", { name: "v1", message: "x", submodule: "lib" }), (error: Error) => {
+    assert.match(error.message, /release:lib/);
+    assert.doesNotMatch(error.message, /\["release"\]/);
+    return true;
+  });
+});
+
+test("taking over: a closed commander that restarts during a takeover waits for it and does not keep the lost lock", async (t) => {
+  const r = crewRig(t);
+  const project = repository(r.dir);
+  const file = join(r.dir, "settings.json");
+  writeFileSync(file, JSON.stringify({ templates: [], roles: {}, limits: {} }));
+  const scope = await openScope(r.env);
+  await claimSpace(scope.claimDoc(), { terminal: "t1", pid: process.pid, token: "made-up", since: 1 }, async () => false);
+  const data = (await scope.repository(project.folder))!.data;
+  const lock = projectLock(projectOf(data), "staging");
+  const ownPlace = tasksPlace(r.env, scope.key);
+
+  // Previous commander exited while t1 was open and held staging.
+  const old = new Threads(r.env, scope.key);
+  old.activate("one");
+  old.claimLocks("t1", [lock], []);
+  old.keepLocks("t1", [lock]);
+  const ownFile = join(ownPlace, "threads.json");
+  const raw = JSON.parse(readFileSync(ownFile, "utf8"));
+  const lockAt = raw.threads[0].locks[0].at;
+  writeFileSync(ownFile, JSON.stringify({ ...raw, commander: { pid: NOBODY, at: Date.now() } }));
+
+  // Another commander passed its second look and commits the takeover shortly after this commander writes its pid.
+  nameSpace(r.env, "other", "Other");
+  const theirs = new Threads(r.env, "other");
+  theirs.activate("their goal");
+  theirs.claimLocks("t1", [lock], [{ place: realpathSync(ownPlace), thread: "t1", lock, at: lockAt }]);
+  let commitTakeover: NodeJS.Timeout | undefined;
+  const watchPid = setInterval(() => {
+    if (JSON.parse(readFileSync(ownFile, "utf8")).commander?.pid !== process.pid) return;
+    clearInterval(watchPid);
+    commitTakeover = setTimeout(() => theirs.keepLocks("t1", [lock]), 150);
+  }, 5);
+  t.after(() => {
+    clearInterval(watchPid);
+    clearTimeout(commitTakeover);
+  });
+
+  const before = { ...process.env };
+  Object.assign(process.env, r.env, handOver(scope.home, "made-up"), { DOGR_COMMANDER_CONFIG: file, DOGR_COMMANDER_BACKEND: "herdr" });
+  delete process.env.XDG_STATE_HOME;
+  t.after(() => {
+    for (const key of Object.keys(process.env)) if (!(key in before)) delete process.env[key];
+    Object.assign(process.env, before);
+  });
+
+  const pi = load();
+  const ctx = {
+    cwd: project.folder,
+    model: { provider: "own", id: "model" },
+    modelRegistry: { find: () => ({ provider: "own", id: "model" }), hasConfiguredAuth: () => true, getAvailable: () => [] },
+    sessionManager: { getBranch: () => [] },
+    ui: { notify: () => {}, setStatus: () => {}, confirm: async () => true, select: async () => undefined },
+  };
+  await pi.handlers.get("session_start")!({ reason: "startup" }, ctx);
+  t.after(() => pi.handlers.get("session_shutdown")!({}));
+
+  // Wait until the other commander committed keepLocks, still well before the 5-second lock watch tick.
+  await until(() => Boolean(theirs.find("t1")?.locks?.length && theirs.find("t1")!.locks!.every(({ claiming }) => !claiming)));
+  const status = (await pi.tools.get("space_status").execute("1", {}, undefined, undefined, ctx)).content[0].text;
+  assert.doesNotMatch(status, /holds staging/);
+  assert.equal(JSON.parse(readFileSync(ownFile, "utf8")).threads[0].locks, undefined);
+});
+
+test("waiting behind a parked thread: a waiter is told once, and the open holder is not treated as left behind", async (t) => {
+  const { goal, theirs, full, env, scope, sent, asked } = await beside(t);
+  theirs.activate("second", "new", Date.now(), ["t1"]);
+  theirs.claimLocks("t2", [full("staging")], []);
+  theirs.keepLocks("t2", [full("staging")]);
+  await goal({ summary: "one", locks: ["staging"], newLock: "x" });
+  theirs.close("parked", "t1");
+  await until(() => sent.length);
+  assert.match(sent[0]!, /parked/);
+  // The open thread belongs to a live commander and must not count as left behind.
+  assert.equal(holderOf([full("staging")], { env, place: tasksPlace(env, scope.key), thread: "t1", whole: true })?.claim?.left, undefined);
+  await new Promise((next) => setTimeout(next, 6_000));
+  assert.equal(sent.length, 1);
+  await goal({ thread: "t1", locks: ["staging"] });
+  assert.equal(asked.length, 0);
+});
+
+/** Closes the commander of a space and opens it again, as after a restart. */
+async function again(t: TestContext, { handlers, ctx, scope, notified }: Awaited<ReturnType<typeof beside>>) {
+  await handlers.get("session_shutdown")!({});
+  Object.assign(process.env, handOver(scope.home, "made-up"));
+  notified.length = 0;
+  const pi = load();
+  const began = Date.now();
+  await pi.handlers.get("session_start")!({ reason: "startup" }, ctx);
+  t.after(() => pi.handlers.get("session_shutdown")!({}));
+  const call = async (name: string, params: object = {}): Promise<string> => (await pi.tools.get(name).execute("1", params, undefined, undefined, ctx)).content[0].text;
+  return { ...pi, call, took: Date.now() - began };
+}
+
+test("behind a parked thread: said at once within one space, also when it was parked before and further along the order", async (t) => {
+  const { goal, call, env, scope, full, sent, asked } = await beside(t);
+  await goal({ summary: "one" });
+  await goal({ summary: "two", thread: "new", after: ["t1"] });
+  await goal({ summary: "three", thread: "new", after: ["t2"], locks: ["staging"], newLock: "x" });
+  await call("goal_status", { state: "parked", thread: "t1" });
+  const said = await goal({ summary: "four", thread: "new", locks: ["staging"] });
+  assert.match(said, /t4 did not get staging\. .*it comes after t1, which is parked\..*does not come free by itself/);
+  assert.deepEqual(asked, [], "an open thread cannot lose its lock");
+  assert.equal(holderOf([full("staging")], { env, place: tasksPlace(env, scope.key), thread: "t4" })?.claim?.left, undefined);
+  await new Promise((next) => setTimeout(next, 6_000));
+  assert.deepEqual(sent, [], "told once");
+  await goal({ thread: "t1" });
+  assert.match(await goal({ thread: "t4", locks: ["staging"] }), /t4 waits for it: you are woken when it is free/);
+});
+
+test("two circles: once the first one is open the second one is told, too", async (t) => {
+  const { goal, give, theirs, full, sent } = await beside(t);
+  theirs.activate("another", "new");
+  give("staging");
+  theirs.claimLocks("t2", [full("server")], []);
+  theirs.keepLocks("t2", [full("server")]);
+  await goal({ summary: "one", locks: ["queue"], newLock: "x" });
+  await goal({ thread: "t1", locks: ["queue", "staging", "server"], newLock: "x" });
+  theirs.wait("t1", [full("queue")]);
+  theirs.wait("t2", [full("queue")]);
+  await until(() => sent.length);
+  assert.match(sent[0]!, /waits for staging of t1/);
+  theirs.keepLocks("t1", []);
+  await until(() => sent.length > 1);
+  assert.match(sent[1]!, /wait for each other.*waits for server of t2/);
+});
+
+test("a taking over that stands still: opening waits for a while only, and says that it is not decided", async (t) => {
+  const space = await beside(t);
+  const { goal, theirs, scope, env, full, notified } = space;
+  await goal({ summary: "one", locks: ["staging"], newLock: "x" });
+  const place = realpathSync(tasksPlace(env, scope.key));
+  const { at } = JSON.parse(readFileSync(join(place, "threads.json"), "utf8")).threads[0].locks[0];
+  theirs.claimLocks("t1", [full("staging")], [{ place, thread: "t1", lock: full("staging"), at }]);
+  const { took, call, sent } = await again(t, space);
+  assert.ok(took >= 1_900 && took < 10_000, `${took}`);
+  assert.ok(notified.some((line) => /not decided yet whether t1 still holds staging/.test(line)));
+  assert.match(await call("space_status"), /not decided yet whether t1 still holds staging/);
+  theirs.keepLocks("t1", [full("staging")]);
+  await until(() => sent.some((line) => /t1 does not hold staging any more/.test(line)));
+  assert.doesNotMatch(await call("space_status"), /not decided yet|holds staging/);
+});
+
+test("opened cold: the user sees what was left behind and what was taken over, and no turn starts", async (t) => {
+  const space = await beside(t);
+  const { goal, give, theirs, scope, env, full, notified, handlers } = space;
+  give("staging");
+  await goal({ summary: "one", locks: ["queue"], newLock: "x" });
+  await goal({ thread: "t1", locks: ["queue", "staging"], newLock: "x" });
+  await handlers.get("session_shutdown")!({});
+  const place = realpathSync(tasksPlace(env, scope.key));
+  const { at } = JSON.parse(readFileSync(join(place, "threads.json"), "utf8")).threads[0].locks[0];
+  theirs.close("parked", "t1");
+  theirs.activate("next", "new");
+  theirs.claimLocks("t2", [full("queue")], [{ place, thread: "t1", lock: full("queue"), at }]);
+  theirs.keepLocks("t2", [full("queue")]);
+  await again(t, space);
+  assert.ok(notified.some((line) => /^t1 \("one"\) waits for staging, and nobody goes on there: .*which is parked/.test(line)), notified.join("\n"));
+  assert.ok(notified.some((line) => /^t1 does not hold queue any more/.test(line)));
+});
+
+test("waiting for more: what the agent has already does not keep back the news about the rest", async (t) => {
+  const { goal, give, theirs, start, call, env, scope, full, sent } = await beside(t);
+  const task = new TaskFolder(join(tasksPlace(env, scope.key), "p1"));
+  const waits = () => JSON.parse(readFileSync(join(tasksPlace(env, scope.key), "threads.json"), "utf8")).threads[0].waits?.locks;
+  give("staging");
+  await goal({ summary: "one" });
+  await start("planner", "work", { thread: "t1", locks: ["queue"], newLock: "x" });
+  await until(() => task.notes().some((note) => note.kind === "took"));
+  await assert.rejects(call("agent_send", { task: "p1", instruction: "work", locks: ["queue", "staging"], newLock: "x" }), /staging is held by thread t1/);
+  assert.deepEqual(waits(), [full("staging")]);
+  assert.match(await goal({ thread: "t1", locks: ["queue", "staging"] }), /did not get/);
+  assert.deepEqual(waits(), [full("staging")]);
+  theirs.keepLocks("t1", []);
+  await until(() => sent.some((line) => /staging is free now/.test(line)));
+  assert.equal(task.notes().at(-1)?.kind === "rest", false, "p1 still works");
+});
+
+test("a name that is refused: nothing of the call is written, neither the name nor the goal", async (t) => {
+  const { goal, start, call } = await beside(t);
+  await goal({ summary: "one", locks: ["staging"], newLock: "x" });
+  await assert.rejects(goal({ summary: "changed", locks: ["queue", "release:nowhere"], newLock: "x" }), /No submodule/);
+  await assert.rejects(goal({ summary: "changed", after: ["t9"], locks: ["queue"], newLock: "x" }));
+  await assert.rejects(goal({ summary: "changed", locks: "queue" }), /locks is a list/);
+  await start("planner", "work", { thread: "t1" });
+  await assert.rejects(goal({ summary: "changed", locks: ["none"] }), /p1 still works for it/);
+  const status = await call("space_status");
+  assert.doesNotMatch(status, /queue|changed/);
+  assert.match(status, /holds staging/);
+});
+
+test("left behind: without a thread the way to take it over is a goal", async (t) => {
+  const { give, theirs, start } = await beside(t);
+  give("staging");
+  theirs.close("parked", "t1");
+  await assert.rejects(start("planner", "work", { locks: ["staging"], newLock: "x" }), /which is parked\. Nobody goes on with that\. goal_status, state "active", with a summary and locks \["staging"\] can take it over/);
+});
+
+test("branch_land: refused as well when an agent begins to work while the user is asked", async (t) => {
+  const { goal, start, call, project, env, scope, ctx } = await beside(t);
+  await goal({ summary: "one", locks: ["staging"], newLock: "x" });
+  await call("branch_add", { branch: "feat", why: "work" });
+  await start("coder", "report", { thread: "t1" });
+  await until(() => new TaskFolder(join(tasksPlace(env, scope.key), "c1")).notes().at(-1)?.kind === "rest");
+  for (const word of ["name", "email"]) project.git("config", `user.${word}`, "made-up@example.invalid");
+  writeFileSync(join(project.folder, "a.txt"), "hello\n");
+  project.git("add", "a.txt");
+  project.git("commit", "--quiet", "-m", "feat: a");
+  const { confirm } = ctx.ui;
+  ctx.ui.confirm = async (title: string, text: string) => {
+    const yes = await confirm(title, text);
+    if (/^Move|commit\(s\) of/m.test(text)) await start("planner", "work", { thread: "t1" });
+    return yes;
+  };
+  assert.match(await call("branch_land", { why: "done", thread: "t1" }), /Not landed, because something changed while the user was asked: t1 holds staging and p1 still works for it/);
+  assert.match(await call("space_status"), /holds staging/);
+});
+
+test("a waiting commander with a state folder of its own is found by the others", async (t) => {
+  const { goal, give, env, scope, r } = await beside(t);
+  give("staging");
+  await goal({ summary: "one" });
+  // From here on this commander is one whose terminal has a state folder of its own.
+  process.env.XDG_STATE_HOME = join(r.dir, "own-state");
+  mkdirSync(join(process.env.XDG_STATE_HOME, "dogr-pi-commander"), { recursive: true });
+  cpSync(tasksPlace(env, scope.key), tasksPlace(process.env, scope.key), { recursive: true });
+  await goal({ thread: "t1", locks: ["staging"], newLock: "x" });
+  const root = realpathSync(join(r.dir, "own-state", "dogr-pi-commander"));
+  assert.ok(spacePlaces(env, tasksPlace(env, "other")).some((place) => place.startsWith(root)));
 });

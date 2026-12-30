@@ -75,8 +75,14 @@ export interface ThreadLock {
   claiming?: Mark;
 }
 
-/** What a waiting thread was told already: that whoever has the lock left it behind, or that threads wait for each other. */
-export type Told = "left" | "circle";
+/** What a waiting thread can be told. */
+const TOLD = ["left", "stalled", "circle"] as const;
+
+/**
+ * What a waiting thread was told already: that whoever has the lock left it behind, that an open thread has it which comes after a parked one,
+ * or that threads wait for each other.
+ */
+export type Told = (typeof TOLD)[number];
 
 /** What a thread waits for, after it was refused. */
 export interface Waiting {
@@ -114,8 +120,11 @@ export interface Holder {
   title: string;
   /** The name of its space, or a text that says that it is another one; missing when it is the own space. */
   space?: string;
-  /** Set when a thread holds it: its claim, and `left` when nobody goes on with that thread now, so that the user can let it be taken over. */
-  claim?: { place: string; at: number; left?: "parked" | "closed" };
+  /**
+   * Set when a thread holds it: its claim, and `left` when nobody goes on with that thread now, so that the user can let it be taken over.
+   * `behind` is the parked thread that an open one comes after: it may not write until somebody sees to that, but it is not left behind.
+   */
+  claim?: { place: string; at: number; left?: "parked" | "closed"; behind?: string };
 }
 
 /** From where somebody looks at the locks. */
@@ -162,7 +171,8 @@ export function readLocks(names: unknown): string[] {
     const id = text.startsWith(DEVICE) ? text.slice(DEVICE.length) : "";
     if (/^\S{1,200}$/.test(id) && !NO_DEVICE.has(id.toLowerCase())) return deviceLock(id);
     if (text === RELEASE || isNamed(text)) return text;
-    if (/^release:\P{C}{1,500}$/u.test(text)) return text.replace(/\/+$/, "");
+    const path = text.replace(/\/+$/, "");
+    if (/^release:\P{C}{1,500}$/u.test(path)) return path;
     throw new Error(
       `${JSON.stringify(name)?.slice(0, 80)} is no lock. A lock is "device:" and the id of one device (not its name, "booted" or "all"), "${RELEASE}", ` +
         `"${RELEASE}:" and the path of a submodule, or a name of the project from small letters, digits and "-", at most 40.`,
@@ -215,16 +225,35 @@ export const projectLock = (project: string, name: string): string => `${project
 // TEST:locks.test.ts[projects]
 export const projectOf = (data: string): string => hash(real(/^(.*?\/\.git)\/modules\//.exec(data)?.[1] ?? data));
 
-/** Writes a full name as a call has it. To which project or repository it belongs is clear from who asks. */
-const shown = (lock: string): string => (lock.startsWith(DEVICE) ? lock : lock.startsWith(`${RELEASE}:`) ? RELEASE : lock.slice(lock.indexOf(":") + 1));
+/**
+ * What the releases are called in the calls of one commander, by their full names. It depends on its folder: the same lock is `release` for a
+ * commander in a submodule and `release:lib` for one in the project around it. So it is worked out for who reads and never written down.
+ */
+export type ReleaseNames = ReadonlyMap<string, string>;
+
+/**
+ * Works out what the releases are called for a commander.
+ *
+ * @param data - the folder with the git data of its own repository; missing without git
+ * @param inside - the submodules of its folder, each with its path and its git data
+ * @returns the names
+ */
+// TEST:thread-locks.test.ts[release of a submodule]
+export const releaseNames = (data: string | undefined, inside: { path: string; data: string }[]): ReleaseNames =>
+  new Map([...inside.map((each): [string, string] => [releaseLock(each.data), `${RELEASE}:${each.path}`]), ...(data ? [[releaseLock(data), RELEASE] as [string, string]] : [])]);
+
+/** Writes a full name as a call has it. A release that has no name there is not called by that of another one. */
+const shown = (lock: string, names?: ReleaseNames): string =>
+  lock.startsWith(DEVICE) ? lock : lock.startsWith(`${RELEASE}:`) ? (names?.get(lock) ?? "a release") : lock.slice(lock.indexOf(":") + 1);
 
 /**
  * Writes locks for a text.
  *
  * @param locks - the full names
+ * @param names - what the releases are called for who reads it
  * @returns the names as a call has them
  */
-export const showLocks = (locks: string[]): string => locks.map(shown).join(", ");
+export const showLocks = (locks: string[], names?: ReleaseNames): string => locks.map((lock) => shown(lock, names)).join(", ");
 
 /** A name for a lock that a project uses. */
 export interface KnownLock {
@@ -484,7 +513,7 @@ export const locksIn = (value: unknown): ThreadLock[] =>
 export function waitingIn(value: any): Waiting | undefined {
   const locks = texts(value?.locks);
   if (!locks.length || typeof value.since !== "number") return undefined;
-  const told = texts(value.told).filter((each): each is Told => each === "left" || each === "circle");
+  const told = TOLD.filter((each) => texts(value.told).includes(each));
   return { locks, since: value.since, ...(told.length ? { told } : {}) };
 }
 
@@ -581,6 +610,18 @@ function leftAs({ place, commander }: Ledger, { id, parked }: SeenThread): "park
   return left && !worksFor(place, id) ? left : undefined;
 }
 
+/** Finds the parked thread that an open one comes after, directly or through others, while none of its agents works. */
+function behindOf({ place, threads }: Ledger, thread: SeenThread): string | undefined {
+  const before = [...thread.after];
+  // The list grows while it is gone through; a thread is added once.
+  for (const id of before) {
+    const found = threads.find((each) => each.id === id);
+    if (found?.parked) return worksFor(place, thread.id) ? undefined : id;
+    before.push(...(found?.after ?? []).filter((each) => !before.includes(each)));
+  }
+  return undefined;
+}
+
 /**
  * Finds everybody who holds one of some locks, among the agents and the threads of all commanders of this computer.
  *
@@ -615,7 +656,8 @@ export function holdersOf(locks: string[], { env, place, self, thread, whole }: 
     heldIn(all, ledger).flatMap(({ by, held: { lock, at, claiming } }): Holder[] => {
       if (!locks.includes(lock) || (ledger.place === own && by.id === thread)) return [];
       const left = claiming ? undefined : leftAs(ledger, by);
-      return [{ lock, task: by.id, title: by.goal, ...spaceOf(ledger.place), claim: { place: ledger.place, at, ...(left ? { left } : {}) } }];
+      const behind = left || by.parked ? undefined : behindOf(ledger, by);
+      return [{ lock, task: by.id, title: by.goal, ...spaceOf(ledger.place), claim: { place: ledger.place, at, ...(left ? { left } : {}), ...(behind ? { behind } : {}) } }];
     }),
   );
   return [...agents, ...threads];
@@ -660,8 +702,10 @@ interface Step {
   ledger: Ledger;
   /** The other thread. */
   thread: SeenThread;
-  /** Why it is waited for, in words. */
-  why: string;
+  /** The locks of it that are waited for, by their full names; none when it is waited for because of the order alone. */
+  locks: string[];
+  /** When it got the last one of them, in milliseconds. */
+  at: number;
 }
 
 /**
@@ -669,26 +713,31 @@ interface Step {
  * to rest without waiting for anybody. The order of threads (`after`) counts as well.
  *
  * @param looker - the own space and the thread
- * @returns the way around the circle, and which thread should give way: the one that began to wait last, so that all commanders in it are
- *   told the same. Nothing when there is no circle
+ * @param names - what the releases are called for who reads it
+ * @returns the way around the circle, and which thread should give way with which locks: of those whose locks are waited for in it the one
+ *   that got them last, so that all commanders in it are told the same. Nothing when there is no circle
  */
-// TEST:locks.test.ts[circle]
-export function circleOf({ env, place, thread }: Looker): { way: string; gives: string } | undefined {
+// TEST:locks.test.ts[circle, circle with after]
+export function circleOf({ env, place, thread }: Looker, names?: ReleaseNames): { way: string; gives: string; locks: string } | undefined {
   const own = real(place);
   const all = ledgersOf(env, place);
   const ledger = all.find((each) => each.place === own);
   const start = ledger?.threads.find(({ id }) => id === thread);
   if (!ledger || !start) return undefined;
-  const claims = all.flatMap((each) => heldIn(all, each).map(({ by, held }) => ({ ledger: each, thread: by, lock: held.lock })));
-  /** Finds the threads that one waits for. */
-  const next = (from: Omit<Step, "why">): Step[] => [
-    ...claims
-      .filter((claim) => claim.thread !== from.thread && from.thread.waiting?.locks.includes(claim.lock))
-      .map((claim) => ({ ledger: claim.ledger, thread: claim.thread, why: `waits for ${shown(claim.lock)} of` })),
-    ...from.ledger.threads.filter(({ id }) => from.thread.after.includes(id)).map((other) => ({ ledger: from.ledger, thread: other, why: "comes after" })),
-  ];
+  const claims = all.flatMap((each) => heldIn(all, each).map(({ by, held }) => ({ ledger: each, thread: by, held })));
+  /** Finds the threads that one waits for, each once with all of its locks that are wanted. */
+  const next = (from: Pick<Step, "ledger" | "thread">): Step[] => {
+    const wanted = claims.filter((claim) => claim.thread !== from.thread && from.thread.waiting?.locks.includes(claim.held.lock));
+    return [
+      ...[...new Set(wanted.map((claim) => claim.thread))].map((holder) => {
+        const its = wanted.filter((claim) => claim.thread === holder);
+        return { ledger: its[0]!.ledger, thread: holder, locks: its.map(({ held }) => held.lock), at: Math.max(...its.map(({ held }) => held.at)) };
+      }),
+      ...from.ledger.threads.filter(({ id }) => from.thread.after.includes(id)).map((other) => ({ ledger: from.ledger, thread: other, locks: [], at: 0 })),
+    ];
+  };
   const seen = new Set<SeenThread>();
-  const search = (from: Omit<Step, "why">, way: Step[]): Step[] | undefined => {
+  const search = (from: Pick<Step, "ledger" | "thread">, way: Step[]): Step[] | undefined => {
     for (const step of next(from)) {
       if (step.thread === start) return [...way, step];
       if (seen.has(step.thread)) continue;
@@ -700,12 +749,14 @@ export function circleOf({ env, place, thread }: Looker): { way: string; gives: 
   };
   const steps = search({ ledger, thread: start }, []);
   if (!steps) return undefined;
-  // Two that began at the same moment are told apart by their place, or each side would name another one.
-  const waiting = steps.flatMap((step) => (step.thread.waiting ? [{ ...step, since: step.thread.waiting.since, key: `${step.ledger.place}/${step.thread.id}` }] : []));
-  const last = waiting.sort((a, b) => b.since - a.since || (a.key < b.key ? -1 : 1))[0];
+  // Only who has something that is waited for can open the circle. Two that got it at the same moment are told apart by their place, or each
+  // side would name another one.
+  const keyOf = (step: Step) => `${step.ledger.place}/${step.thread.id}`;
+  const last = steps.filter(({ locks }) => locks.length).sort((a, b) => b.at - a.at || (keyOf(a) < keyOf(b) ? -1 : 1))[0];
   if (!last) return undefined;
-  const way = steps.map((step, at) => `${at ? ", which" : start.id} ${step.why} ${nameIn(own, step.ledger, step.thread.id)}`).join("");
-  return { way, gives: nameIn(own, last.ledger, last.thread.id) };
+  const why = ({ locks }: Step) => (locks.length ? `waits for ${showLocks(locks, names)} of` : "comes after");
+  const way = steps.map((step, at) => `${at ? ", which" : start.id} ${why(step)} ${nameIn(own, step.ledger, step.thread.id)}`).join("");
+  return { way, gives: nameIn(own, last.ledger, last.thread.id), locks: showLocks(last.locks, names) };
 }
 
 /**
@@ -743,13 +794,14 @@ export function stillClaimed({ place, thread, lock, at }: Over): boolean {
  * Says who holds a lock, for a model.
  *
  * @param holder - the holder
+ * @param names - what the releases are called for who reads it
  * @returns one sentence
  */
-export function describeHolder({ lock, task, title, space, claim }: Holder): string {
+export function describeHolder({ lock, task, title, space, claim }: Holder, names?: ReleaseNames): string {
   const who = `${task} (${JSON.stringify(oneLine(title))})${whose(space)}`;
-  if (!claim) return `${shown(lock)} is in use by ${who} until that agent comes to rest.`;
-  const how = claim.left === "parked" ? ", which is parked" : claim.left ? ", whose commander is closed" : " until that thread gives it back or is over";
-  return `${shown(lock)} is held by thread ${who}${how}.`;
+  if (!claim) return `${shown(lock, names)} is in use by ${who} until that agent comes to rest.`;
+  const how = claim.left === "parked" ? ", which is parked" : claim.left ? ", whose commander is closed" : ` until that thread gives it back or is over${claim.behind ? `; it comes after ${claim.behind}, which is parked` : ""}`;
+  return `${shown(lock, names)} is held by thread ${who}${how}.`;
 }
 
 /** What somebody does to claim something. */
