@@ -112,6 +112,48 @@ test("others: only what another thread left is found, also below a change of the
   assert.deepEqual(others("t2"), ["died.txt"]);
 });
 
+test("others: a file that the user changed before the run and after it is found until it is committed", (t) => {
+  const { folder, git, write, known } = rig(t);
+  const head = () => git("rev-parse", "HEAD");
+  const work = { task: { folder, startCommit: head() }, runs: [], gone: false } as unknown as Work;
+  const others = () => known.openOfOthers(folder, [work], "t2")?.files;
+  /** Notes a run of t1 on top of what the user wrote. */
+  const run = (text: string, commit = false) => {
+    const before = snapshot(folder)!.tree!;
+    write("a.txt", text);
+    if (commit) git("commit", "-qam", "x");
+    const after = snapshot(folder)!.tree!;
+    work.runs.push({ before, after, commit: head(), files: ["a.txt"], from: work.runs.length, reviews: [], thread: "t1" });
+  };
+  write("a.txt", "mine");
+  run("mine and one");
+  write("a.txt", "mine and one and mine");
+  assert.deepEqual(others(), ["a.txt"]);
+  git("commit", "-qam", "x");
+  write("a.txt", "mine alone");
+  assert.equal(others(), undefined, "committed since");
+  run("committed in the run", true);
+  write("a.txt", "mine alone again");
+  assert.equal(others(), undefined, "the run left nothing");
+});
+
+test("others: what an agent left inside of a submodule for another thread is found in the project around it", (t) => {
+  const { folder, git, write, known } = rig(t);
+  const sub = submodule({ folder, git }, "sub");
+  const work = { task: { folder: sub.folder, startCommit: sub.git("rev-parse", "HEAD") }, runs: [], gone: false } as unknown as Work;
+  const others = (thread: string) => known.openOfOthers(folder, [work], thread);
+  writeFileSync(join(sub.folder, "a.txt"), "mine");
+  assert.equal(others("t2"), undefined, "the user's alone");
+  const before = snapshot(sub.folder)!.tree!;
+  writeFileSync(join(sub.folder, "b.txt"), "one");
+  work.runs.push({ before, after: snapshot(sub.folder)!.tree!, files: ["b.txt"], from: 1, reviews: [], thread: "t1" });
+  write("mine.txt", "mine");
+  assert.equal(others("t1"), undefined);
+  assert.deepEqual([others("t2")?.files, others("t2")?.inside], [[], ["sub"]]);
+  known.agree(folder, others("t2")!);
+  assert.equal(others("t2"), undefined, "agreed");
+});
+
 test("threads: what was made for another thread is asked about, the own work and work without a thread is not", (t) => {
   const { folder, git, write, known } = rig(t);
   const work = { task: { folder, startCommit: git("rev-parse", "HEAD") }, runs: [], gone: false } as unknown as Work;

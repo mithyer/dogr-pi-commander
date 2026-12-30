@@ -182,11 +182,12 @@ export type Note =
   | { kind: "model"; model: string; after: string; back?: boolean; chosen?: true }
   /**
    * The files of the folder before a run on an instruction, as a git tree; without it git could not tell. A planner changes nothing by
-   * itself, so for it this stands before a call that was allowed to change files, and the next one after that call.
+   * itself, so for it this stands before a call that was allowed to change files, and the next one after that call. `commit` is the one that
+   * was checked out then; older agents do not note it.
    */
-  | { kind: "before"; tree?: string; at: number }
+  | { kind: "before"; tree?: string; commit?: string; at: number }
   /** The same after it, with the files that differ and the lines added and removed; without them git could not tell. */
-  | { kind: "after"; tree?: string; files?: string[]; lines?: [number, number]; at: number }
+  | { kind: "after"; tree?: string; commit?: string; files?: string[]; lines?: [number, number]; at: number }
   /** A run began; the user began it by typing, or the commander by an order. */
   | { kind: "busy"; by: "commander" | "user" }
   /** The user typed into the agent's pane. */

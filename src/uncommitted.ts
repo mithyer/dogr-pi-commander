@@ -3,8 +3,9 @@
 // accounted for as long as the file stays as it is.
 
 import { realpathSync } from "node:fs";
+import { relative } from "node:path";
 import { type Work, sharesThread } from "./review.ts";
-import { type Difference, differences, headTree, insideOf, insideSubmodules, snapshot } from "./snapshot.ts";
+import { type Difference, differences, headTree, insideOf, insideSubmodules, snapshot, topOf } from "./snapshot.ts";
 
 /** Changes the user has to be asked about. */
 export interface OpenChanges {
@@ -89,6 +90,23 @@ function movedByAgents(folder: string, change: Difference, works: Work[]): boole
   return left.has(inside.after);
 }
 
+/**
+ * Finds the submodule of a checkout that a folder lies in.
+ *
+ * @param folder - a folder in the checkout
+ * @param inner - the other folder
+ * @param paths - the submodules, from the top of the repository
+ * @returns the one that holds it, or nothing when none does or git cannot tell
+ */
+function submoduleOf(folder: string, inner: string, paths: string[]): string | undefined {
+  try {
+    const way = relative(topOf(folder), realpathSync(inner));
+    return paths.find((path) => way === path || way.startsWith(`${path}/`));
+  } catch {
+    return undefined;
+  }
+}
+
 /** Remembers which uncommitted changes the user agreed to leave. It lasts as long as the commander runs. */
 // TEST:uncommitted.test.ts
 export class Uncommitted {
@@ -133,13 +151,27 @@ export class Uncommitted {
    * out: that is asked about when an agent starts, and not again at each instruction.
    *
    * @param folder - a folder in the checkout
-   * @param works - the agents that worked there
+   * @param works - the agents that worked there and in the submodules in it
    * @param thread - the thread of the instruction, if any
-   * @returns the changes nobody accounted for, or undefined when there is nothing to ask about. Changes inside of a submodule are never
-   *   among them, because nothing tells for which thread they were made
+   * @returns the changes nobody accounted for, or undefined when there is nothing to ask about. Of the changes inside of a submodule only
+   *   those of agents that worked in it are known: nothing tells what one that worked in the project around it changed there
    */
   // TEST:uncommitted.test.ts[others], extension.test.ts[threads: a correction]
   openOfOthers(folder: string, works: Work[], thread?: string): OpenChanges | undefined {
+    const own = this.#filesOfOthers(folder, works, thread);
+    // What git cannot tell is asked about each time.
+    if (own && !own.tree) return own;
+    const known = this.#agreed.get(folder);
+    const below = [...new Set(works.map(({ task }) => task.folder))].filter((each) => each !== folder && this.#filesOfOthers(each, works, thread));
+    const paths = below.length ? insideSubmodules(folder).filter((path) => !known?.has(insideKey(path))) : [];
+    const inside = [...new Set(below.flatMap((each) => submoduleOf(folder, each, paths) ?? []))];
+    if (!inside.length) return own;
+    const tree = own?.tree ?? snapshot(folder)?.tree;
+    return { ...(tree ? { tree } : {}), files: own?.files ?? [], inside, keys: [...(own?.keys ?? []), ...inside.map(insideKey)] };
+  }
+
+  /** Finds the same among the files of one checkout, without what is inside of its submodules. */
+  #filesOfOthers(folder: string, works: Work[], thread?: string): OpenChanges | undefined {
     const runs = works
       .filter(({ task }) => task.folder === folder)
       .flatMap(({ runs }) => runs)
@@ -164,6 +196,15 @@ export class Uncommitted {
       for (const { path, before: old, after: now } of differences(folder, run.before, after) ?? []) {
         if (other || mixed.has(keyOf(path, old))) mixed.add(keyOf(path, now));
         if (other && old === committed.get(path)) begun.add(path);
+      }
+      // The user may have changed a file before the run and after it, so that neither content tells. It still holds what the run did as long
+      // as nobody committed the file since. Without the commit of the run only the line above can tell.
+      const since = other && run.commit && head ? differences(folder, run.commit, head) : undefined;
+      if (since) {
+        const moved = new Set(since.map(({ path }) => path));
+        for (const { path, after: now } of differences(folder, run.before, after) ?? []) {
+          if (!moved.has(path) && now !== committed.get(path)) begun.add(path);
+        }
       }
     }
     // The keys begin with those of the files, in the same order.

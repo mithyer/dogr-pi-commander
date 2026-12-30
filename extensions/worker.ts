@@ -265,7 +265,7 @@ export default function worker(pi: ExtensionAPI): void {
     before = task.role === "planner" ? undefined : snapshot(task.folder);
     commit = before && headCommit(task.folder);
     written.clear();
-    if (before) folder.note({ kind: "before", ...before, at: Date.now() });
+    if (before) folder.note({ kind: "before", ...before, ...(commit ? { commit } : {}), at: Date.now() });
   };
 
   /**
@@ -294,7 +294,8 @@ export default function worker(pi: ExtensionAPI): void {
     const lines = files?.length ? changedLines(task.folder, tree!, after!, files) : undefined;
     // Two different trees count as a change. When nothing in between is the agent's, the first one stands for both.
     const end = task.role === "debugger" && !files?.length ? tree : after;
-    folder.note({ kind: "after", ...(files ? { tree: end!, files } : {}), ...(lines ? { lines } : {}), at: Date.now() });
+    const now = headCommit(task.folder);
+    folder.note({ kind: "after", ...(files ? { tree: end!, files } : {}), ...(now ? { commit: now } : {}), ...(lines ? { lines } : {}), at: Date.now() });
   };
 
   /**

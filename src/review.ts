@@ -15,6 +15,8 @@ export interface Run {
   before?: string;
   /** The tree after it; missing while it runs, or when git could not tell. */
   after?: string;
+  /** The commit that was checked out when it ended, or when it began while that is not known; missing from older agents. */
+  commit?: string;
   /** The files that differ between the two, from the top of the repository. */
   files: string[];
   /** The lines added and removed; missing when nothing differs or git could not tell. */
@@ -103,12 +105,14 @@ export function runsOf(notes: Note[], orders: Order[]): Run[] {
       reviews = orders[note.order]!.reviews ?? [];
       thread = orders[note.order]!.thread;
     } else if (note.kind === "before") {
-      runs.push({ ...(note.tree ? { before: note.tree } : {}), files: [], from: note.at, reviews, ...(thread ? { thread } : {}) });
+      const commit = note.commit ? { commit: note.commit } : {};
+      runs.push({ ...(note.tree ? { before: note.tree } : {}), ...commit, files: [], from: note.at, reviews, ...(thread ? { thread } : {}) });
     } else if (note.kind === "report" && open) {
       open.outcome = note.report.outcome;
       open.reviews = reviews;
     } else if (note.kind === "after" && open) {
       Object.assign(open, { to: note.at, ...(note.tree && note.files ? { after: note.tree, files: note.files } : {}) });
+      if (note.commit) open.commit = note.commit;
       if (note.lines) open.lines = note.lines;
     }
   }

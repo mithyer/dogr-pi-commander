@@ -211,8 +211,15 @@ export function headCommit(folder: string): string | undefined {
   }
 }
 
-/** Names the top folder of a checkout, by its real name: a temporary folder of macOS has two. */
-const topOf = (folder: string): string => realpathSync(git(folder, ["rev-parse", "--show-toplevel"]).replace(/\n$/, ""));
+/**
+ * Names the top folder of a checkout, by its real name: a temporary folder of macOS has two.
+ *
+ * @param folder - a folder in the checkout
+ * @returns the top folder
+ * @throws Error without a repository
+ */
+// TEST:uncommitted.test.ts[others]
+export const topOf = (folder: string): string => realpathSync(git(folder, ["rev-parse", "--show-toplevel"]).replace(/\n$/, ""));
 
 /**
  * Looks into a submodule in which another commit is checked out than before.
