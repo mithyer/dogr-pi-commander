@@ -279,6 +279,27 @@ test("at once: failures wait all the same", async (t) => {
   terminal.press("\x1b");
 });
 
+for (const seconds of [0, 1]) {
+  test(`landing: only what a debugger passed is answered without the user, after ${seconds} s`, async (t) => {
+    const { terminal, told, write, settings } = open(t);
+    attend(settings, { confirmations: { on: true, seconds } });
+    await until(() => told().length > 1, "pi listens");
+    write("ask to land passed");
+    await until(() => ofType(told, "extension_ui_response").length > 0, "it is answered");
+    assert.equal(ofType(told, "extension_ui_response")[0].confirmed, true);
+
+    const drawn = terminal.text.length;
+    write("ask to land");
+    await until(() => terminal.text.slice(drawn).includes("Switch anyway?"), "the question is drawn");
+    await sleep(2_500);
+    assert.equal(ofType(told, "extension_ui_response").length, 1);
+    assert.ok(!terminal.text.slice(drawn).includes("Without you:"), "no time is shown");
+    terminal.press("\x1b");
+    await until(() => ofType(told, "extension_ui_response").length > 1, "the user answers");
+    assert.equal(ofType(told, "extension_ui_response")[1].confirmed, false);
+  });
+}
+
 test("unattended: whether the work goes on after failures waits for the user", async (t) => {
   const { terminal, told, write, settings } = open(t);
   attend(settings, { confirmations: { on: true, seconds: 1 } });

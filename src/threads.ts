@@ -40,6 +40,8 @@ export interface MadeBranch {
   base?: string;
   /** The thread it is for: the first one that wrote on it. */
   thread?: string;
+  /** The commit it was at when it last landed. Without its base, which may be gone by then, only this tells that nothing is left. */
+  landed?: string;
 }
 
 /** One goal that can be finished by itself. */
@@ -352,6 +354,17 @@ export class Threads {
   // TEST:threads.test.ts[branches]
   madeBranch(data: string, branch: string): MadeBranch | undefined {
     return this.#state.bases?.find((each) => each.data === data && each.branch === branch);
+  }
+
+  /**
+   * Lists the branches that the commander made for a thread, or that landed for it.
+   *
+   * @param id - the thread
+   * @returns the branches
+   */
+  // TEST:land.test.ts[left]
+  branchesOf(id: string): MadeBranch[] {
+    return (this.#state.bases ?? []).filter(({ thread }) => thread === id);
   }
 
   /**

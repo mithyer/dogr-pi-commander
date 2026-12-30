@@ -41,6 +41,16 @@ export const NOT_READ = "Do not read";
  * fail again and again. */
 export const FAILURES = "Several failures";
 
+/** The title of the questions before a branch lands that no debugger passed exactly as it is. They always wait for the user (their decision of
+ * 2026-12-30). */
+export const LANDING = "Landing";
+
+/** The title of the same questions when a debugger passed exactly the commits that would land. */
+export const LANDING_PASSED = "Landing, passed by a debugger";
+
+/** The questions that are never answered without the user, by their titles. */
+const ALWAYS_WAIT: readonly string[] = [FAILURES, LANDING];
+
 /** How the message begins with which the window answers the form in place of the user. */
 const ALONE = "[note of dgrm, not a message of the user] The user did not answer this form";
 
@@ -60,12 +70,12 @@ export interface Wait {
  *
  * @param title - the title of the question
  * @param labels - what stands on the buttons
- * @returns the number of the button, or undefined when the question waits for the user: the one about failures, and one with no button that
- *   is known to agree, as in a question of a plugin
+ * @returns the number of the button, or undefined when the question waits for the user: those about failures and about a landing that no
+ *   debugger passed, and one with no button that is known to agree, as in a question of a plugin
  */
 // TEST:unattended.test.ts[agreesAt]
 export function agreesAt(title: string, labels: string[]): number | undefined {
-  if (title === FAILURES) return undefined;
+  if (ALWAYS_WAIT.includes(title)) return undefined;
   const at = labels.findIndex((label) => label === YES || label.startsWith(LEAVE));
   if (at >= 0) return at;
   return labels.length > 1 && labels.at(-1) === NOT_READ ? 0 : undefined;

@@ -86,6 +86,10 @@ process.stdin.on("data", (piece) => {
       card("New branch", true);
     } else if (record.type === "prompt" && record.message === "ask after failures") {
       card("Several failures");
+    } else if (record.type === "prompt" && record.message === "ask to land") {
+      card("Landing");
+    } else if (record.type === "prompt" && record.message === "ask to land passed") {
+      card("Landing, passed by a debugger");
     } else if (record.type === "prompt" && record.message.startsWith("choose ")) {
       // A question with the buttons that are named, with commas between them.
       const options = record.message.slice(7).split(",");

@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { execFileSync } from "node:child_process";
-import { readFileSync, writeFileSync } from "node:fs";
+import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { snapshot } from "../src/snapshot.ts";
@@ -27,8 +27,8 @@ function commit(folder: string, file: string, text = `${file}\n`): string {
 }
 
 /** Opens a space whose folder is a repository, with what the tests here need. */
-async function landing(t: TestContext) {
-  const space = await inSpace(t, { limits: { agents: 5 } });
+async function landing(t: TestContext, agents = 5) {
+  const space = await inSpace(t, { limits: { agents } });
   const project = repository(space.ctx.cwd);
   space.ctx.cwd = project.folder;
   const { call, start, r, scope } = space;
@@ -254,4 +254,190 @@ test("submodule: a branch from a worktree of it lands in the submodule, and the 
   assert.equal(readFileSync(join(inner.folder, "one.txt"), "utf8"), "one.txt\n");
   assert.equal(git("rev-parse", "HEAD"), before);
   assert.equal(gitIn(folder)("status", "--porcelain"), "M libs/one");
+});
+
+test("several repositories: a second branch whose base is not known or whose commit arrives late is not dropped when the first lands", async (t) => {
+  const { project, goal, land, inTree, ctx } = await landing(t);
+  const one = submodule(project, "libs/one");
+  const two = submodule(project, "libs/two");
+  two.git("branch", "dev");
+
+  await goal("both");
+  const firstTree = await inTree("t1", "feat/one", "c1", { submodule: "libs/one" });
+  const tip1 = commit(firstTree, "one.txt");
+  const secondTree = await inTree("t1", "feat/two", "c2", { submodule: "libs/two", base: two.git("rev-parse", "dev") });
+  const tip2 = commit(secondTree, "two.txt");
+  const first = await land();
+  assert.match(first, /^Landed: main/);
+  assert.doesNotMatch(first, /t1 is landed\./, "the second repository still has an unlanded branch");
+  assert.equal(one.git("rev-parse", "main"), tip1);
+  const second = await land(undefined, { base: "dev" });
+  assert.match(second, /^Landed: dev/);
+  assert.match(second, /t1 is landed\./);
+  assert.equal(two.git("rev-parse", "dev"), tip2);
+
+  await goal("late", "new");
+  const thirdTree = await inTree("t2", "feat/three", "c3", { submodule: "libs/one" });
+  const tip3 = commit(thirdTree, "three.txt");
+  const fourthTree = await inTree("t2", "feat/four", "c4", { submodule: "libs/two" });
+  let tip4 = "";
+  const { confirm } = ctx.ui;
+  ctx.ui.confirm = async (...words) => {
+    tip4 = commit(fourthTree, "four.txt");
+    return confirm(...words);
+  };
+  let third: string;
+  try {
+    third = await land();
+  } finally {
+    ctx.ui.confirm = confirm;
+  }
+  assert.match(third, /^Landed: main/);
+  assert.doesNotMatch(third, /t2 is landed\./, "the second repository got a commit while the question stood");
+  assert.equal(one.git("rev-parse", "main"), tip3);
+  const fourth = await land();
+  assert.match(fourth, /^Landed: main/);
+  assert.match(fourth, /t2 is landed\./);
+  assert.equal(two.git("rev-parse", "main"), tip4);
+});
+
+test("left: a thread is over only when nothing of it is left, and what is left is named with its folder, branch and reason", async (t) => {
+  const { call, git, folder, goal, land, inTree, ran, start, rests, asked, texts } = await landing(t);
+  await goal("one");
+  const one = await inTree("t1", "feat/one", "c1");
+  // Two worktrees of one repository: the first one that lands moves the base of the second.
+  const two = await inTree("t1", "feat/two", "c2");
+  const three = await inTree("t1", "feat/three", "c3");
+  commit(one, "one.txt");
+  commit(two, "two.txt");
+  writeFileSync(join(three, "rest.txt"), "rest\n");
+  const first = await land();
+  assert.match(first, /^Landed: main/);
+  assert.match(first, /t1 is not over, because this is left of it/);
+  assert.ok(first.includes(`- ${two} on feat/two: main has 1 commit(s) that feat/two lacks.`), first);
+  assert.ok(first.includes(`- ${three} on feat/three: 1 file(s) in ${three} are not committed`), "nothing is ahead there, and still something is left");
+  assert.ok(!first.includes(`- ${one} `), first);
+  assert.match(await call("space_status"), /Active goal: one \(thread t1\)/);
+
+  gitIn(two)("merge", "--quiet", "--no-edit", "main");
+  gitIn(two)("switch", "--quiet", "--detach");
+  await assert.rejects(land(), new RegExp(`Nothing can land now:\n- ${two} on feat/two: No branch is checked out[^]*- ${three} on feat/three: 1 file`));
+  gitIn(two)("switch", "--quiet", "feat/two");
+  commit(three, "rest.txt");
+  gitIn(three)("reset", "--quiet", "--hard", "HEAD~1");
+  await start("debugger", "report", { checks: "c3" });
+  await rests("d1");
+  ran("d1", three, ["check.txt"], "done");
+  const second = await land();
+  assert.match(second, /^Landed: main/);
+  assert.ok(second.includes(`- ${three} on feat/three: No debugger has checked what d1 changed there.`), second);
+
+  // Nothing is asked when only the end of the thread is left.
+  await call("review_skip", { task: "d1", reason: "made up" });
+  asked.length = texts.length = 0;
+  assert.match(await land(), /^Nothing is left to land\. t1 is landed\./);
+  assert.deepEqual(asked, []);
+  assert.equal(git("log", "-1", "--format=%s", "main").length > 0, true);
+  await assert.rejects(land("t1"), /t1 is landed already/);
+  assert.equal(at(folder, "feat/two"), at(folder, "main"));
+});
+
+test("left: the base that was named is remembered, and a branch whose folder is gone is not forgotten", async (t) => {
+  const { call, git, folder, goal, land, inTree } = await landing(t);
+  git("branch", "other");
+  git("branch", "dev");
+  const other = at(folder, "other");
+  await goal("one");
+  const one = await inTree("t1", "feat/one", "c1", { base: git("rev-parse", "HEAD") });
+  const two = await inTree("t1", "feat/two", "c2", { base: "dev" });
+  commit(one, "one.txt");
+  const tip = commit(two, "two.txt");
+  // feat/two is known to go into dev, so only feat/one goes where the call says.
+  const first = await land(undefined, { base: "main" });
+  assert.match(first, /^Landed: main/);
+  assert.ok(first.includes(`- ${two} on feat/two: 1 commit(s) can go into dev: call this again.`), first);
+
+  await call("agent_stop", { task: "c2", how: "end", why });
+  await call("worktree_remove", { branch: "feat/two" });
+  await assert.rejects(land(undefined, { base: "other" }), /No folder of t1 has feat\/two checked out, and dev lacks commits of it/);
+  assert.equal(at(folder, "other"), other, "feat/one has landed, so it goes nowhere else");
+  // Its base is gone: the commit it landed with still tells that nothing is left of it.
+  git("switch", "--quiet", "other");
+  git("branch", "-D", "main");
+  await assert.rejects(land(undefined, { base: "other" }), /No folder of t1 has feat\/two checked out/);
+  assert.equal(at(folder, "other"), other);
+  git("branch", "-f", "dev", tip);
+  assert.match(await land(undefined, { base: "other" }), /^Nothing is left to land\. t1 is landed\./);
+  assert.equal(at(folder, "other"), other);
+});
+
+test("closed for a check: its change stays in sight while its thread is only done, and no more once that landed", async (t) => {
+  const { call, goal, land, inTree, ran, start, sent } = await landing(t, 2);
+  await goal("one");
+  const one = await inTree("t1", "feat/one", "c1");
+  await goal("two", "new");
+  const two = await inTree("t2", "feat/two", "c2");
+  commit(two, "two.txt");
+  ran("c1", one, ["one.txt"]);
+  ran("c2", two, ["two.txt"]);
+  // Only one whose report was told can be closed.
+  await until(() => sent.filter((line) => line.includes("handed in a report")).length >= 2);
+  assert.match(await start("debugger", "report", { checks: "c1" }), /c2 was closed for it/);
+  await call("goal_status", { state: "done", thread: "t2" });
+  assert.match(await call("space_status"), /Closed to make room for a check[^\n]*\n\{"task":"c2"/, "its check is still open");
+  assert.match(await land("t2"), /t2 is landed/);
+  assert.doesNotMatch(await call("space_status"), /Closed to make room/);
+});
+
+test("passed: only a check of exactly these commits lets the question be answered without the user", async (t) => {
+  const { goal, land, inTree, ran, start, rests, asked, texts, user, call } = await landing(t);
+  await goal("one");
+  const tree = await inTree("t1", "feat/one", "c1");
+  commit(tree, "one.txt");
+  user.confirm = false;
+  /** Asks, and returns the title of the question and whether it says that it waits. */
+  const question = async () => {
+    asked.length = texts.length = 0;
+    assert.match(await land(), /^Not landed: the user/);
+    assert.equal(asked.length, 1);
+    return [asked[0], texts[0]!.includes("this question waits for you, however long it takes")];
+  };
+  const [waits, answered] = [["Landing", true], ["Landing, passed by a debugger", false]];
+  assert.deepEqual(await question(), waits, "nobody looked");
+  await call("review_skip", { task: "c1", reason: "made up" }).catch(() => undefined);
+  assert.deepEqual(await question(), waits, "the check was left out");
+  await start("debugger", "report", { checks: "c1" });
+  await rests("d1");
+  ran("d1", tree, [], "done");
+  assert.deepEqual(await question(), answered);
+  ran("d1", tree, [], "rejected");
+  assert.deepEqual(await question(), waits, "it did not pass");
+  // Files that nobody committed were there when it looked, so it did not see what lands.
+  writeFileSync(join(tree, "rest.txt"), "rest\n");
+  ran("d1", tree, [], "done");
+  rmSync(join(tree, "rest.txt"));
+  assert.deepEqual(await question(), waits, "other files were there");
+  assert.match(texts[0]!, /passed this commit, but the files there were not exactly those of it/);
+  ran("d1", tree, [], "done");
+  assert.deepEqual(await question(), answered);
+  commit(tree, "two.txt");
+  assert.deepEqual(await question(), waits, "it passed an earlier state");
+});
+
+test("passed: the check still has to count when the answer comes, and a folder nobody can read stops nothing", async (t) => {
+  const { folder, goal, land, inTree, ran, start, rests, ctx } = await landing(t);
+  await goal("one");
+  const tree = await inTree("t1", "feat/one", "c1");
+  await goal("two", "new");
+  rmSync(await inTree("t2", "feat/two", "c2"), { recursive: true });
+  const tip = commit(tree, "one.txt");
+  await start("debugger", "report", { checks: "c1" });
+  await rests("d1");
+  ran("d1", tree, [], "done");
+  const { confirm } = ctx.ui;
+  ctx.ui.confirm = async (...words) => (ran("d1", tree, [], "rejected"), confirm(...words));
+  assert.match(await land("t1"), /^Not landed: a branch[^]*or its check did/);
+  ctx.ui.confirm = confirm;
+  assert.match(await land("t1"), /^Landed: main/);
+  assert.equal(at(folder, "main"), tip);
 });
