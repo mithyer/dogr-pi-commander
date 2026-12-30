@@ -975,6 +975,13 @@ them. A lock that nobody declares does not exist. They build on the locks of dev
 | Release | `tag_add` and `git_push` with a tag are refused while somebody else holds the `release` of that repository, a working agent included, also one of the same thread; `thread` names the thread to which the tag belongs. Asked again after the yes to a push. When nobody holds it, nothing changes. |
 | Not covered | What nobody declared, other users, and commanders before this version: they do not see these locks, and one that opens the space afterwards removes them from `threads.json`. |
 
+**Checked** on 2026-12-30 in a trial with a real model and real agents, in a repository made for it. All four steps passed: a goal held a named
+lock while another one waited for it and got it afterwards; an agent held one for its run, and the goal that waited was woken when it came to
+rest; a tag was refused while another goal held the `release` and made for that goal; and the lock of a parked goal went over after the yes of
+the user. Two faults showed and were repaired afterwards, checked with scripted stand-ins only: the line about a free lock could come after the
+waiting goal had already used it, and the result of a taking over did not say that the user had agreed. Not tried with real agents: locks of
+devices, circles, and the `release` of a submodule.
+
 ## 8. Safety (proposed)
 
 pi does not ask before every tool call and has no sandbox of its own, so the worker extension has to set the limits.
