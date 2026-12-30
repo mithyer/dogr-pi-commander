@@ -301,6 +301,40 @@ test("rounds: a check that passes clears the failures of its own folder only", a
   assert.equal(crew.failedRounds(0).all, 1, "the failure in the first folder is still open");
 });
 
+test("threads: a check that passes clears no failure of another thread that goes on", async (t) => {
+  const r = crewRig(t);
+  const { scope, crew } = await crewOf(r);
+  const place = tasksPlace(r.env, scope.key);
+  const add = (role: Role, checks?: string) =>
+    TaskFolder.create(place, { role, title: "made-up", folder: r.dir, models: [{ model: "made-up/fake" }], since: 1, ...(checks ? { checks } : {}) });
+  let now = 0;
+  /** Has a task take an instruction for a thread and hand in a report on it. */
+  const says = (folder: TaskFolder, thread: string | undefined, outcome: "done" | "failed") => {
+    folder.order({ kind: "instruction", text: "made up", at: ++now, ...(thread ? { thread } : {}) });
+    folder.note({ kind: "took", order: folder.orders().length - 1, at: now });
+    folder.note({ kind: "report", report: { outcome, summary: "made up" }, at: ++now });
+  };
+  const all = (...live: string[]) => crew.failedRounds(0, undefined, live).all;
+  const [one, two] = [add("coder"), add("coder")];
+  says(one, "t1", "failed");
+  says(two, "t2", "failed");
+  says(two, "t2", "done");
+  assert.equal(all("t1", "t2"), 2);
+  says(add("debugger", "c2"), "t2", "done");
+  assert.equal(all("t1", "t2"), 1, "that of t1 stays");
+  assert.equal(all("t2"), 0, "nobody checks what is over");
+  says(one, "t1", "done");
+  says(add("debugger", "c1"), "t1", "done");
+  assert.equal(all("t1", "t2"), 0);
+  // The same for a check that is left out: it is about the thread of the last report.
+  says(one, "t1", "failed");
+  says(one, "t2", "failed");
+  says(one, "t2", "done");
+  one.save({ ...one.task(), skipped: ++now });
+  assert.equal(all("t1", "t2"), 1);
+  assert.equal(all(), 0);
+});
+
 test("late: told once per instruction, and the end is still news", async (t) => {
   const r = crewRig(t);
   const { crew } = await crewOf(r);

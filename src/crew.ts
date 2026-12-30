@@ -901,24 +901,31 @@ export class Crew {
    * the failures of its planner and those of the debuggers that looked at it. A coder's work that was handed in again and that the
    * commander then left unchecked has its earlier failures cleared as well: the commander judged the repair, and the user saw the reason.
    *
+   * What passes in one thread says nothing about another one that goes on, so it does not clear that one's failures.
+   *
    * @param since - the time from which on they count, in milliseconds: when the user last said something
    * @param about - the task whose work is to go on; without it the work with the most failures counts
+   * @param live - the threads that are not over. The failures of any other one can be cleared by every check, because its own never come
    * @returns the numbers
    */
-  // TEST:crew.test.ts[rounds]
-  failedRounds(since: number, about?: string): Failures {
+  // TEST:crew.test.ts[rounds, threads: a check]
+  failedRounds(since: number, about?: string, live: string[] = []): Failures {
     const reports = TaskFolder.all(this.#place)
       .flatMap((task) => {
         const { id, role, folder, reviewer, checks, skipped } = task.task();
         const checked = role === "debugger" ? checks : undefined;
         const from = { id, role, checked, work: checked ?? id, reviewer: reviewer === true, folder };
+        const orders = task.orders();
+        /** The thread of the instruction it works on, while its notes are gone through. */
+        let thread: string | undefined;
         const said = task.notes().flatMap((note) => {
-          if (note.kind === "report") return [{ ...from, at: note.at, outcome: note.report.outcome }];
+          if (note.kind === "took" && orders[note.order]?.kind === "instruction") thread = orders[note.order]!.thread;
+          if (note.kind === "report") return [{ ...from, thread, at: note.at, outcome: note.report.outcome }];
           // Stopping without a report, although it was asked for one, is no result: the task counts as failed.
-          if (note.kind === "rest" && note.why === "silent") return [{ ...from, at: note.at ?? 0, outcome: "failed" as const }];
+          if (note.kind === "rest" && note.why === "silent") return [{ ...from, thread, at: note.at ?? 0, outcome: "failed" as const }];
           return [];
         });
-        return [...said, ...(skipped === undefined ? [] : [{ ...from, at: skipped, outcome: "skipped" as const }])];
+        return [...said, ...(skipped === undefined ? [] : [{ ...from, thread: undefined, at: skipped, outcome: "skipped" as const }])];
       })
       .sort((a, b) => a.at - b.at);
     /** The last report of each task so far, also from before `since`: work that was done then can be checked now. */
@@ -931,14 +938,17 @@ export class Crew {
       if (at <= since) continue;
       const failures = open.get(folder) ?? [];
       const work = outcome === "skipped" ? last.get(id) : checked === undefined ? undefined : last.get(checked);
+      const { thread } = (outcome === "skipped" && work) || report;
+      /** Whether a failure belongs to another thread that goes on. */
+      const apart = (each: (typeof reports)[number]) => !sharesThread(each, thread) && live.includes(each.thread!);
       if (outcome === "skipped") {
-        if (work?.outcome === "done") open.set(folder, failures.filter((each) => each.work !== id || each.at > work.at));
+        if (work?.outcome === "done") open.set(folder, failures.filter((each) => each.work !== id || each.at > work.at || apart(each)));
       } else if (isFailure(outcome)) open.set(folder, [...failures, report]);
       else if (outcome === "done" && reviewer) open.set(folder, failures.filter((each) => !each.reviewer || each.work !== checked));
       else if (outcome === "done" && work?.outcome === "done") {
         /** Whether a failure is one that this check can clear. */
         const about = (each: (typeof reports)[number]) => work.role !== "planner" || each.id === work.id || each.checked === work.id;
-        open.set(folder, failures.filter((each) => !about(each) || (each.outcome === "rejected" && each.at > work.at)));
+        open.set(folder, failures.filter((each) => !about(each) || apart(each) || (each.outcome === "rejected" && each.at > work.at)));
       }
     }
     const failures = [...open.values()].flat();

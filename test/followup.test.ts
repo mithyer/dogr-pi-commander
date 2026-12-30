@@ -190,6 +190,8 @@ test("held: after the last wake-up that may run alone the others wait for the us
   assert.equal(f.takeDueWake(late), undefined);
   assert.equal(f.held(late).length, 1);
   assert.match(f.describe(late)[0]!, /\(held back until the user writes\)/);
+  assert.equal(f.footer(late), "wake waits for you");
+  assert.match(f.footer(0)!, /^wake \d\d:\d\d$/);
   f.resetStreak();
   assert.deepEqual(f.held(late), []);
   assert.equal(f.takeDueWake(late)?.streak, 1);

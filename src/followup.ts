@@ -314,10 +314,12 @@ export class FollowUp {
   /**
    * Short footer status fragment showing when the next wake-up fires, if any.
    *
-   * @returns e.g. `wake 21:06`, or undefined when none is scheduled
+   * @param now - current time in milliseconds; defaults to `Date.now()`
+   * @returns e.g. `wake 21:06`, that one waits for the user when it is held back, or undefined when none is scheduled
    */
-  // TEST:followup.test.ts[describe]
-  footer(): string | undefined {
+  // TEST:followup.test.ts[describe, held]
+  footer(now = Date.now()): string | undefined {
+    if (this.held(now).length) return "wake waits for you";
     const [next] = this.scheduled;
     return next && `wake ${formatTime(next.at)}`;
   }

@@ -1616,8 +1616,75 @@ test("threads: no more than five wake-ups run without the user, however many thr
   await until(() => held() === 1);
   assert.match(await next.call("space_status"), /Scheduled wake-up for t2 at \d\d:\d\d \(held back until the user writes\): quota/);
   assert.deepEqual([due(), held()], [1, 1]);
+  // It waits for the end of the turn on what the user wrote, which may cancel it.
   await next.handlers.get("input")!({ source: "interactive", text: "go on" });
+  await new Promise((done) => setTimeout(done, 2_200));
+  assert.equal(due(), 1);
+  await next.handlers.get("agent_settled")!({}, first.ctx);
   await until(() => due() === 2);
+});
+
+test("threads: a wake-up that was held back never comes when the user's message ends its thread", async (t) => {
+  const first = await inSpace(t, {});
+  const file = join(tasksPlace(first.r.env, first.scope.key), "followup.json");
+  await first.call("goal_status", { state: "active", summary: "one" });
+  const next = await reopened(t, first, () =>
+    writeFileSync(file, JSON.stringify({ wakeStreak: 5, wakes: [{ at: Date.now() + 300, reason: "CI", thread: "t1" }] })),
+  );
+  await until(() => first.notified.some((line) => line.startsWith("5 automatic wake-ups ran")));
+  await next.handlers.get("input")!({ source: "interactive", text: "forget it" });
+  assert.match(await next.call("goal_status", { state: "dropped", thread: "t1" }), /Its scheduled wake-up was cleared/);
+  await next.handlers.get("agent_settled")!({}, first.ctx);
+  await new Promise((done) => setTimeout(done, 1_500));
+  assert.ok(!next.sent.some((line) => line.includes("wake-up is due")));
+});
+
+test("threads: a step without a thread never counts as a check of work that waits, wherever the debugger and the coder are", async (t) => {
+  const { start, call, r, scope } = await inSpace(t, { limits: { agents: 5 } });
+  const [c1, d1, d2] = ["c1", "d1", "d2"].map((id) => taskOf(r.env, scope.key, id)) as [TaskFolder, TaskFolder, TaskFolder];
+  const refused = (task: string) => assert.rejects(call("agent_send", { task, instruction: "report", thread: "none" }), /A change of c1 still waits for a check/);
+  await call("goal_status", { state: "active", summary: "one" });
+  await start("coder", "report");
+  await rests(c1, 1);
+  await start("debugger", "report", { checks: "c1" });
+  await rests(d1, 1);
+  await start("debugger", "report", { checks: "c1", fresh: "made up" });
+  await rests(d2, 1);
+  // One without a thread, one in a thread that ends.
+  d2.order({ kind: "instruction", text: "report", at: Date.now() });
+  await rests(d2, 2);
+  await call("goal_status", { state: "active", summary: "two", thread: "new" });
+  await call("goal_status", { state: "parked", thread: "t1" });
+  await call("agent_send", { task: "d1", instruction: "report", thread: "t2" });
+  await rests(d1, 2);
+  await call("goal_status", { state: "done", thread: "t2" });
+  await call("goal_status", { state: "active", thread: "t1" });
+  await call("agent_send", { task: "c1", instruction: "report" });
+  await rests(c1, 2);
+  await refused("d1");
+  await refused("d2");
+  await call("agent_stop", { task: "c1", how: "end", why: "x" });
+  await refused("d1");
+  await call("goal_status", { state: "done", thread: "t1" });
+  await call("goal_status", { state: "active", summary: "three" });
+  assert.match(await call("agent_send", { task: "d1", instruction: "report", thread: "none" }), /^Sent to d1/);
+});
+
+test("threads: the question of an agent that is gone keeps it in its thread as well", async (t) => {
+  const { start, call, r, scope } = await inSpace(t, {});
+  const c1 = taskOf(r.env, scope.key, "c1");
+  await call("goal_status", { state: "active", summary: "one" });
+  await start("coder", "report");
+  await rests(c1, 1);
+  const session = join(r.dir, "one.jsonl");
+  writeFileSync(session, "made-up");
+  c1.note({ ...c1.notes().find((note) => note.kind === "started")!, session });
+  c1.note({ kind: "report", report: { outcome: "question", summary: "made up", question: "Which one?" } as any, at: Date.now() });
+  c1.note({ kind: "rest", why: "report", at: Date.now() });
+  await call("agent_stop", { task: "c1", how: "end", why: "x" });
+  await call("goal_status", { state: "active", summary: "two", thread: "new" });
+  await call("goal_status", { state: "parked", thread: "t1" });
+  await assert.rejects(call("agent_reopen", { task: "c1", instruction: "report", title: "", thread: "t2" }), /c1 asked something for t1\. Answer it there first/);
 });
 
 test("threads: a start takes over the goal of an older version, drops every expired wake-up and removes what ended long ago", async (t) => {
@@ -1644,7 +1711,12 @@ test("threads: a broken list is told to the user, once for each start", async (t
   const first = await inSpace(t, {});
   await first.call("goal_status", { state: "active", summary: "one" });
   const file = join(tasksPlace(first.r.env, first.scope.key), "threads.json");
-  await reopened(t, first, () => writeFileSync(file, "{broken"));
+  const next = await reopened(t, first, () => writeFileSync(file, "{broken"));
+  await next.call("goal_status", { state: "active", summary: "again" });
+  for (const reason of ["new", "resume"]) {
+    await next.handlers.get("session_shutdown")!({});
+    await next.handlers.get("session_start")!({ reason }, first.ctx);
+  }
   assert.deepEqual(first.notified.filter((line) => line.startsWith("Some goals could not be read")).length, 1);
   assert.ok(first.notified.some((line) => line.endsWith(`${file}.broken`)));
 });

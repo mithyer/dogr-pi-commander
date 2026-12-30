@@ -113,6 +113,9 @@ const LOOK_EVERY = 1_000;
 /** How long the watch waits before it tries again to open a space that could not be opened, in milliseconds. */
 const OPEN_AGAIN_AFTER = 5_000;
 
+/** How long wake-ups wait at least for the turn on a message of the user, in milliseconds, before a commander at rest counts as done with it. */
+const ANSWER_LIMIT = 10_000;
+
 /** What the model is told when a newer version took over before it could answer the last news. */
 const RENEWED = "[note of dgrm, not a message of the user] dgrm was restarted. Go on with the news above.";
 
@@ -517,6 +520,13 @@ export default function commander(pi: ExtensionAPI): void {
   let toldLost = false;
   /** Whether the user was told that wake-ups wait for a message, so that it is said once. */
   let toldHeld = false;
+  /** Whether the user was told that goals could not be read. A further conversation in this window has nothing new to say about it. */
+  let toldBroken = false;
+  /**
+   * When the user wrote while wake-ups were held back, in milliseconds. They wait until the turn on that message is over, because it may
+   * cancel them or end their thread; 0 when nothing waits for that.
+   */
+  let answering = 0;
 
   /** The model of the commander, for roles without one. */
   const own = (ctx: ExtensionContext): Choice[] =>
@@ -602,15 +612,15 @@ export default function commander(pi: ExtensionAPI): void {
   /**
    * Asks the user before the work goes on after too many failures. Plain code asks, so that the model cannot go round in circles.
    *
-   * @param crew - the agents
+   * @param parts - the agents and the threads
    * @param ask - asks the user
    * @param about - the task whose work goes on; without it nobody knows whether it is the one that failed, so any work counts
    * @returns undefined when the user wants to stop, else what to call once the work really went on: only then does a yes count as
    *   the user's last word on the failures, so that a start that fails is asked about again
    */
   // TEST:extension.test.ts[failures, a yes counts]
-  const mayGoOn = async (crew: Crew, ask: Ask, about?: string): Promise<(() => void) | undefined> => {
-    const { work, task, all } = crew.failedRounds(userSpoke, about);
+  const mayGoOn = async ({ crew, threads }: Parts, ask: Ask, about?: string): Promise<(() => void) | undefined> => {
+    const { work, task, all } = crew.failedRounds(userSpoke, about, [...threads.open, ...threads.parked].map(({ id }) => id));
     const { rounds } = readSettings(file).limits;
     if (work < rounds && all < rounds * ALL_ROUNDS) return () => {};
     const failed = work < rounds ? `${all} results about different work are failures` : `${work} results in a row about the work of ${task} are failures`;
@@ -813,24 +823,29 @@ export default function commander(pi: ExtensionAPI): void {
    * @param to - the thread of the instruction, if any
    * @param named - the parameter `thread` of the call. Without it an agent leaves its thread for none only when no thread is open, and
    *   then there is nothing to keep apart
-   * @throws Error while it works, and while a change or a question of it waits in a thread that is not over
+   * @throws Error while it works, while a change or a question of it waits in a thread that is not over, and when an instruction without
+   *   a thread would count as a check of work that waits for one
    */
   // TEST:extension.test.ts[threads: another thread, threads: what waits]
   const mayGoTo = ({ crew, threads }: Parts, id: string, to: string | undefined, named: string | undefined): void => {
-    const { agent, undecided, unchecked } = crew.report(id);
+    const { agent, undecided, unchecked, report, earlier } = crew.report(id);
     const from = agent.thread;
-    if (!from || from === to || (to === undefined && named === undefined)) return;
+    if (to === undefined && named === undefined) return;
+    // Without a thread an instruction to a debugger counts as a check of the work it was started for, wherever the debugger itself is now.
+    const author = to === undefined ? agentOf(crew, agent.checks) : undefined;
+    const its = threads.find(author?.thread);
+    if (author && its && !its.ended && crew.undecided(author.task)) {
+      throw new Error(`A change of ${author.task} still waits for a check, and this would count as one. Name the thread, or take another agent.`);
+    }
+    if (!from || from === to) return;
     // The instruction would become part of the run it is in.
     if (agent.state === "working") throw new Error(`${id} is working for ${from}. Wait for its report before you give it work of another thread, or take another agent.`);
     const old = threads.find(from);
     if (!old || old.ended) return;
     // Its next report takes the place of this one, and nobody would know that something was asked.
-    if (agent.outcome === "question") throw new Error(`${id} asked something for ${from}. Answer it there first, or take another agent.`);
-    // Without a thread an instruction to a debugger counts as a check of the work it was started for.
-    const checked = to === undefined ? crew.list().find(({ task }) => task === agent.checks) : undefined;
-    if (checked && crew.undecided(checked.task)) {
-      throw new Error(`A change of ${checked.task} still waits for a check, and this would count as one. Name the thread, or take another agent.`);
-    }
+    // One that is gone has no outcome any more, but its question is still there unless the user went on in its pane.
+    const asked = agent.outcome === "question" || (agent.state === "gone" && report?.outcome === "question" && !earlier && !agent.userTyped);
+    if (asked) throw new Error(`${id} asked something for ${from}. Answer it there first, or take another agent.`);
     if (!(undecided || unchecked)) return;
     const next = undecided ? `have it checked, or say with review_skip why not` : `start a debugger with checks ${id}`;
     throw new Error(`A change of ${id} for ${from} still waits: ${next}. Then it can work for another thread. Or take another agent.`);
@@ -873,7 +888,9 @@ export default function commander(pi: ExtensionAPI): void {
       // Opening a commander cold must not start work or spend tokens on a wake-up that expired while closed.
       for (let expired; (expired = followup.dropExpiredWake()); ) ctx.ui.notify(`A scheduled wake-up expired while dgrm was closed: ${expired.reason}`, "info");
     } else {
-      const due = followup.takeDueWake();
+      // Should no turn come of what the user wrote, the wake-ups must not wait for its end for ever.
+      if (answering && Date.now() - answering > ANSWER_LIMIT && ctx.isIdle()) answering = 0;
+      const due = answering ? undefined : followup.takeDueWake();
       if (!followup.held().length) toldHeld = false;
       else if (!toldHeld) {
         toldHeld = true;
@@ -897,7 +914,7 @@ export default function commander(pi: ExtensionAPI): void {
       }
     }
     const agents = crew.list().map((agent) => `${agent.task} ${agent.asks ? "asks" : agent.state}`);
-    const next = followup.footer();
+    const next = answering ? undefined : followup.footer();
     ctx.ui.setStatus("commander", [`commander of ${name}`, ...agents, ...(next ? [next] : [])].join(" · "));
   };
 
@@ -931,7 +948,8 @@ export default function commander(pi: ExtensionAPI): void {
           // A new or resumed conversation does not go on with the goals and wake-ups of the previous one. The goals are kept, because
           // their agents and branches are still there.
           if (event.reason === "new" || event.reason === "resume") parkAll(all, ctx);
-          if (threads.lost) ctx.ui.notify(`Some goals could not be read and are missing. Tell the commander what is still to do. The file: ${threads.lost}`, "warning");
+          if (threads.lost && !toldBroken) ctx.ui.notify(`Some goals could not be read and are missing. Tell the commander what is still to do. The file: ${threads.lost}`, "warning");
+          toldBroken = true;
           // TEST:extension.test.ts[renewed]
           // What happened while no commander ran is only shown: opening one must not start work, or cost, by itself. After the change to
           // a newer version the commander never stopped working, so it goes on with it.
@@ -1009,7 +1027,9 @@ export default function commander(pi: ExtensionAPI): void {
     hidden.clear();
     if (opened) {
       try {
-        (await opened).followup.resetStreak();
+        const { followup } = await opened;
+        if (followup.held().length) answering = Date.now();
+        followup.resetStreak();
       } catch {
         // Space failed to open; nothing to reset yet.
       }
@@ -1032,6 +1052,7 @@ export default function commander(pi: ExtensionAPI): void {
   // TEST:extension.test.ts[reminder, question reminder, goal_status]
   pi.on("agent_settled", async (event) => {
     errands = [];
+    answering = 0;
     if (unanswered || event.aborted) return;
     if (toDecide.size || toAnswer.size || toReply.size) {
       const { crew } = await parts();
@@ -1537,7 +1558,7 @@ export default function commander(pi: ExtensionAPI): void {
       }
 
       // Asked by plain code, so that the model cannot decide any of this for the user.
-      const wentOn = await mayGoOn(crew, ask, checks);
+      const wentOn = await mayGoOn(parts, ask, checks);
       if (!wentOn) return "Not started: the user wants to stop after these failures. Ask how to go on.";
       if (params.model && !known.some(({ model }) => model === params.model)) {
         const go = await ask("Another model", `${params.model} is not among your models for a ${role}. Use it for this task?`);
@@ -1843,7 +1864,7 @@ export default function commander(pi: ExtensionAPI): void {
       if (agent.role !== "planner" && !(await mayShare(scope, agent.folder, ask))) {
         return `Not sent: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
       }
-      const wentOn = await mayGoOn(crew, ask, agent.checks ?? agent.task);
+      const wentOn = await mayGoOn(parts, ask, agent.checks ?? agent.task);
       if (!wentOn) return "Not sent: the user wants to stop after these failures. Ask how to go on.";
       // A word to an agent at work stays in its run. Any other instruction could commit what was left for another thread.
       const held = agent.role === "planner" || agent.state === "working" ? undefined : await settle(parts, agent.folder, ctx, about, "send it", meant);
@@ -1890,7 +1911,7 @@ export default function commander(pi: ExtensionAPI): void {
 
       const about = purpose(`open ${role} ${agent.task} (${title}) again with its conversation`, params.plan, params.saw);
       const ask = asking(ctx, about);
-      const wentOn = await mayGoOn(crew, ask, agent.checks ?? agent.task);
+      const wentOn = await mayGoOn(parts, ask, agent.checks ?? agent.task);
       if (!wentOn) return "Not opened: the user wants to stop after these failures. Ask how to go on.";
       const refused = role === "coder" ? await unchecked(crew, folder, ctx, ask) : undefined;
       if (refused) return `Not opened: ${refused}`;
