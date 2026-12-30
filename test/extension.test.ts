@@ -28,7 +28,7 @@ test("lock: only the tools of the commander may run", async () => {
   }
   assert.deepEqual([...tools.keys()], [
     ...["space_status", "project_facts", "agent_start", "worktree_add", "worktree_remove", "branch_add", "branch_switch"],
-    ...["git_commit", "git_push", "git_pull", "tag_add", "review_skip"],
+    ...["git_commit", "git_push", "git_pull", "tag_add", "branch_land", "review_skip"],
     ...["agent_send", "agent_reopen", "agent_answer", "agent_stop", "agent_read", "pane_read", "task_report", "ask_user"],
     ...["wake_after", "goal_status"],
   ]);

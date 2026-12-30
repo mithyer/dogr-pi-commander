@@ -19,8 +19,8 @@ export const NEW = "new";
 /** How long a thread that ended is kept, in milliseconds: 30 days, like the files of an agent that is gone. */
 const KEEP = 30 * 24 * 60 * 60_000;
 
-/** `open` is worked on, `parked` waits until somebody takes it up again, `done` and `dropped` are over. */
-export type ThreadState = "open" | "parked" | "done" | "dropped";
+/** `open` is worked on, `parked` waits until somebody takes it up again. The others are over: `landed` when its branch went into the base. */
+export type ThreadState = "open" | "parked" | "done" | "dropped" | "landed";
 
 /** A checkout that a thread writes in. */
 export interface Place {
@@ -291,7 +291,7 @@ export class Threads {
    */
   // TEST:threads.test.ts[branches]
   madeFor(id: string, data: string, branch: string): Thread | undefined {
-    const thread = this.find(this.#state.bases?.find((each) => each.data === data && each.branch === branch)?.thread);
+    const thread = this.find(this.madeBranch(data, branch)?.thread);
     return thread && thread.id !== id && !thread.ended ? thread : undefined;
   }
 
@@ -305,12 +305,53 @@ export class Threads {
    * @throws Error when it is not clear which thread is meant, or when that one is over already
    */
   // TEST:threads.test.ts[states]
-  close(state: Exclude<ThreadState, "open">, named?: string, now = Date.now()): Thread | undefined {
+  close(state: Exclude<ThreadState, "open" | "landed">, named?: string, now = Date.now()): Thread | undefined {
     if (named === NEW) throw new Error(`thread "${NEW}" goes with state "active" only.`);
     const thread = this.#meant(named);
     if (!thread) return undefined;
     if (thread.ended) throw new Error(`${thread.id} is ${thread.state} already.`);
     return this.#change({ ...thread, state, ...(state === "parked" ? {} : { ended: now }) });
+  }
+
+  /**
+   * Finds the thread whose branch is to go into its base. One that was marked done too early can still land.
+   *
+   * @param named - its id; left out, it is the only open one
+   * @returns the thread
+   * @throws Error when it is not clear which one is meant, or when it is parked, dropped or landed
+   */
+  // TEST:threads.test.ts[landed]
+  toLand(named?: string): Thread {
+    const thread = this.#meant(named);
+    if (!thread) throw new Error("No thread is open, so name the one whose branch is meant.");
+    if (thread.state === "parked") throw new Error(`${thread.id} is parked. Open it first: goal_status, state "active", thread "${thread.id}".`);
+    if (thread.state === "dropped" || thread.state === "landed") throw new Error(`${thread.id} is ${thread.state} already.`);
+    return thread;
+  }
+
+  /**
+   * Notes that the branch of a thread went into its base, which ends the thread.
+   *
+   * @param id - its id
+   * @param now - the present time in milliseconds
+   * @returns the thread
+   */
+  // TEST:threads.test.ts[landed]
+  land(id: string, now = Date.now()): Thread {
+    const thread = this.toLand(id);
+    return this.#change({ ...thread, state: "landed", ended: thread.ended ?? now });
+  }
+
+  /**
+   * Finds a branch that the commander made.
+   *
+   * @param data - the folder with the git data of the repository
+   * @param branch - its name
+   * @returns what is known of it, or nothing when somebody else made it
+   */
+  // TEST:threads.test.ts[branches]
+  madeBranch(data: string, branch: string): MadeBranch | undefined {
+    return this.#state.bases?.find((each) => each.data === data && each.branch === branch);
   }
 
   /**
@@ -481,7 +522,7 @@ export class Threads {
       const repositories = known.length ? { repositories: Object.fromEntries(known) } : {};
       const more = { ...(after.length ? { after } : {}), ...(places.length ? { places } : {}), ...repositories };
       if (state === "open" || state === "parked") return [{ id, goal, state, since, ...more }];
-      if (state === "done" || state === "dropped") return [{ id, goal, state, since, ended: typeof each.ended === "number" ? each.ended : since, ...more }];
+      if (state === "done" || state === "dropped" || state === "landed") return [{ id, goal, state, since, ended: typeof each.ended === "number" ? each.ended : since, ...more }];
       return [];
     });
     const bases = (Array.isArray(raw?.bases) ? raw.bases : []).filter((each) => typeof each?.data === "string" && typeof each.branch === "string");

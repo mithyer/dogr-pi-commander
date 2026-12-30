@@ -103,6 +103,26 @@ test("states: calls without a thread mean the only open one, and what is over st
   assert.equal(threads.close("done", "t2", 9)?.ended, 9);
 });
 
+test("landed: only a thread that is open or done can land, and that is its end", (t) => {
+  const { open } = scratch(t);
+  const threads = open();
+  assert.throws(() => threads.toLand(), /No thread is open/);
+  threads.activate("one");
+  assert.equal(threads.toLand().id, "t1");
+  threads.close("parked", "t1");
+  assert.throws(() => threads.land("t1"), /t1 is parked\. Open it first/);
+  threads.activate(undefined, "t1");
+  // Said to be done too early.
+  threads.close("done", "t1", 5);
+  assert.deepEqual([threads.land("t1", 9).state, threads.find("t1")?.ended], ["landed", 5]);
+  assert.equal(open().find("t1")?.state, "landed", "it is kept");
+  assert.throws(() => threads.land("t1"), /t1 is landed already/);
+  assert.throws(() => threads.activate("again", "t1"), /t1 is landed/);
+  threads.activate("two", "new");
+  threads.close("dropped", "t2");
+  assert.throws(() => threads.toLand("t2"), /t2 is dropped already/);
+});
+
 test("broken: threads that cannot be read are said to be missing, and the file is kept", (t) => {
   const { open, file } = scratch(t);
   assert.equal(open().lost, undefined, "no file yet");

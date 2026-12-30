@@ -473,6 +473,7 @@ kept outside the repository.
 | `git_commit` | Commits the files it names, after the user saw them and the message (below) | `shell exec` with fixed commands | yes |
 | `git_push` | Pushes the branch that is checked out or one tag, after the user saw the commits (below) | `shell exec` with fixed commands | yes |
 | `git_pull` | Fetches, and moves the branch forward when that needs no merge (below) | `shell exec` with fixed commands | yes |
+| `branch_land` | Moves the base of a thread's branch forward to that branch, after the user saw the commits, and ends the thread (section 7) | `shell exec` with fixed commands | yes |
 | `tag_add` | Makes a tag with a message; none is ever moved | `shell exec` with a fixed command | yes |
 | `ask_user` | Opens the form with up to four questions, each with options, what speaks for and against them, and the advice (below) | none | yes |
 | `wake_after` | Schedules a one-shot automatic wake-up (1 to 120 minutes) or cancels the pending one, one for the space and one for each open thread, persisted in `followup.json` outside the repository (section 7) | the space's state folder | yes |
@@ -590,8 +591,8 @@ from a running commander, and how a real model uses these tools.
 | Not covered | A conversation that the user has open in a pi of their own at that moment is not noticed; both would write to one file. |
 
 Absent on purpose: a shell, editing or writing files, free `exec`, free `doc set`. Commits are made by the coder, on the
-branch the commander decided on (section 7). A merge of a new branch into the user's branch is done by an agent, and only after the
-user agreed.
+branch the commander decided on (section 7). No agent merges into the user's branch: `branch_land` moves that forward, and only after the
+user agreed. A coder merges the other way, the base into the branch of its own thread.
 
 ## 6. Roles (proposed)
 
@@ -773,7 +774,7 @@ another agent works in that folder (section 8).
 
 - A worktree starts without ignored files (dependencies, build output, local settings). Preparing it is part of the cost of
   running tasks at the same time, and the commander counts it when it decides.
-- A worktree is removed after its branch was merged or given up, and only when nothing uncommitted is left in it.
+- A worktree is removed after its branch landed or was given up, and only when nothing uncommitted is left in it.
 
 ### Work in a submodule (asked, 2026-12-27)
 
@@ -893,30 +894,44 @@ and `src/threads.ts`, persisted in `followup.json` and `threads.json` next to th
 | Restart and cleanup | Persisted across an update restart (`renewed = true`: a due wake fires on resume). On a cold start (`renewed = false`), an already-expired wake is dropped with a notice without waking the model; a future wake stays scheduled. `/stop`, `/new` and `/resume` clear every wake-up and park the open threads (below). |
 | `goal_status` | Says how a goal stands: `active` (with a short summary), `parked`, `done` or `dropped`, surfaced in `space_status`. Checked once on `agent_settled` (zero periodic LLM polling): if a thread is still open while no agent is working, no `ask_user` form is open, no `wake_after` is scheduled, and the commander is not halted, plain code sends one `[note of dgrm, not a message of the user]` reminder for all open threads. Re-arms after user input, agent news, a fired wake, or a dispatch (`agent_start`/`agent_send`/`agent_reopen`). |
 
-### Threads: several goals side by side (asked, 2026-12-30; the first two of five steps are built)
+### Threads: several goals side by side (asked, 2026-12-30; the first three of five steps are built)
 
 Only one goal and one wake-up were kept per space, so a second one silently replaced the first. Now each independent goal is a **thread**: a
 record in `threads.json`, written by the commander of the space alone. It is no process and starts nothing.
 
 | Point | Rule |
 |---|---|
-| States | `open`, `parked` (nobody goes on with it now), `done`, `dropped`. A parked one can be opened again, one that ended cannot. Ids (`t1`) are never used again, also when the file is lost: then the instructions of the agents tell the highest one. When it cannot be read whole, the user is told at the start and a copy is kept as `threads.json.broken`. Ended threads are removed after 30 days. |
+| States | `open`, `parked` (nobody goes on with it now), `done`, `dropped`, `landed` (its branch went into the base). One that is done can still land. A parked one can be opened again, one that ended cannot. Ids (`t1`) are never used again, also when the file is lost: then the instructions of the agents tell the highest one. When it cannot be read whole, the user is told at the start and a copy is kept as `threads.json.broken`. Ended threads are removed after 30 days. |
 | One thread | With one open thread or none everything works as before: calls without `thread` mean the same and get the same answers, `space_status` only adds the id. `thread: "new"` opens a further one. |
 | Whose work it is | Each instruction has the thread it is for (`thread` of `Order` in `src/tasks.ts`); that of the last one is the agent's present thread. An agent can so serve one thread after another, and each run tells whose files it changed. |
 | Which thread is meant | `Threads.which`, for `agent_start`, `agent_send` and `agent_reopen`: none when none is open; for a check that of the checked task, and naming another is refused; the present thread of the agent when it is open; the only open one; else the call is refused and names the open ones. `"none"` is for a planner or a debugger. A word to an agent at work stays in the thread of its run. |
 | Another thread for an agent | Not while it works, and not while a change of it waits for a decision or a check, or a question it reported for an answer, in a thread that is open or parked. A debugger can go: an instruction for another thread does not count as a check of the coder it was started for. One for no thread would count, so it is refused while a change of that coder waits in a thread that is not over. The question of an agent that is gone counts, too. |
-| Order | `after` of `goal_status` names the threads that have to be over (`done` or `dropped`, not `parked`) before a thread writes; a circle is refused, `["none"]` takes the order away. Until then a coder is refused, and a debugger, unless it checks a task of this very thread; a planner is not. With `after` the summary may be left out. `space_status` says `waits for t1`, such a thread brings no reminder, and the call that ends the thread before it names those that can go on. |
+| Order | `after` of `goal_status` names the threads that have to be over (`done`, `dropped` or `landed`, not `parked`) before a thread writes; a circle is refused, `["none"]` takes the order away. Until then a coder is refused, and a debugger, unless it checks a task of this very thread; a planner is not. With `after` the summary may be left out. `space_status` says `waits for t1`, such a thread brings no reminder, and the call that ends the thread before it names those that can go on. |
 | Places | The first coder or debugger gives its thread its folder as a place (`places` in `threads.json`, with the branch at the last instruction). No other open thread writes there, in a submodule of it or in the project around it, and a parked one opens again only when its place is free. With several open threads each one stays in its place; a single one may go to another folder, as one goal always could, and then has several. `worktree_remove` frees the place. A debugger that checks a plan of the thread needs no place and no turn, whether or not it may run tests (section 7), and neither does the one that judges what it changed. For another thread it is held back like any debugger, and it never gets a place. An agent at work without a thread that is sent on for one is looked at like one that starts. |
 | Branches | `worktree_add` and `branch_add` note in `threads.json` (`bases`) which branch they made and from which local branch; the first thread that writes on it has it. A coder of another thread is refused there until that one is over. |
 | How many write | At most three threads have a coder or debugger at work. `"threads": {"writing": 4}` in the settings file changes it, beside `limits`, because an older `dgrm` refuses a limit it does not know. There is no page for it in `/setting`. |
-| The same files | When an agent comes to rest and another open thread changed the same files of the repository, the news says so, once for each file and pair: whichever is merged second has to be checked again. The thread keeps which repository a folder belonged to (`repositories`), so this works after a worktree was removed as well. It is only a hint and stops nothing. |
+| The same files | When an agent comes to rest and another open thread changed the same files of the repository, the news says so, once for each file and pair: whichever lands second has to be checked again. The thread keeps which repository a folder belonged to (`repositories`), so this works after a worktree was removed as well. It is only a hint and stops nothing. |
 | Failed rounds | A check that passes in one thread clears no failure of another one that is open or parked. |
 | Uncommitted edits | What an agent left uncommitted for another thread, also one that ended, is put to the user before a coder or debugger starts, is opened again or gets a further instruction (section 7, `sharesThread`), whether or not it changes its thread. Not for a word to an agent at work. Before a further instruction only those changes inside of a submodule are known that an agent working in it made: nothing tells what one in the project around it changed there. Commits inside of submodules count for all, or each folder around one would be asked about. Work without a thread is not told apart. A coder is not told to commit checks that a debugger added for another thread. |
 | `/new`, `/resume`, `/stop` | Open threads are parked and their wake-ups removed; the user reads which ones in one line. Agents, branches and files are still there, so the goals are kept, too. A restart and an update change nothing. |
 | News | A line names the thread and its goal when there is another one to tell it from; `details` has `thread` for every agent that belongs to one. The cards of the agents show it when the agents work for more than one. |
 | Older versions | The goal in `followup.json` becomes `t1` once. An older `dgrm` ignores `threads.json`, `wakes` and the `thread` of an instruction. |
 
-Not built yet: landing a branch (which will use `bases`), and locks for devices and for names that agents share.
+**Landing** (`branch_land`, `src/land.ts`) brings the work of a thread back:
+
+| Point | Rule |
+|---|---|
+| Direction | The coder merges the base into its own branch, solves the conflicts there and runs the checks; that needs no yes of the user, and no rebase. Then the base only moves forward to the branch, so what was checked is exactly what the base holds. |
+| Which branch | The one checked out in the place of the thread, when it is the one its agents worked on. One that somebody switched to since is refused. |
+| Base | The local branch noted by `worktree_add` or `branch_add` (`bases`). A branch from a commit, a tag, a remote branch or a detached checkout has none; then the commander names one with `base`, and only a local branch counts. |
+| How it moves | Checked out in the folder of the commander or a submodule of it: `merge --ff-only`, after the same questions as for `git_pull`. Checked out nowhere: `update-ref` with the commit it was seen at, so no file changes. Checked out elsewhere: refused. |
+| Refused | In this order: nothing the base lacks (the thread is not over by that); a thread before it is not over; the base cannot be moved from here, or an agent writes there, or files there would be written over; an agent writes in the place or left files uncommitted; a change of a debugger is unchecked; the base has commits the branch lacks. The last one names the files both sides changed and those in which `git merge-tree` foresees a conflict. It is only a foresight: git older than 2.38 cannot tell, and then the answer says so. |
+| Question | Asked each time, and answered after the set time like a push. It shows the commits, whether a debugger passed exactly this commit, an earlier one (also whether before the base was brought in), another result or none, and which other threads or commanders changed the same files. That a coder's change was not checked is said, not refused: the user decides. |
+| While it stands | Everything is looked at again after the yes. When a branch moved or somebody began to work there, nothing lands. |
+| Afterwards | The thread is `landed`, its wake-up is gone, and the answer names the threads that waited for it, those that are behind the base now and those that changed the same files. Nothing is pushed; branch and worktree stay. A thread with branches in several repositories lands them one by one. |
+| Not covered | A thread is needed, and its worktree must still be there. A submodule that landed is not recorded in the project around it: that is `git_commit`, as before. |
+
+Not built yet: locks for devices and for names that agents share.
 
 ## 8. Safety (proposed)
 

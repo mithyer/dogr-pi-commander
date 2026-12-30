@@ -708,6 +708,24 @@ export class Crew {
     });
   }
 
+  /**
+   * Finds the last word of a debugger about what the coders of a thread did in a folder.
+   *
+   * @param thread - the thread
+   * @param folder - the folder
+   * @returns the debugger with its result and the commit that was checked out when it was done, as far as known; nothing when none looked
+   */
+  // TEST:land.test.ts[two threads]
+  lastCheck(thread: string, folder: string): { task: string; outcome: Report["outcome"]; commit?: string } | undefined {
+    return this.#worksIn(folder)
+      .filter(({ task }) => task.role === "debugger" && task.checks !== undefined && !task.reviewer && !task.planCheck)
+      .flatMap(({ task, runs }) =>
+        runs.flatMap(({ outcome, commit, to, from, thread: whose }) => (outcome && whose === thread ? [{ task: task.id, outcome, at: to ?? from, ...(commit ? { commit } : {}) }] : [])),
+      )
+      .sort((a, b) => b.at - a.at)
+      .map(({ at: _, ...said }) => said)[0];
+  }
+
   /** @returns the threads that have a coder or debugger at work, each once; the check of a plan counts only while it has the folder */
   // TEST:extension.test.ts[threads: no more than three]
   writing(): string[] {

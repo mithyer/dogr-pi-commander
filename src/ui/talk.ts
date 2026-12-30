@@ -121,6 +121,7 @@ function step(name: string, args: PiRecord): string | undefined {
     git_commit: "Preparing a commit",
     git_push: args.tag ? `Preparing the push of the tag ${clean(args.tag)}` : "Preparing a push",
     git_pull: "Getting the news of the remote",
+    branch_land: "Bringing a finished branch into its base",
     tag_add: `Making the tag ${clean(args.name)}`,
     wake_after: args.cancel ? `Cleared the scheduled wake-up${thread && ` of${thread}`}` : `Scheduled a wake-up in ${clean(args.minutes)} min${thread && ` for${thread}`}`,
     goal_status: goals[args.state] ?? "Looked at the goals",

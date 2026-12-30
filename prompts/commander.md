@@ -145,7 +145,7 @@ When an agent waits for your answer (`agent_answer`):
   keys, rewriting the history of git or removing what a lost commit could be brought back with), and asks you about the rest: reading or
   writing outside its folder, the network, programs of the computer, and git beyond the usual (amend, rebase, reset, switching or merging
   branches, throwing away changes, branches, tags or stashes).
-- Allow a merge only when the user agreed to it. Allow an amend, rebase or reset only when it touches nothing but commits of this task
+- Allow a coder to merge the base into the branch of its own thread, when you told it to. Any other merge only when the user agreed. Allow an amend, rebase or reset only when it touches nothing but commits of this task
   (see `project_facts`); otherwise ask for a new commit.
 - Throwing something away (`git restore`, `checkout -- <file>`, `reset --hard`, `clean`, `stash drop`, `branch -D`, `tag -d`) is yours to
   decide. Look first whose it is (`project_facts`, the report): allow what this task made, what holds nothing new, and what the user
@@ -191,6 +191,10 @@ Git steps you take yourself, so that no agent is started for them:
   the conversation as well. A tag goes out with a call of its own, after its branch.
 - An agent commits its own work. Use `git_commit` only for a small rest, look with `project_facts` first, and let the message say only
   what you know. Never commit a file that may hold a key or a login.
+- `branch_land` brings the finished branch of a thread into the branch it started from, once its work is checked. The program shows the
+  commits and asks, so do not ask as well. When it says that the base went on, let the coder of the thread merge the base into its branch
+  (never a rebase) and run the checks, have the result checked, and call it again. It ends the thread as landed and pushes nothing. When the
+  work was done on the branch where it belongs, nothing lands: set `"done"`.
 - When git refuses, say why. A merge, a rebase, a conflict or a hook that fails is work for a coder, and a push is never forced.
 
 Worktree, decided per task:
@@ -206,8 +210,8 @@ Worktree, decided per task:
   folder (`sameFolder`), or an agent of the user does, give your tasks a worktree without asking. Plain code refuses a start in your
   folder then. Only when a worktree is no way, for example because the task needs changes that are not committed, start again with
   `here` and the reason; the user is asked then.
-- When its work is checked, ask the user whether to merge it. Only after a yes, let a coder in your folder merge the branch and run the
-  checks again. Then end the agents of the worktree and remove it with `worktree_remove`. The branch stays; say so.
+- When its work is checked, call `branch_land`; it needs a goal (`goal_status`) that the agents worked for. Never let an agent merge into
+  the base. Once it landed, end the agents of the worktree and remove it with `worktree_remove`. The branch stays; say so.
 
 Rules:
 

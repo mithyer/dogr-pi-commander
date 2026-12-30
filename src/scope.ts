@@ -108,6 +108,18 @@ function refName(name: string): string {
   return name;
 }
 
+/**
+ * Makes sure that a text is the whole id of a commit, because it goes to git.
+ *
+ * @param id - the text
+ * @returns the id
+ * @throws Error when it is something else
+ */
+function commitId(id: string): string {
+  if (!/^[0-9a-f]{40,64}$/.test(id)) throw new Error("This is not the id of a commit.");
+  return id;
+}
+
 /** One space, as its commander may use it. */
 export class SpaceScope {
   /** The space. */
@@ -564,6 +576,91 @@ export class SpaceScope {
   // TEST:git.test.ts[pull]
   async forward(folder: string, tip: string): Promise<void> {
     await this.#change(folder, ["merge", "--quiet", "--ff-only", "--no-autostash", tip]);
+  }
+
+  /**
+   * Finds the commit a local branch is at. The command is fixed and only reads.
+   *
+   * @param folder - a folder in the repository
+   * @param branch - the name of the branch
+   * @returns the id of the commit, or undefined when there is no local branch of this name
+   */
+  // TEST:land.test.ts[git]
+  async tipOf(folder: string, branch: string): Promise<string | undefined> {
+    return this.#idOf(folder, `refs/heads/${refName(branch)}`);
+  }
+
+  /**
+   * Lists the commits that one commit has and another one lacks. The command is fixed and only reads.
+   *
+   * @param folder - a folder in the repository
+   * @param from - the id of the commit that lacks them
+   * @param to - the id of the commit that has them
+   * @returns the commits, the newest first, each as its short id and its first line
+   */
+  // TEST:land.test.ts[git]
+  async commitsBetween(folder: string, from: string, to: string): Promise<string[]> {
+    return this.#commits(folder, [`${commitId(from)}..${commitId(to)}`]);
+  }
+
+  /**
+   * Lists the files that changed on the way to a commit since it parted from another one. The command is fixed and only reads.
+   *
+   * @param folder - a folder in the repository
+   * @param from - the id of the other commit
+   * @param to - the id of the commit
+   * @returns the files, from the top of the repository
+   * @throws Error with the words of git, for example when the two have nothing in common
+   */
+  // TEST:land.test.ts[git]
+  async changedSince(folder: string, from: string, to: string): Promise<string[]> {
+    const words = ["diff", "--name-only", "-z", "--no-renames", "--no-ext-diff", `${commitId(from)}...${commitId(to)}`];
+    return (await this.#change(folder, words)).split("\0").filter(Boolean);
+  }
+
+  /**
+   * Asks git in which files merging two commits would conflict. It writes no file, no index and no branch, only objects that nothing names.
+   *
+   * @param folder - a folder in the repository
+   * @param one - the id of the one commit
+   * @param other - the id of the other one
+   * @returns the files, none when they merge cleanly; undefined when git cannot tell, as one older than 2.38
+   */
+  // TEST:land.test.ts[git]
+  async conflicts(folder: string, one: string, other: string): Promise<string[] | undefined> {
+    const words = ["merge-tree", "--write-tree", "-z", "--name-only", "--no-messages", commitId(one), commitId(other)];
+    const { code, stdout } = await this.#git(folder, words);
+    const [tree, ...files] = stdout.split("\0");
+    // It ends with 1 for a conflict and for some errors as well. Only after a real look does it name the tree first.
+    if ((code !== 0 && code !== 1) || !/^[0-9a-f]{40,64}$/.test(tree!.trim())) return undefined;
+    return code === 0 ? [] : [...new Set(files.filter(Boolean))];
+  }
+
+  /**
+   * Tells whether a branch is checked out in any checkout of its repository. The command is fixed and only reads.
+   *
+   * @param folder - a folder in the repository
+   * @param branch - the name of the branch
+   * @returns whether it is. Where is not said: for a submodule git names the folder with its data instead of the checkout
+   */
+  // TEST:land.test.ts[git]
+  async checkedOut(folder: string, branch: string): Promise<boolean> {
+    const words = ["for-each-ref", "--format=%(worktreepath)", `refs/heads/${refName(branch)}`];
+    return (await this.#change(folder, words)).trim() !== "";
+  }
+
+  /**
+   * Moves a branch that is checked out nowhere to another commit. No file changes. Git refuses when the branch is not where it was.
+   *
+   * @param folder - a folder in the repository
+   * @param branch - the name of the branch
+   * @param tip - the id of the commit it goes to; the caller made sure that this only moves it forward
+   * @param old - the id of the commit it was seen at
+   * @throws Error with the words of git
+   */
+  // TEST:land.test.ts[git]
+  async moveBranch(folder: string, branch: string, tip: string, old: string): Promise<void> {
+    await this.#change(folder, ["update-ref", "-m", "dgrm: landed", `refs/heads/${refName(branch)}`, commitId(tip), commitId(old)]);
   }
 
   /** The id a name stands for, or nothing when there is no such thing. */

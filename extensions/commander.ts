@@ -25,6 +25,7 @@ import { PLAIN_NAME } from "../src/review.ts";
 import { isAntigravity } from "../src/antigravity.ts";
 import { PRESET_VAR, chosenPreset } from "../src/preset.ts";
 import { ALL_ROUNDS, type Choice, ROLES, type Role, type Settings, isModelName, modelsSet, orderFor, readSettings, settingsFile, settingsText, troubleOf, WRITING, writeSettings } from "../src/roles.ts";
+import { type Landing, compare, sameLanding } from "../src/land.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
 import { differences, snapshot } from "../src/snapshot.ts";
 import { tasksPlace } from "../src/tasks.ts";
@@ -60,7 +61,7 @@ interface Parts {
 const TOOLS = new Set([
   ...["space_status", "project_facts", "agent_start", "agent_send", "agent_reopen", "agent_answer", "agent_stop", "agent_read", "task_report"],
   ...["worktree_add", "worktree_remove", "branch_add", "branch_switch", "review_skip", "pane_read"],
-  ...["git_commit", "git_push", "git_pull", "tag_add", ASK_USER, "wake_after", "goal_status"],
+  ...["git_commit", "git_push", "git_pull", "tag_add", "branch_land", ASK_USER, "wake_after", "goal_status"],
 ]);
 
 /** The longest message of a commit or tag. The user has to be able to read it. */
@@ -2015,6 +2016,210 @@ export default function commander(pi: ExtensionAPI): void {
       return `Made the tag ${params.name} at ${at}. It is only here so far.`;
     },
     ["commit", "worktree", "submodule"],
+  );
+
+  /**
+   * Finds the branch of a thread that is to go into its base, in the folders the thread works in.
+   *
+   * @param parts - the space with its threads
+   * @param thread - the thread
+   * @param named - the base that the call names, for a branch whose start is not known
+   * @param home - the folder of the commander, in which and in whose submodules the base may be checked out
+   * @returns the branch with how it stands, and how many further branches of the thread have something to land
+   * @throws Error when there is none, with the reason for the first folder
+   */
+  // TEST:land.test.ts
+  const toLand = async ({ scope, threads }: Parts, thread: Thread, named: string | undefined, home: string): Promise<{ found: Landing; more: number }> => {
+    const targets = [home, ...(await scope.submodules(home)).map(({ folder }) => folder)];
+    const found: Landing[] = [];
+    let trouble: Error | undefined;
+    for (const { folder, branch: noted } of thread.places ?? []) {
+      try {
+        const data = existsSync(folder) ? (await scope.repository(folder))?.data : undefined;
+        if (!data) throw new Error(`${folder}, where ${thread.id} works, is no git checkout any more.`);
+        const branch = (await scope.folderFacts(folder))?.branch;
+        if (!branch) throw new Error(`No branch is checked out in ${folder}, where ${thread.id} works.`);
+        const made = threads.madeBranch(data, branch);
+        // The user may have switched the folder since. A branch that was made for this thread, or is named with its base, is meant.
+        const its = branch === noted || (made && (!made.thread || made.thread === thread.id)) || (!made && named !== undefined);
+        if (!its) {
+          throw new Error(
+            `${folder} is on ${branch}, but ${thread.id} last worked there on ${noted ?? "no branch"}. Switch it back with branch_switch, ` +
+              "or name base as well when this is the branch of the thread.",
+          );
+        }
+        // One that was removed since counts as not known.
+        const known = made?.base && (await scope.tipOf(folder, made.base)) ? made.base : undefined;
+        if (known && named !== undefined && named !== known) throw new Error(`${branch} was made from ${known} and goes back there. Leave out base.`);
+        const base = known ?? named;
+        if (base === undefined || base === branch) {
+          throw new Error(
+            `${base === branch ? `${branch} cannot go into itself` : `It is not known which local branch ${branch} started from`}. Name that with base. When the ` +
+              `commits were made on the branch where they belong, nothing has to land: goal_status, state "done", thread "${thread.id}".`,
+          );
+        }
+        const landing = await compare(scope, folder, data, branch, base, targets);
+        if (!landing.ahead.length) {
+          throw new Error(`${branch} has no commit that ${base} lacks, so there is nothing to land. When its work is in ${base} already: goal_status, state "done".`);
+        }
+        found.push(landing);
+      } catch (error) {
+        trouble ??= error as Error;
+      }
+    }
+    if (!found.length) throw trouble ?? new Error(`${thread.id} has no folder of its own by now. A branch lands from the folder in which its agents worked, before that is removed.`);
+    return { found: found[0]!, more: found.length - 1 };
+  };
+
+  /**
+   * Makes sure that a branch can go into its base now.
+   *
+   * @param parts - the space with its agents and threads
+   * @param thread - the thread of the branch
+   * @param landing - how the branch stands
+   * @throws Error with the reason and the next step
+   */
+  // TEST:land.test.ts[refused]
+  const mayLand = async ({ scope, crew, threads }: Parts, thread: Thread, { folder, branch, base, behind, both, conflicts, files, target, elsewhere }: Landing): Promise<void> => {
+    const before = threads.waitsFor(thread);
+    if (before.length) throw new Error(`${thread.id} comes after ${nameThreads(before)}. Finish that first.`);
+    if (elsewhere) throw new Error(`${base} is checked out in a folder that is neither yours nor a submodule of it, so it cannot be moved from here. Ask the user.`);
+    if (target) {
+      crew.oneWriter(target);
+      const open = await scope.uncommitted(target, files);
+      if (open.length) throw new Error([`${base} is checked out in ${target}, and these files there would be written over although they are not committed:`, ...listed(open)].join("\n"));
+    }
+    crew.oneWriter(folder);
+    const changed = (await scope.folderFacts(folder))?.changed ?? 0;
+    if (changed) throw new Error(`${changed} file(s) in ${folder} are not committed and would stay behind. Look with project_facts, then have them committed or ask the user.`);
+    const unjudged = crew.unchecked(folder);
+    if (unjudged.length) {
+      const by = [...new Set(unjudged.map(({ task }) => task))].join(", ");
+      throw new Error(`No debugger has checked what ${by} changed there. Start one with checks, or review_skip when the user said that it needs none.`);
+    }
+    if (!behind.length) return;
+    throw new Error(
+      [
+        `${base} has ${behind.length} commit(s) that ${branch} lacks. Let the coder of ${thread.id} merge ${base} into ${branch} in ${folder} (no rebase) and run ` +
+          "the checks again, have the result checked, and call this again. That changes only its own branch, so the user need not agree.",
+        ...(conflicts?.length ? ["Git foresees conflicts in:", ...listed(conflicts)] : []),
+        ...(conflicts ? [] : ["Git cannot tell whether there will be conflicts."]),
+        ...(both.length ? ["Both sides changed:", ...listed(both)] : ["No file was changed on both sides. The two can still not fit together."]),
+      ].join("\n"),
+    );
+  };
+
+  /**
+   * Finds who else changed the files of a branch: other threads that are not over, and agents of other commanders.
+   *
+   * @returns a line for each of them
+   */
+  // TEST:land.test.ts[two threads]
+  const alsoChanged = async ({ scope, crew, threads }: Parts, id: string, { folder, data, files }: Landing): Promise<string[]> => {
+    const mine = new Set(files);
+    const by = new Map<string, Set<string>>();
+    const add = (who: string, theirs: string[]) => {
+      for (const file of theirs) if (mine.has(file)) by.set(who, (by.get(who) ?? new Set()).add(file));
+    };
+    const others = new Map([...threads.open, ...threads.parked].filter((each) => each.id !== id).map((each) => [each.id, each]));
+    for (const { thread, folder, files } of crew.changedFor()) {
+      const other = others.get(thread);
+      if (other?.repositories?.[folder] === data) add(nameThreads([other]), files);
+    }
+    for (const { agent, space, files } of await around(process.env, scope, folder)) {
+      if ((await scope.repository(agent.folder))?.data === data) add(`${agent.task} of ${space ? `the space "${oneLine(space)}"` : "another space"}`, files);
+    }
+    return [...by].map(([who, files]) => {
+      const { plain, more } = namedFiles([...files]);
+      return `${who}: ${[...plain, ...(more ? [`${more} more file(s)`] : [])].join(", ")}`;
+    });
+  };
+
+  /** Says what a debugger looked at of a branch that is to land. */
+  // TEST:land.test.ts[two threads]
+  const checkText = async ({ scope, crew }: Parts, id: string, { folder, tip, old, base }: Landing): Promise<string> => {
+    const said = crew.lastCheck(id, folder);
+    if (!said) return "No debugger looked at it.";
+    const { task, outcome, commit } = said;
+    if (outcome !== "done") return `The last debugger, ${task}, did not pass it (${outcome}).`;
+    if (commit === tip) return `The debugger ${task} passed exactly this.`;
+    try {
+      const since = (await scope.commitsBetween(folder, commit!, tip)).length;
+      const brought = (await scope.commitsBetween(folder, commit!, old)).length;
+      return `The debugger ${task} passed an earlier state, ${since} commit(s) ago${brought ? `, before ${brought} commit(s) of ${base} were brought in` : ""}.`;
+    } catch {
+      return `The debugger ${task} passed an earlier state; which one is not known.`;
+    }
+  };
+
+  tool(
+    "branch_land",
+    "Brings the finished branch of a thread into the branch it started from (the base) and ends the thread as landed. The user sees the commits and decides. It only " +
+      "moves the base forward: when the base has commits that the branch lacks, you are told, and a coder of the thread merges the base into the branch first. Nothing is pushed.",
+    {
+      why,
+      thread: { type: "string", description: "The thread whose branch it is. Left out, it is the only open one" },
+      base: { type: "string", description: "The local branch it goes into, only when you were told that it is not known" },
+    },
+    async (parts, params, ctx) => {
+      const { scope, crew, threads, followup } = parts;
+      const named = params.base?.trim() || undefined;
+      /** Looks at everything anew, and counts who else works where files would change. */
+      const look = async () => {
+        const thread = threads.toLand(namedThread(params.thread));
+        const { found, more } = await toLand(parts, thread, named, ctx.cwd);
+        await mayLand(parts, thread, found);
+        const { target } = found;
+        return { thread, found, more, busy: target ? (await writersThere(scope, target)).length + (await usersAt(scope, target, ctx.cwd)) : 0 };
+      };
+      const { thread, found, more, busy } = await look();
+      const { branch, base, tip, old, target, ahead, files, folder, data } = found;
+      const step = `bring ${branch} into ${base}`;
+      const ask = asking(ctx, purpose(step, params.why));
+      if (target && !(await mayMove(parts, target, ctx.cwd, ask, "Landing", `Move ${base} forward in ${target}`))) {
+        return "Not landed: the user does not want the files to change there now. Ask how to go on.";
+      }
+      const same = await alsoChanged(parts, thread.id, found);
+      const text = [
+        `${ahead.length} commit(s) of ${nameThreads([thread])} go from ${branch} into ${base}, ${files.length} file(s):`,
+        ...listed(ahead),
+        "",
+        await checkText(parts, thread.id, found),
+        ...(same.length ? ["Others changed the same files, so they have to look again afterwards:", ...listed(same)] : []),
+        target ? `${base} is checked out in ${target}; the files there change.` : `${base} is checked out nowhere, so no file changes.`,
+        "",
+        `Move ${base} forward to ${tip.slice(0, 12)}? Nothing is pushed.`,
+      ];
+      if (!(await ask("Landing", text.join("\n")))) return "Not landed: the user does not want this now. Ask how to go on.";
+      // The question can stand for long. What goes in is what the user saw, or nothing.
+      let now: Awaited<ReturnType<typeof look>>;
+      try {
+        now = await look();
+      } catch (error) {
+        return `Not landed, because something changed while the user was asked: ${(error as Error).message}`;
+      }
+      if (now.thread.id !== thread.id || !sameLanding(found, now.found) || now.busy > busy) {
+        return "Not landed: a branch, or who works there, changed while the user was asked. Call this again, so that the user sees how it is now.";
+      }
+      if (target) await scope.forward(target, tip);
+      else await scope.moveBranch(folder, base, tip, old);
+      const behind = threads.open.filter((each) => {
+        const its = (each.places ?? []).find((place) => each.repositories?.[place.folder] === data);
+        return each.id !== thread.id && its?.branch !== undefined && threads.madeBranch(data, its.branch)?.base === base;
+      });
+      const told = [
+        `Landed: ${base} is at ${tip} now, before it was at ${old}. ${target ? `The files in ${target} have it.` : "No folder changed."} It is not pushed.`,
+        ...(same.length ? ["These changed the same files:", ...listed(same)] : []),
+        ...(behind.length ? [`Behind ${base} now, so each has to bring it in and check again before it lands: ${nameThreads(behind)}.`] : []),
+      ];
+      if (more) return [...told, `${thread.id} has ${more} further branch(es) to land, so it is not over. Call this again.`].join("\n");
+      const over = threads.land(thread.id);
+      const woken = followup.cancelWake(over.id) ? " Its scheduled wake-up was cleared." : "";
+      const working = crew.list().filter((agent) => agent.thread === over.id && agent.state === "working").map(({ task }) => task);
+      const still = working.length ? ` Still working for it: ${working.join(", ")}.` : "";
+      return [...told, `${over.id} is landed.${woken}${still}${nextUp(threads, over)} The branch ${branch} and its folder are still there.`].join("\n");
+    },
+    ["thread", "base"],
   );
 
   tool(
