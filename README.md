@@ -76,7 +76,9 @@ the one it recommends. You can also answer in your own words, or press Escape an
 answer goes on meanwhile.
 
 The commander can keep several independent goals side by side, each as a thread (`t1`, `t2`) with agents and a timed wake-up of its own; ask it
-how they stand. Before an agent works on top of what another thread left uncommitted, you are asked. `/new`, `/resume` and `/stop` park the
+how they stand. A goal that needs the result of another one waits for it, and two that are open never change files in the same folder: the
+second one gets a worktree or another submodule, or its turn. At most three goals have a coder or debugger at work at once;
+`"threads": { "writing": 4 }` in the settings file changes that, together with the limit of agents. Before an agent works on top of what another thread left uncommitted, you are asked. `/new`, `/resume` and `/stop` park the
 open threads and say which ones: ask the commander to go on with one when you want it back.
 
 A slash in the empty box lists the commands. They belong to the window: pi and the model never see them.
@@ -121,7 +123,8 @@ that you added in `models.json`, set `promptCache` (and `cost`, to see what it c
 you start `dgrm`, the commander leaves both to pi; `cacheWarming` set to `off` in the settings of pi stops every refresh.
 
 Agents stay open after their work, so that they can go on with what they know. When the limit of agents is reached, the commander closes
-the one that has been done for longest; it can open it again.
+the one that has been done for longest; it can open it again. For a check it may also close one whose change nobody checked yet. Three coders at
+once take all three places, so their checks wait until one of them is done; with a limit of four or more they need not.
 
 The coder commits on the branch that is checked out, or on a new one the commander agreed on with you. Tasks that change files at the
 same time get a worktree each, except the first: a folder `~/.dogr/worktrees/<repository>/<branch>` with a branch of its own. The

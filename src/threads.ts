@@ -6,6 +6,7 @@ import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Env } from "./backend.ts";
 import { type FollowUp, checkedLine, storedLine } from "./followup.ts";
+import { overlap } from "./guard.ts";
 import type { Role } from "./roles.ts";
 import { TaskFolder, replaceFile, tasksPlace } from "./tasks.ts";
 
@@ -21,6 +22,26 @@ const KEEP = 30 * 24 * 60 * 60_000;
 /** `open` is worked on, `parked` waits until somebody takes it up again, `done` and `dropped` are over. */
 export type ThreadState = "open" | "parked" | "done" | "dropped";
 
+/** A checkout that a thread writes in. */
+export interface Place {
+  /** The folder its agents work in. */
+  folder: string;
+  /** The branch that was checked out there at its last instruction; missing without one. */
+  branch?: string;
+}
+
+/** A branch that the commander made. */
+export interface MadeBranch {
+  /** The folder with the git data of the repository, which all of its checkouts share. */
+  data: string;
+  /** The name of the branch. */
+  branch: string;
+  /** The local branch it started from; missing when it started from anything else. */
+  base?: string;
+  /** The thread it is for: the first one that wrote on it. */
+  thread?: string;
+}
+
 /** One goal that can be finished by itself. */
 export interface Thread {
   /** The id, `t1` for the first one. It is never used again. */
@@ -33,6 +54,13 @@ export interface Thread {
   since: number;
   /** When it ended, in milliseconds since 1970; missing while it is open or parked. */
   ended?: number;
+  /** The threads that have to be over before this one writes. */
+  after?: string[];
+  /**
+   * Where it writes. It is one place, unless it was the only open thread when it went to another one, as one goal always could. While it is
+   * open no other thread writes there.
+   */
+  places?: Place[];
 }
 
 /** What `threads.json` holds. */
@@ -41,6 +69,8 @@ interface StoredThreads {
   last: number;
   /** The threads, the oldest first. */
   threads: Thread[];
+  /** The branches that the commander made. */
+  bases?: MadeBranch[];
 }
 
 /** What tells for which thread an instruction is, see {@link Threads.which}. */
@@ -137,17 +167,128 @@ export class Threads {
    * @param goal - the goal and what remains, in one short line; it may be missing when a parked thread is taken up
    * @param named - `new`, or the id of the thread. Left out, it is the only open one, or a new one when none is open
    * @param now - the present time in milliseconds
+   * @param after - the threads that have to be over before this one writes; `none` alone for none any more. Left out, nothing changes
    * @returns the thread
-   * @throws Error when the goal is empty or too long, or when it is not clear which thread is meant or that one is over
+   * @throws Error when the goal is empty or too long, when it is not clear which thread is meant or that one is over, when threads would
+   *   wait for each other, and when another open thread has the place of a parked one
    */
-  // TEST:threads.test.ts[states]
-  activate(goal: unknown, named?: string, now = Date.now()): Thread {
+  // TEST:threads.test.ts[states, order, places]
+  activate(goal: unknown, named?: string, now = Date.now(), after?: string[]): Thread {
     const thread = named === NEW ? undefined : this.#meant(named);
-    if (!thread) return this.#add(checkedLine(goal, "summary"), now);
+    const order = after && { after: this.#order(after, thread?.id) };
+    if (!thread) return this.#add(checkedLine(goal, "summary"), now, order);
     if (thread.ended) throw new Error(`${thread.id} is ${thread.state}. Open a new thread with thread "${NEW}".`);
     // A parked one keeps its goal when nothing new is said about it.
     const text = goal === undefined && thread.state === "parked" ? thread.goal : checkedLine(goal, "summary");
-    return this.#change({ ...thread, goal: text, state: "open" });
+    if (thread.state === "parked") for (const { folder } of thread.places ?? []) this.#mustBeFree(thread.id, folder);
+    return this.#change({ ...thread, ...order, goal: text, state: "open" });
+  }
+
+  /**
+   * Finds what a thread still waits for.
+   *
+   * @param thread - the thread
+   * @returns the threads that have to be over first and are not
+   */
+  // TEST:threads.test.ts[order]
+  waitsFor({ after = [] }: Thread): Thread[] {
+    return after.flatMap((id) => this.find(id) ?? []).filter(({ ended }) => ended === undefined);
+  }
+
+  /**
+   * Finds the open threads that were to wait for one.
+   *
+   * @param id - its id
+   * @returns the threads, also those that wait for others as well
+   */
+  // TEST:threads.test.ts[order]
+  waiting(id: string): Thread[] {
+    return this.open.filter(({ after }) => after?.includes(id));
+  }
+
+  /**
+   * Makes sure that a thread may write in a folder. One that is not open any more, whose work is only checked, is not held back.
+   *
+   * @param id - the thread
+   * @param folder - the folder
+   * @param ordered - whether it has to wait for the threads before it; false for the check of work that is there already
+   * @throws Error when it waits for another thread, when another open one has the folder, or when it has a place elsewhere
+   */
+  // TEST:threads.test.ts[order, places]
+  mayWrite(id: string, folder: string, ordered = true): void {
+    const thread = this.find(id);
+    if (thread?.state !== "open") return;
+    const before = ordered ? this.waitsFor(thread) : [];
+    if (before.length) {
+      throw new Error(
+        `${id} waits for ${before.map((each) => `${nameThreads([each])}, which is ${each.state}`).join(", and ")}. Finish that first; a planner can start now. ` +
+          `When ${id} does not need it any more: goal_status, state "active", thread "${id}", after ["${NONE}"].`,
+      );
+    }
+    this.#mustBeFree(id, folder);
+    const places = thread.places ?? [];
+    // A single goal may go from one repository to the next, as before there were threads.
+    if (!places.length || this.open.length < 2 || places.some((place) => overlap(place.folder, folder))) return;
+    throw new Error(
+      `${id} works in ${places.map((place) => place.folder).join(", ")}, and with several open threads each one has one place. Start its agents there, ` +
+        `or open a thread for the part in ${folder}, with after when it needs the other one.`,
+    );
+  }
+
+  /**
+   * Remembers where a thread writes, and for which thread a branch is that the commander made.
+   *
+   * @param id - the thread; nothing happens unless it is open
+   * @param place - the folder with its branch
+   * @param data - the folder with the git data of the repository; missing without git
+   */
+  // TEST:threads.test.ts[places, branches]
+  claim(id: string, place: Place, data?: string): void {
+    const thread = this.find(id);
+    if (thread?.state !== "open") return;
+    const places = [...(thread.places ?? []).filter(({ folder }) => folder !== place.folder), place];
+    const bases = this.#state.bases?.map((each) => {
+      const free = !each.thread || this.find(each.thread)?.ended !== undefined || !this.find(each.thread);
+      return free && each.data === data && each.branch === place.branch ? { ...each, thread: id } : each;
+    });
+    this.#save({ ...this.#state, threads: this.#state.threads.map((each) => (each.id === id ? { ...thread, places } : each)), ...(bases ? { bases } : {}) });
+  }
+
+  /**
+   * Forgets a folder that was removed, so that a new one with its name is free.
+   *
+   * @param folder - the folder
+   */
+  // TEST:threads.test.ts[places]
+  leave(folder: string): void {
+    if (!this.#state.threads.some(({ places }) => places?.some((place) => place.folder === folder))) return;
+    const threads = this.#state.threads.map((each) => (each.places ? { ...each, places: each.places.filter((place) => place.folder !== folder) } : each));
+    this.#save({ ...this.#state, threads });
+  }
+
+  /**
+   * Remembers a branch that the commander made.
+   *
+   * @param made - the branch and what it started from
+   */
+  // TEST:threads.test.ts[branches], extension.test.ts[threads: a branch]
+  made(made: MadeBranch): void {
+    const others = (this.#state.bases ?? []).filter(({ data, branch }) => data !== made.data || branch !== made.branch);
+    this.#save({ ...this.#state, bases: [...others, made] });
+  }
+
+  /**
+   * Finds the other thread that a branch was made for, when that one is not over.
+   *
+   * @param id - the thread that wants to write on it
+   * @param data - the folder with the git data of the repository
+   * @param branch - the branch
+   * @returns the other thread, or nothing when the branch is free or was not made by the commander
+   */
+  // TEST:threads.test.ts[branches]
+  madeFor(id: string, data: string, branch: string): Thread | undefined {
+    const thread = this.find(this.#state.bases?.find((each) => each.data === data && each.branch === branch)?.thread);
+    return thread && thread.id !== id && !thread.ended ? thread : undefined;
   }
 
   /**
@@ -237,6 +378,37 @@ export class Threads {
     return thread;
   }
 
+  /** Makes sure that no other open thread writes in a folder, in a submodule of it or in the project around it. */
+  #mustBeFree(id: string, folder: string): void {
+    const other = this.open.find((each) => each.id !== id && each.places?.some((place) => overlap(place.folder, folder)));
+    if (!other) return;
+    throw new Error(
+      `${nameThreads([other])} is open and has ${other.places!.find((place) => overlap(place.folder, folder))!.folder}. Give ${id} another place ` +
+        `(a submodule beside it, or worktree_add), let it wait (goal_status with after ["${other.id}"]), or finish or park ${other.id} first.`,
+    );
+  }
+
+  /** Checks what a thread is to wait for. `self` is that thread, when it is there already. */
+  #order(after: string[], self?: string): string[] {
+    const ids = [...new Set(after.filter((id) => id !== NONE))];
+    for (const id of ids) this.#known(id);
+    /** Finds the way from a thread to `self` along what each one waits for. */
+    const way = (id: string, seen: string[]): string[] | undefined => {
+      if (id === self) return [...seen, id];
+      if (seen.includes(id)) return undefined;
+      for (const next of this.find(id)?.after ?? []) {
+        const found = way(next, [...seen, id]);
+        if (found) return found;
+      }
+      return undefined;
+    };
+    for (const id of self ? ids : []) {
+      const circle = way(id, []);
+      if (circle) throw new Error(`These threads would wait for each other: ${[self, ...circle].join(" after ")}.`);
+    }
+    return ids;
+  }
+
   /** Says which threads can be named. */
   #choice(): string {
     const { open } = this;
@@ -258,11 +430,11 @@ export class Threads {
     return open[0];
   }
 
-  /** Opens a thread with the next id. */
-  #add(goal: string, since: number): Thread {
+  /** Opens a thread with the next id; `order` has what it waits for. */
+  #add(goal: string, since: number, order?: Pick<Thread, "after">): Thread {
     const last = this.#state.last + 1;
-    const thread: Thread = { id: `t${last}`, goal, state: "open", since };
-    this.#save({ last, threads: [...this.#state.threads, thread] });
+    const thread: Thread = { id: `t${last}`, goal, state: "open", since, ...order };
+    this.#save({ ...this.#state, last, threads: [...this.#state.threads, thread] });
     return thread;
   }
 
@@ -287,10 +459,14 @@ export class Threads {
       const goal = storedLine(each?.goal);
       if (!each || !numberOf(each.id) || !goal || typeof each.since !== "number") return [];
       const { id, since, state } = each as Thread;
-      if (state === "open" || state === "parked") return [{ id, goal, state, since }];
-      if (state === "done" || state === "dropped") return [{ id, goal, state, since, ended: typeof each.ended === "number" ? each.ended : since }];
+      const after = Array.isArray(each.after) ? each.after.filter(numberOf) : [];
+      const places = Array.isArray(each.places) ? each.places.filter((place) => typeof place?.folder === "string") : [];
+      const more = { ...(after.length ? { after } : {}), ...(places.length ? { places } : {}) };
+      if (state === "open" || state === "parked") return [{ id, goal, state, since, ...more }];
+      if (state === "done" || state === "dropped") return [{ id, goal, state, since, ended: typeof each.ended === "number" ? each.ended : since, ...more }];
       return [];
     });
+    const bases = (Array.isArray(raw?.bases) ? raw.bases : []).filter((each) => typeof each?.data === "string" && typeof each.branch === "string");
     if (existsSync(this.#file) && (!Array.isArray(raw?.threads) || threads.length < raw.threads.length)) {
       this.#lost = `${this.#file}.broken`;
       try {
@@ -301,7 +477,7 @@ export class Threads {
       }
     }
     const last = Number.isSafeInteger(raw?.last) ? raw!.last! : this.#lastUsed();
-    return { last: Math.max(0, last, ...threads.map(({ id }) => numberOf(id))), threads };
+    return { last: Math.max(0, last, ...threads.map(({ id }) => numberOf(id))), threads, ...(bases.length ? { bases } : {}) };
   }
 
   /** Finds the highest number in the instructions of the agents. Only they know the ids once the file is lost. */

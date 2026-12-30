@@ -57,6 +57,21 @@ test("read: what is missing is filled in, and a mistake is named", (t) => {
   for (const seconds of [0, 1.5, "60", 86_401]) assert.throws(() => read({ unattended: { form: { seconds } } }), /whole number from 1/, String(seconds));
 });
 
+test("writing: the number of threads that write is read when it is there, and stays when something else is written", (t) => {
+  const file = place(t);
+  writeSettings(file, { limits: { agents: 4 } });
+  assert.equal(readSettings(file).writing, undefined);
+  // What a newer version may have put there is no mistake.
+  writeFileSync(file, JSON.stringify({ limits: { agents: 4 }, threads: { writing: 4, later: true } }));
+  assert.equal(readSettings(file).writing, 4);
+  assert.equal(writeSettings(file, { limits: { minutes: 5 } }).writing, 4);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).threads, { writing: 4, later: true });
+  for (const writing of [0, 1.5, "3", null]) {
+    writeFileSync(file, JSON.stringify({ threads: { writing } }));
+    assert.throws(() => readSettings(file), /"writing" in "threads" has to be a whole number from 1/, String(writing));
+  }
+});
+
 test("unattended: each kind of question has its own switch and time, and the time stays while it is off", (t) => {
   const file = place(t);
   assert.deepEqual(writeSettings(file, { unattended: { form: { on: true } } }).unattended, {

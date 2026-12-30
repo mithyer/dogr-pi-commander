@@ -33,6 +33,16 @@ test("listed: a long list says how much is left out", () => {
   assert.equal(listed(Array.from({ length: 42 }, (_, i) => `f${i}`)).at(-1), "- and 2 more");
 });
 
+test("local branch: only a branch of this repository counts as what a new one started from", async (t) => {
+  const { scope, folder, git } = await withRemote(t);
+  assert.equal(await scope.localBranch(folder), "main");
+  assert.equal(await scope.localBranch(folder, "main"), "main");
+  git("tag", "v1");
+  for (const base of ["origin/main", "v1", git("rev-parse", "HEAD"), "none"]) assert.equal(await scope.localBranch(folder, base), undefined, base);
+  git("switch", "-q", "--detach");
+  assert.equal(await scope.localBranch(folder), undefined);
+});
+
 test("commit: only the named files, only after a yes, and only what was there when it was asked", async (t) => {
   const { call, git, folder, user, ctx, asked, texts, start } = await withRemote(t);
   writeFileSync(join(folder, "a.txt"), "two\n");

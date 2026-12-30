@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { FollowUp } from "../src/followup.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
-import { type Meant, Threads } from "../src/threads.ts";
+import { type Meant, NEW, NONE, Threads } from "../src/threads.ts";
 
 /** A state folder of its own, with ways to open the ledger as a new commander does. */
 function scratch(t: TestContext) {
@@ -117,6 +117,73 @@ test("broken: threads that cannot be read are said to be missing, and the file i
     assert.equal(readFileSync(threads.lost!, "utf8"), text);
   }
   assert.equal(open().lost, undefined);
+});
+
+test("order: a thread waits until those before it are over, never in a circle, and that survives a restart", (t) => {
+  const { open } = scratch(t);
+  const threads = open();
+  threads.activate("one");
+  threads.activate("two", NEW, 1, ["t1"]);
+  threads.activate("three", NEW, 1, ["t2"]);
+  const waits = (id: string) => open().waitsFor(open().find(id)!).map((each) => each.id);
+  assert.deepEqual([waits("t1"), waits("t2"), waits("t3")], [[], ["t1"], ["t2"]]);
+  assert.throws(() => threads.activate("one", "t1", 1, ["t3"]), /t1 after t3 after t2 after t1/);
+  assert.throws(() => threads.activate("one", "t1", 1, ["t1"]), /t1 after t1/);
+  assert.throws(() => threads.activate("one", "t1", 1, ["t9"]), /There is no thread "t9"/);
+  assert.throws(() => threads.mayWrite("t2", "/a"), /t2 waits for t1 .*which is open/);
+  threads.mayWrite("t2", "/a", false);
+  threads.activate("two again", "t2");
+  assert.deepEqual(waits("t2"), ["t1"], "left out, the order stays");
+  threads.close("parked", "t1");
+  assert.throws(() => threads.mayWrite("t2", "/a"), /which is parked/);
+  threads.close("dropped", "t1");
+  threads.mayWrite("t2", "/a");
+  assert.deepEqual(threads.waiting("t1").map(({ id }) => id), ["t2"]);
+  threads.activate("three", "t3", 1, [NONE]);
+  assert.deepEqual(waits("t3"), []);
+});
+
+test("places: one open thread for each, submodules and the project around them are one, and a single goal is free", (t) => {
+  const { open } = scratch(t);
+  const threads = open();
+  threads.activate("one");
+  threads.mayWrite("t1", "/repo/a");
+  threads.claim("t1", { folder: "/repo/a", branch: "main" });
+  threads.mayWrite("t1", "/repo/b");
+  threads.activate("two", NEW);
+  assert.throws(() => threads.mayWrite("t1", "/repo/b"), /t1 works in \/repo\/a/);
+  threads.mayWrite("t1", "/repo/a");
+  assert.throws(() => threads.mayWrite("t2", "/repo"), /t1 \("one"\) is open and has \/repo\/a/);
+  threads.mayWrite("t2", "/repo/b");
+  threads.claim("t2", { folder: "/repo/b" });
+  assert.deepEqual(open().find("t1")!.places, [{ folder: "/repo/a", branch: "main" }]);
+  threads.close("parked", "t1");
+  threads.mayWrite("t1", "/repo/b");
+  threads.claim("t1", { folder: "/repo/b" });
+  assert.equal(threads.find("t1")!.places!.length, 1, "only an open one takes a place");
+  threads.claim("t2", { folder: "/repo/a" });
+  assert.throws(() => threads.activate(undefined, "t1"), /t2 \("two"\) is open and has \/repo\/a/);
+  threads.leave("/repo/a");
+  assert.equal(threads.activate(undefined, "t1").state, "open");
+});
+
+test("branches: one belongs to the first thread that writes on it until that is over", (t) => {
+  const { open } = scratch(t);
+  const threads = open();
+  threads.made({ data: "/repo/.git", branch: "side", base: "main" });
+  threads.activate("one");
+  threads.activate("two", NEW);
+  assert.equal(threads.madeFor("t2", "/repo/.git", "side"), undefined, "nobody wrote there");
+  threads.claim("t1", { folder: "/repo", branch: "side" }, "/repo/.git");
+  threads.claim("t2", { folder: "/other", branch: "side" }, "/other/.git");
+  threads.close("parked", "t1");
+  assert.equal(open().madeFor("t2", "/repo/.git", "side")?.id, "t1");
+  assert.equal(threads.madeFor("t1", "/repo/.git", "side"), undefined);
+  assert.equal(threads.madeFor("t2", "/repo/.git", "main"), undefined, "not made by the commander");
+  threads.close("done", "t1");
+  assert.equal(threads.madeFor("t2", "/repo/.git", "side"), undefined);
+  threads.claim("t2", { folder: "/repo", branch: "side" }, "/repo/.git");
+  assert.equal(open().madeFor("t1", "/repo/.git", "side")?.id, "t2");
 });
 
 test("which: each line of the rule", (t) => {

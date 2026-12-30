@@ -13,7 +13,7 @@ import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { PRESET_VAR, choosePreset } from "../src/preset.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { OURS, aloneText } from "../src/unattended.ts";
-import { readSettings, writeSettings } from "../src/roles.ts";
+import { readSettings, settingsFile, writeSettings } from "../src/roles.ts";
 import { repository, submodule, until } from "./fixture.ts";
 import { inSpace, load } from "./space.ts";
 import { agent as answered, lines, session, user } from "./sessions.ts";
@@ -1472,8 +1472,12 @@ test("threads: a correction is held back by what another agent left for another 
   await call("goal_status", { state: "active", summary: "two", thread: "new" });
   assert.match(await start("coder", "report", { thread: "t1" }), /^Started coder c1/);
   await rests(c1, 1);
+  // One folder has one open thread, so they take turns there.
+  await call("goal_status", { state: "parked", thread: "t1" });
   assert.match(await start("coder", "report", { thread: "t2", fresh: "made-up" }), /^Started coder c2/);
   await rests(c2, 1);
+  await call("goal_status", { state: "parked", thread: "t2" });
+  await call("goal_status", { state: "active", thread: "t1" });
   wrote(c1, folder, "own.txt");
   writeFileSync(join(folder, "mine.txt"), "mine\n");
   assert.match(await call("agent_send", { task: "c1", instruction: "report" }), /^Sent to c1/);
@@ -1550,8 +1554,13 @@ test("threads: what waits in one is not lost when an agent goes to another", asy
   await rests(c1, 2);
   assert.equal(await standing(), "change to decide");
   await assert.rejects(call("agent_send", { task: "d1", instruction: "report", thread: "none" }), /A change of c1 still waits for a check, and this would count as one/);
+  // One folder has one open thread, so they take turns there.
+  await call("goal_status", { state: "active", summary: "three", thread: "new" });
+  await call("goal_status", { state: "parked", thread: "t1" });
   await call("agent_send", { task: "d1", instruction: "report", thread: "t2" });
   await rests(d1, 2);
+  await call("goal_status", { state: "parked", thread: "t2" });
+  await call("goal_status", { state: "active", thread: "t1" });
   assert.equal(await standing(), "change to decide", "d1 looked at something else");
   // Its report on that does not count either, once it is gone.
   await call("agent_stop", { task: "d1", how: "end", why: "x" });
@@ -1562,12 +1571,138 @@ test("threads: what waits in one is not lost when an agent goes to another", asy
   c1.note({ kind: "report", report: { outcome: "question", summary: "made up", question: "Which one?" } as any, at: Date.now() });
   c1.note({ kind: "rest", why: "report", at: Date.now() });
   assert.equal(await standing(), "asks");
-  await assert.rejects(call("agent_send", { task: "c1", instruction: "report", thread: "t2" }), /c1 asked something for t1\. Answer it there first/);
+  await assert.rejects(call("agent_send", { task: "c1", instruction: "report", thread: "t3" }), /c1 asked something for t1\. Answer it there first/);
   await call("agent_send", { task: "c1", instruction: "report" });
   await rests(c1, 3);
   c1.note({ ...c1.notes().find((note) => note.kind === "started")!, session });
   await call("agent_stop", { task: "c1", how: "end", why: "x" });
-  await assert.rejects(call("agent_reopen", { task: "c1", instruction: "report", title: "", thread: "t2" }), /A change of c1 for t1 still waits/);
+  await assert.rejects(call("agent_reopen", { task: "c1", instruction: "report", title: "", thread: "t3" }), /A change of c1 for t1 still waits/);
+});
+
+test("threads: order holds back a coder until the thread before it is over, and says who can go on then", async (t) => {
+  const { start, call, sent, handlers, ctx, r, scope } = await inSpace(t, { limits: { agents: 5 } });
+  const reminders = () => sent.filter((line) => line.includes("still open"));
+  await call("goal_status", { state: "active", summary: "one" });
+  assert.equal(
+    await call("goal_status", { state: "active", summary: "two", thread: "new", after: ["t1"] }),
+    'Active goal recorded as t2: two. It waits for t1 ("one"): no coder starts for it before. Also open: t1 ("one").',
+  );
+  await call("goal_status", { state: "active", summary: "three", thread: "new", after: ["t1", "t2", ""] });
+  await assert.rejects(call("goal_status", { state: "active", summary: "one", thread: "t1", after: ["t3"] }), /would wait for each other: t1 after t3 after t1/);
+  await assert.rejects(call("goal_status", { state: "done", thread: "t1", after: ["t2"] }), /after goes with state "active" only/);
+  assert.match(await call("space_status"), /"thread":"t3","goal":"three","standing":"waits for t1, t2"/);
+  await assert.rejects(start("coder", "report", { thread: "t2" }), /t2 waits for t1 \("one"\), which is open/);
+  await assert.rejects(start("debugger", "report", { thread: "t2" }), /t2 waits for t1/);
+  assert.match(await start("planner", "report", { thread: "t2" }), /^Started planner p1/);
+  await rests(taskOf(r.env, scope.key, "p1"), 1);
+  // A check of the plan is about work that is there.
+  assert.match(await start("debugger", "report", { checks: "p1" }), /^Started debugger d1/);
+  await rests(taskOf(r.env, scope.key, "d1"), 1);
+  await until(() => sent.some((line) => line.includes("debugger d1 handed in a report")));
+
+  await handlers.get("agent_settled")!({}, ctx);
+  assert.match(reminders()[0]!, /Your active goal is still open \("one"\)/, "only what can go on");
+  assert.match(await call("goal_status", { state: "parked", thread: "t1" }), /Still waiting for it: t2 \("two"\), t3 \("three"\)/);
+  await handlers.get("agent_settled")!({}, ctx);
+  assert.equal(reminders().length, 1, "all of them wait");
+  await assert.rejects(start("coder", "report", { thread: "t2" }), /which is parked/);
+  assert.match(await call("goal_status", { state: "done", thread: "t1" }), /can go on now: t2 \("two"\); start from a branch that has the result of t1\. t3 \("three"\) came after it and still waits for t2/);
+  assert.match(await start("coder", "report", { thread: "t2" }), /^Started coder c1/);
+  assert.match(await call("goal_status", { state: "dropped", thread: "t2" }), /can go on now: t3 \("three"\); t2 was given up, so look first/);
+});
+
+test("threads: a second goal gets no agent that writes where the first one works, until that one is parked", async (t) => {
+  const { start, call, r, scope, ctx } = await inSpace(t, { limits: { agents: 5 } });
+  const { folder } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  const [c1, c2] = ["c1", "c2"].map((id) => taskOf(r.env, scope.key, id)) as [TaskFolder, TaskFolder];
+  await call("goal_status", { state: "active", summary: "one" });
+  await start("coder", "report");
+  await rests(c1, 1);
+  await call("review_skip", { task: "c1", reason: "made up" }).catch(() => undefined);
+  await call("goal_status", { state: "active", summary: "two", thread: "new" });
+  const taken = /t1 \("one"\) is open and has .*repo\. Give t2 another place/;
+  await assert.rejects(start("coder", "report", { thread: "t2", fresh: "made up" }), taken);
+  await assert.rejects(call("agent_send", { task: "c1", instruction: "report", thread: "t2" }), taken);
+  await call("worktree_add", { branch: "side" });
+  assert.match(await start("coder", "report", { thread: "t2", worktree: "side" }), /^Started coder c2/);
+  await rests(c2, 1);
+  assert.match(await call("space_status"), /Their places, one open thread for each: \{"t1":\["[^"]*repo on main"\],"t2":\["[^"]*side on side"\]\}/);
+  // With several open threads each one stays in its place.
+  await call("goal_status", { state: "parked", thread: "t1" });
+  await call("goal_status", { state: "active", summary: "three", thread: "new" });
+  await assert.rejects(start("coder", "report", { thread: "t2", fresh: "made up" }), /t2 works in .*side, and with several open threads each one has one place/);
+  assert.match(await start("coder", "report", { thread: "t3", fresh: "made up" }), /^Started coder c3/);
+  await assert.rejects(call("goal_status", { state: "active", thread: "t1" }), /t3 \("three"\) is open and has/);
+  assert.match(await call("space_status"), /Parked threads[^\n]*\n\{"thread":"t1"/, "it stays parked");
+  await call("goal_status", { state: "dropped", thread: "t3" });
+  assert.match(await call("goal_status", { state: "active", thread: "t1" }), /^Active goal recorded as t1/);
+});
+
+test("threads: a branch made for one thread gets no coder of another one before the first is over", async (t) => {
+  const { start, call, r, scope, ctx } = await inSpace(t, { limits: { agents: 5 } });
+  const { folder, git } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  await call("goal_status", { state: "active", summary: "one" });
+  await call("branch_add", { branch: "feat/one", why: "x" });
+  await start("coder", "report");
+  await rests(taskOf(r.env, scope.key, "c1"), 1);
+  const { bases } = JSON.parse(readFileSync(join(tasksPlace(r.env, scope.key), "threads.json"), "utf8"));
+  assert.deepEqual([bases.length, bases[0].branch, bases[0].base, bases[0].thread], [1, "feat/one", "main", "t1"]);
+  await call("goal_status", { state: "parked", thread: "t1" });
+  await call("goal_status", { state: "active", summary: "two" });
+  await assert.rejects(start("coder", "report", { fresh: "made up" }), /The branch feat\/one in .* was made for t1 \("one"\), which is parked\. Switch the branch first/);
+  git("switch", "-q", "main");
+  assert.match(await start("coder", "report", { fresh: "made up" }), /^Started coder c2/);
+  await rests(taskOf(r.env, scope.key, "c2"), 1);
+  git("switch", "-q", "feat/one");
+  await call("goal_status", { state: "done", thread: "t1" });
+  assert.match(await start("coder", "report", { fresh: "made up" }), /^Started coder c3/);
+});
+
+test("threads: no more than three write at once unless the user set another number", async (t) => {
+  const { start, call, ctx } = await inSpace(t, { limits: { agents: 5 } });
+  const { folder } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  for (const at of [1, 2, 3, 4]) {
+    await call("goal_status", { state: "active", summary: `goal ${at}`, thread: "new" });
+    await call("worktree_add", { branch: `b${at}` });
+  }
+  const go = (at: number, role = "coder") => start(role, "work", { thread: `t${at}`, worktree: `b${at}` });
+  for (const at of [1, 2, 3]) assert.match(await go(at), /^Started coder/);
+  await assert.rejects(go(4), /3 threads have a coder or debugger at work \(t1, t2, t3\), and 3 may at once/);
+  assert.match(await go(4, "planner"), /^Started planner/);
+  const file = settingsFile(process.env);
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), threads: { writing: 4 } }));
+  assert.match(await go(4), /^Started coder c4/);
+});
+
+test("threads: files that two of them changed are named once in the news", async (t) => {
+  const { start, call, sent, r, scope, ctx } = await inSpace(t, { limits: { agents: 5 } });
+  const { folder } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  await call("goal_status", { state: "active", summary: "one" });
+  await call("goal_status", { state: "active", summary: "two", thread: "new" });
+  await call("worktree_add", { branch: "side" });
+  await start("coder", "work", { thread: "t1" });
+  await start("coder", "work", { thread: "t2", worktree: "side" });
+  /** Notes a run that changed files and ends with a report. */
+  const ends = async (id: string, files: string[]) => {
+    const task = taskOf(r.env, scope.key, id);
+    const told = sent.filter((line) => line.includes(`coder ${id} handed in`)).length;
+    task.note({ kind: "before", tree: "a", at: Date.now() });
+    task.note({ kind: "after", tree: "b", files, at: Date.now() });
+    task.note({ kind: "report", report: { outcome: "done", summary: "made up" }, at: Date.now() });
+    task.note({ kind: "rest", why: "report", at: Date.now() });
+    await until(() => sent.filter((line) => line.includes(`coder ${id} handed in`)).length > told);
+    return sent.findLast((line) => line.includes(`coder ${id} handed in`))!;
+  };
+  assert.doesNotMatch(await ends("c1", ["src/a.ts", "src/b.ts", "odd name"]), /changed the same files/);
+  const line = await ends("c2", ["src/b.ts", "src/c.ts", "odd name"]);
+  assert.match(line, /Another open thread changed the same files: src\/b\.ts \(t1\), 1 more file\(s\)\./);
+  assert.doesNotMatch(line, /odd name \(t1\)/);
+  await call("agent_send", { task: "c1", instruction: "work" });
+  assert.doesNotMatch(await ends("c1", ["src/b.ts"]), /changed the same files/, "told once");
 });
 
 test("threads: an empty name counts as left out, and a wake-up of another thread is named when there is nothing to cancel", async (t) => {

@@ -353,6 +353,19 @@ export class SpaceScope {
   }
 
   /**
+   * Finds the local branch from which a new branch starts. The command is fixed and only reads.
+   *
+   * @param folder - a folder in the repository
+   * @param base - what the new branch starts from; what is checked out when left out
+   * @returns the name of the branch, or undefined for a commit, a tag, a remote branch, or when no branch is checked out
+   */
+  // TEST:git.test.ts[local branch]
+  async localBranch(folder: string, base?: string): Promise<string | undefined> {
+    const { code, stdout } = await this.#git(folder, ["rev-parse", "--symbolic-full-name", base === undefined ? "HEAD" : refName(base)]);
+    return code === 0 ? /^refs\/heads\/(\S+)$/.exec(stdout.trim())?.[1] : undefined;
+  }
+
+  /**
    * Finds the submodules in a folder that are checked out. The command is fixed and only reads.
    *
    * @param folder - the folder

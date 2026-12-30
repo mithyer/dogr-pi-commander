@@ -24,7 +24,7 @@ import { ALWAYS, FAILURES, NO, NOT_READ, OURS, SESSION, type VERBS, YES, changeB
 import { PLAIN_NAME } from "../src/review.ts";
 import { isAntigravity } from "../src/antigravity.ts";
 import { PRESET_VAR, chosenPreset } from "../src/preset.ts";
-import { ALL_ROUNDS, type Choice, ROLES, type Role, type Settings, isModelName, modelsSet, orderFor, readSettings, settingsFile, settingsText, troubleOf, writeSettings } from "../src/roles.ts";
+import { ALL_ROUNDS, type Choice, ROLES, type Role, type Settings, isModelName, modelsSet, orderFor, readSettings, settingsFile, settingsText, troubleOf, WRITING, writeSettings } from "../src/roles.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
 import { differences, snapshot } from "../src/snapshot.ts";
 import { tasksPlace } from "../src/tasks.ts";
@@ -367,8 +367,37 @@ export function remindThreads(threads: Pick<Thread, "id" | "goal">[]): string {
   );
 }
 
-/** How a thread stands, from what its agents do; `idle` when none of them does or needs anything. */
-type Standing = "asks" | "working" | "change to decide" | "idle";
+/** How a thread stands, from what its agents do; `idle` when none of them does or needs anything, and nothing has to be over before it. */
+type Standing = "asks" | "working" | "change to decide" | "idle" | `waits for ${string}`;
+
+/**
+ * Says what the end of a thread, or its rest, means for the open threads that were to come after it.
+ *
+ * @param threads - the threads of the space
+ * @param over - the thread that ended or was parked
+ * @returns the sentences, each with a space in front; empty when nothing waited for it
+ */
+// TEST:extension.test.ts[threads: order]
+function nextUp(threads: Threads, { id, state }: Thread): string {
+  const waiting = threads.waiting(id);
+  if (!waiting.length) return "";
+  if (state === "parked") return ` Still waiting for it: ${nameThreads(waiting)}.`;
+  const free = waiting.filter((each) => !threads.waitsFor(each).length);
+  const others = waiting.filter((each) => !free.includes(each));
+  const how = state === "dropped" ? `${id} was given up, so look first whether that still makes sense without it` : `start from a branch that has the result of ${id}`;
+  return [
+    ...(free.length ? [` Waited for it and can go on now: ${nameThreads(free)}; ${how}.`] : []),
+    ...others.map((each) => ` ${nameThreads([each])} came after it and still waits for ${threads.waitsFor(each).map((one) => one.id).join(", ")}.`),
+  ].join("");
+}
+
+/** Writes in one line where threads write; no line before the first of them has an agent that does. */
+function placesText(threads: Thread[]): string[] {
+  const known = threads.flatMap(({ id, places = [] }): [string, string[]][] =>
+    places.length ? [[id, places.map(({ folder, branch }) => (branch ? `${folder} on ${branch}` : folder))]] : [],
+  );
+  return known.length ? [`Their places, one open thread for each: ${JSON.stringify(Object.fromEntries(known))}`] : [];
+}
 
 /**
  * Writes the threads for the model. A single open one is the active goal, as it was before there were several.
@@ -381,9 +410,10 @@ type Standing = "asks" | "working" | "change to decide" | "idle";
 export function describeThreads(open: (Thread & { standing: Standing; agents: string[] })[], parked: Thread[]): string[] {
   const [only] = open;
   return [
-    ...(open.length === 1 ? [`Active goal: ${only!.goal} (thread ${only!.id})`] : []),
+    ...(open.length === 1 ? [`Active goal: ${only!.goal} (thread ${only!.id}${only!.standing.startsWith("waits") ? `, ${only!.standing}` : ""})`] : []),
     ...(open.length > 1 ? ["Open threads:", ...open.map(({ id, goal, standing, agents }) => JSON.stringify({ thread: id, goal, standing, ...(agents.length ? { agents } : {}) }))] : []),
     ...(parked.length ? ["Parked threads, which nobody goes on with; goal_status takes one up again or ends it:", ...parked.map(({ id, goal }) => JSON.stringify({ thread: id, goal }))] : []),
+    ...(open.length + parked.length > 1 ? placesText([...open, ...parked]) : []),
   ];
 }
 
@@ -425,13 +455,31 @@ function hasOpenForm(branch: readonly unknown[]): boolean {
  *
  * @param news - the news
  * @param thread - the thread of the agent, when it has to be told from others. Its goal is a text of the commander's own model
+ * @param shared - the files it changed that other open threads changed as well, with those threads
  * @returns the line
  */
-// TEST:extension.test.ts[tell, threads: two goals]
-export function tell(news: News, thread?: Thread): string {
+// TEST:extension.test.ts[tell, threads: two goals, threads: files]
+export function tell(news: News, thread?: Thread, shared: Shared[] = []): string {
   const line = lineOf(news);
-  return thread ? `${line} It works for thread ${nameThreads([thread])}${thread.state === "open" ? "" : `, which is ${thread.state}`}.` : line;
+  const whose = thread ? ` It works for thread ${nameThreads([thread])}${thread.state === "open" ? "" : `, which is ${thread.state}`}.` : "";
+  if (!shared.length) return `${line}${whose}`;
+  // Only plain names of files stand in a line to the model.
+  const names = shared.filter(({ file }) => PLAIN_NAME.test(file)).slice(0, SHARED_NAMED).map(({ file, threads }) => `${file} (${threads.join(", ")})`);
+  const rest = shared.length - names.length;
+  const files = [...names, ...(rest ? [`${rest} ${names.length ? "more " : ""}file(s)`] : [])].join(", ");
+  return `${line}${whose} Another open thread changed the same files: ${files}. Whichever is merged second has to be checked again together with the first.`;
 }
+
+/** A file that several open threads changed. */
+interface Shared {
+  /** The file, from the top of the repository. */
+  file: string;
+  /** The other threads that changed it. */
+  threads: string[];
+}
+
+/** The most files that a line names which several threads changed. */
+const SHARED_NAMED = 5;
 
 /** Writes the piece of news itself, see {@link tell}. */
 function lineOf({ agent, outcome, late, questions, unchecked, discarded, touched, undecided, wrote }: News): string {
@@ -689,6 +737,89 @@ export default function commander(pi: ExtensionAPI): void {
     return true;
   };
 
+  /** The git data folder of each folder that a thread writes in; checkouts with the same one belong to one repository. */
+  const repositories = new Map<string, string | undefined>();
+  /** The files shared by two threads that the model was told of. Only in memory: a new commander says it once more. */
+  const toldShared = new Set<string>();
+
+  /**
+   * Finds the repositories of the folders that threads write in, so that `look` can compare their files without waiting for git. With
+   * one open thread there is nothing to compare.
+   */
+  const learnRepositories = async ({ scope, threads }: Parts): Promise<void> => {
+    if (threads.open.length < 2) return;
+    for (const { folder } of threads.open.flatMap(({ places = [] }) => places)) {
+      if (!repositories.has(folder)) repositories.set(folder, (await scope.repository(folder).catch(() => undefined))?.data);
+    }
+  };
+
+  /**
+   * Finds the files that an agent and another open thread both changed in one repository. Each is told once for the same two threads.
+   *
+   * @param parts - the agents and the threads
+   * @param agent - an agent that came to rest
+   * @returns the files that were not told yet
+   */
+  // TEST:extension.test.ts[threads: files]
+  const sharedFiles = ({ crew, threads }: Parts, agent: AgentFacts): Shared[] => {
+    const data = repositories.get(agent.folder);
+    const others = new Set(threads.open.flatMap(({ id }) => (id === agent.thread ? [] : [id])));
+    if (!data || !agent.thread || !others.size || agent.state === "working") return [];
+    const runs = crew.changedFor();
+    const own = new Set(runs.filter(({ task, thread }) => task === agent.task && thread === agent.thread).flatMap(({ files }) => files));
+    const found = new Map<string, Set<string>>();
+    for (const { thread, folder, files } of runs) {
+      if (!others.has(thread) || repositories.get(folder) !== data) continue;
+      for (const file of files) {
+        const key = `${[agent.thread, thread].sort().join(" ")} ${data}\0${file}`;
+        if (!own.has(file) || toldShared.has(key)) continue;
+        toldShared.add(key);
+        found.set(file, (found.get(file) ?? new Set()).add(thread));
+      }
+    }
+    return [...found].map(([file, by]) => ({ file, threads: [...by] }));
+  };
+
+  /**
+   * Makes sure that a thread may have an agent change files in a folder: in its turn, in a place of its own, on a branch that is not
+   * meant for another one, and beside not too many others. Without a thread, or for a planner, there is nothing to look at.
+   *
+   * @param parts - the space with its agents and threads
+   * @param id - the thread of the instruction, if any
+   * @param agent - the role, the folder, and the task whose work it checks, if any
+   * @throws Error with what to do instead
+   */
+  // TEST:extension.test.ts[threads: order, threads: a second goal, threads: no more than three, threads: a branch]
+  const mayWrite = async ({ scope, crew, threads }: Parts, id: string | undefined, { role, folder, checks }: Pick<AgentFacts, "role" | "folder" | "checks">): Promise<void> => {
+    if (!id || role === "planner") return;
+    threads.mayWrite(id, folder, role === "coder" || !checks);
+    const writing = crew.writing();
+    const most = settingsNow().writing ?? WRITING;
+    if (!writing.includes(id) && writing.length >= most) {
+      throw new Error(
+        `${writing.length} threads have a coder or debugger at work (${writing.join(", ")}), and ${most} may at once. Wait until one of them rests. ` +
+          'Only the user changes this number: "threads": {"writing": ...} in the settings file.',
+      );
+    }
+    if (role !== "coder") return;
+    const branch = (await scope.folderFacts(folder))?.branch;
+    const data = branch === undefined ? undefined : (await scope.repository(folder))?.data;
+    const owner = data === undefined ? undefined : threads.madeFor(id, data, branch!);
+    if (!owner) return;
+    throw new Error(
+      `The branch ${branch} in ${folder} was made for ${nameThreads([owner])}, which is ${owner.state}. Switch the branch first (branch_switch or branch_add). ` +
+        `When this is the same work, go on with ${owner.id} instead, or end it with goal_status.`,
+    );
+  };
+
+  /** Remembers where a thread writes, once an agent has its instruction. */
+  // TEST:extension.test.ts[threads: a second goal, threads: a branch]
+  const claimPlace = async ({ scope, threads }: Parts, id: string | undefined, { role, folder }: Pick<AgentFacts, "role" | "folder">): Promise<void> => {
+    if (!id || role === "planner") return;
+    const branch = (await scope.folderFacts(folder))?.branch;
+    threads.claim(id, { folder, ...(branch ? { branch } : {}) }, (await scope.repository(folder))?.data);
+  };
+
   /** The uncommitted changes the user agreed to leave. */
   const uncommitted = new Uncommitted();
 
@@ -852,7 +983,8 @@ export default function commander(pi: ExtensionAPI): void {
   };
 
   /** Shows the agents in the footer and wakes the model when one of them or a scheduled wake-up needs it. */
-  const look = (name: string, { crew, followup, threads }: Parts, ctx: ExtensionContext, wake: boolean) => {
+  const look = (name: string, all: Parts, ctx: ExtensionContext, wake: boolean) => {
+    const { crew, followup, threads } = all;
     let { minutes } = LATE_WITHOUT_SETTINGS;
     try {
       const { limits, lost, presets } = settingsNow();
@@ -880,7 +1012,7 @@ export default function commander(pi: ExtensionAPI): void {
       // The content is written for the model; the window of the commander words these facts for the user.
       const details = { task: agent.task, role: agent.role, title: agent.title, thread: agent.thread, state: agent.state, outcome, late, question, wake };
       pi.sendMessage(
-        { customType: "agent-news", content: tell(news, toName(threads, agent)), display: true, details },
+        { customType: "agent-news", content: tell(news, toName(threads, agent), questions || late ? [] : sharedFiles(all, agent)), display: true, details },
         wake ? { triggerTurn: true, deliverAs: "followUp" } : {},
       );
     }
@@ -941,6 +1073,7 @@ export default function commander(pi: ExtensionAPI): void {
       try {
         const all = await parts();
         const { scope, crew, threads } = all;
+        await learnRepositories(all);
         if (name === undefined) {
           const found = (await scope.status()).name;
           crew.prune();
@@ -1120,7 +1253,8 @@ export default function commander(pi: ExtensionAPI): void {
       return;
     }
     const { crew, followup, threads } = current;
-    const { open } = threads;
+    // One that waits for another thread has nothing to go on with.
+    const open = threads.open.filter((each) => !threads.waitsFor(each).length);
     if (!open.length || followup.scheduled.length) return;
     if (crew.list().some((agent) => agent.state === "working")) return;
     goalReminded = true;
@@ -1387,6 +1521,7 @@ export default function commander(pi: ExtensionAPI): void {
   const standings = ({ crew, threads }: Parts): (Thread & { standing: Standing; agents: string[] })[] => {
     const all = crew.list();
     return threads.open.map((each) => {
+      const before = threads.waitsFor(each).map(({ id }) => id);
       const agents = all.filter((agent) => agent.thread === each.id && agent.state !== "gone");
       const standing = agents.some(({ asks, outcome }) => asks || outcome === "question")
         ? "asks"
@@ -1394,7 +1529,9 @@ export default function commander(pi: ExtensionAPI): void {
           ? "working"
           : agents.some(({ task }) => crew.report(task).undecided)
             ? "change to decide"
-            : "idle";
+            : before.length
+              ? (`waits for ${before.join(", ")}` as const)
+              : "idle";
       return { ...each, standing, agents: agents.map(({ task }) => task) };
     });
   };
@@ -1526,6 +1663,7 @@ export default function commander(pi: ExtensionAPI): void {
       }
       const meant = parts.threads.which({ named: namedThread(params.thread), role, ...(checked ? { checked } : {}) });
       const { folder, tree, around: project } = await placeOf(parts, params, ctx.cwd);
+      await mayWrite(parts, meant, { role, folder, checks });
       crew.room(role, folder, limits, checks);
       // Said by plain code, because the model forgets who is there. Who judges a debugger's changes is always somebody new.
       const free = checked?.role === "debugger" || params.fresh?.trim() ? [] : crew.free(role, folder, limits, checks);
@@ -1595,6 +1733,7 @@ export default function commander(pi: ExtensionAPI): void {
         ...(git ? { git } : {}),
         ...(meant ? { thread: meant } : {}),
       });
+      await claimPlace(parts, meant, agent);
       wentOn();
       goalReminded = false;
       const where = git ? `on branch ${git.branch ?? "(none)"}` : "in a folder without git, so there will be no commit";
@@ -1628,7 +1767,9 @@ export default function commander(pi: ExtensionAPI): void {
     newBranch,
     async (parts, params, ctx) => {
       const { folder } = await placeOf(parts, { submodule: params.submodule }, ctx.cwd);
+      const base = await parts.scope.localBranch(folder, params.base);
       const tree = await parts.trees.add(folder, params.branch, params.base);
+      parts.threads.made({ data: tree.data, branch: tree.branch, ...(base ? { base } : {}) });
       const changed = (await parts.scope.folderFacts(folder))?.changed ?? 0;
       return [
         `Made the worktree ${tree.folder} with the new branch ${tree.branch}. Start agents in it with the parameter worktree.`,
@@ -1643,7 +1784,11 @@ export default function commander(pi: ExtensionAPI): void {
     "Removes the folder of a worktree you made. The branch and its commits stay. It is refused while a pane is open there or while files " +
       "in it are not committed; ignored files in it are deleted.",
     { branch: { type: "string", description: "The branch the worktree was made for" } },
-    async ({ trees }, params) => `Removed ${(await trees.remove(params.branch)).folder}. The branch ${params.branch} is still there.`,
+    async ({ trees, threads }, params) => {
+      const { folder } = await trees.remove(params.branch);
+      threads.leave(folder);
+      return `Removed ${folder}. The branch ${params.branch} is still there.`;
+    },
   );
 
   tool(
@@ -1663,7 +1808,10 @@ export default function commander(pi: ExtensionAPI): void {
       }
       const held = await settle(parts, folder, ctx, about, "switch");
       if (held) return `Not made: ${held}`;
+      const base = await scope.localBranch(folder, params.base);
       await scope.addBranch(folder, params.branch, params.base);
+      const data = (await scope.repository(folder))?.data;
+      if (data) parts.threads.made({ data, branch: params.branch, ...(base ? { base } : {}) });
       return `${folder} is on the new branch ${params.branch} now. Before it was on ${git.branch ?? "no branch"}${git.commit ? `, at ${git.commit}` : ""}.`;
     },
     ["base", "submodule"],
@@ -1856,6 +2004,8 @@ export default function commander(pi: ExtensionAPI): void {
       crew.canSend(params.task);
       const meant = parts.threads.which({ named: namedThread(params.thread), role: agent.role, present: agent.thread, working: agent.state === "working" });
       mayGoTo(parts, params.task, meant, namedThread(params.thread));
+      // A word to an agent at work starts nothing.
+      if (agent.state !== "working") await mayWrite(parts, meant, agent);
       const about = purpose(`send ${agent.role} ${agent.task} (${agent.title}) a further instruction`, params.plan, params.saw);
       const ask = asking(ctx, about);
       if (!(await mayTouch(crew, agent, ask))) return `Not sent: the user keeps ${agent.task} for now.`;
@@ -1872,6 +2022,7 @@ export default function commander(pi: ExtensionAPI): void {
       const others = othersFor(crew, ctx, agent);
       const models = others && "models" in others ? others : undefined;
       await crew.send(params.task, params.instruction, { gist: params.gist, title: params.title?.trim() || undefined, thread: meant, others: models });
+      if (agent.state !== "working") await claimPlace(parts, meant, agent);
       toAnswer.delete(params.task);
       waitingUser.delete(params.task);
       wentOn();
@@ -1904,6 +2055,7 @@ export default function commander(pi: ExtensionAPI): void {
       const meant = parts.threads.which({ named: namedThread(params.thread), role, present: agent.thread });
       mayGoTo(parts, agent.task, meant, namedThread(params.thread));
       const { folder, tree, around: project } = await placeOf(parts, { checks: params.task }, ctx.cwd);
+      await mayWrite(parts, meant, agent);
       const others = othersFor(crew, ctx, agent, true);
       const set = others && "models" in others ? others : undefined;
       const models = set?.models ?? crew.modelsOf(params.task).models.filter((choice) => usable(ctx, choice));
@@ -1936,6 +2088,7 @@ export default function commander(pi: ExtensionAPI): void {
         ...(params.title ? { title: params.title } : {}),
         ...(meant ? { thread: meant } : {}),
       });
+      await claimPlace(parts, meant, now);
       wentOn();
       goalReminded = false;
       const git = await scope.folderFacts(folder);
@@ -2186,27 +2339,39 @@ export default function commander(pi: ExtensionAPI): void {
     'Tracks the user\'s multi-step goals, each as a thread of its own. Set state "active" with a short summary of what remains for work ' +
       'that spans multiple steps or waits; update it as steps finish; set state "done" once the work is complete or handed back. With one ' +
       `goal leave thread out. An independent goal beside it gets thread "${NEW}": without that, the summary replaces the one of the only open ` +
-      'thread. "parked" puts a thread aside until "active" takes it up again, "dropped" gives it up; its branch and files stay. While a goal ' +
+      'thread. "parked" puts a thread aside until "active" takes it up again, "dropped" gives it up; its branch and files stay. A thread with ' +
+      "after gets no coder until those threads are over. While a goal " +
       "is active, ending a turn with no working agent, no open ask_user form, and no scheduled wake_after reminds you once to continue, " +
       "schedule a wake-up, ask the user, or mark it done.",
     {
       state: { type: "string", enum: ["active", "done", "parked", "dropped"], description: "How the goal stands from now on" },
       summary: { type: "string", description: 'One short sentence naming the goal and what remains. Required when state is "active", except to take up a parked thread as it was' },
       thread: { type: "string", description: `"${NEW}" for a further goal beside an open one, or the id of a thread, for example t1. Needed only when several are open` },
+      after: {
+        type: "array",
+        items: { type: "string" },
+        description: `With state "active": the threads whose result this one needs, or that change the same files, for example ["t1"]. ["${NONE}"] when it needs none any more. Left out, the order stays`,
+      },
     },
     async (parts, params) => {
       const { followup, threads, crew } = parts;
       goalReminded = false;
       const named = namedThread(params.thread);
+      // Models fill in what they leave out with nothing.
+      const after = ((params.after ?? []) as string[]).flatMap((id) => namedThread(id) ?? []);
       /** Says what else is open, once there is more than one thread to think of. */
       const others = (id: string) => {
         const left = threads.open.filter((each) => each.id !== id);
         return left.length ? ` Also open: ${nameThreads(left)}.` : "";
       };
       if (params.state === "active") {
-        const { id, goal } = threads.activate(params.summary, named);
-        return named === undefined ? `Active goal recorded: ${goal}` : `Active goal recorded as ${id}: ${goal}.${others(id)}`;
+        const thread = threads.activate(params.summary, named, Date.now(), after.length ? after : undefined);
+        const { id, goal } = thread;
+        const before = threads.waitsFor(thread);
+        const order = before.length ? ` It waits for ${nameThreads(before)}: no coder starts for it before.` : "";
+        return named === undefined && !after.length ? `Active goal recorded: ${goal}` : `Active goal recorded as ${id}: ${goal}.${order}${others(id)}`;
       }
+      if (after.length) throw new Error('after goes with state "active" only.');
       const over = threads.close(params.state, named);
       if (!over) return "No active goal was set.";
       const { id, state } = over;
@@ -2214,8 +2379,8 @@ export default function commander(pi: ExtensionAPI): void {
       if (state === "done" && named === undefined) return `Marked the goal finished.${woken}`;
       const working = crew.list().filter((agent) => agent.thread === id && agent.state === "working").map(({ task }) => task);
       const still = working.length ? ` Still working for it: ${working.join(", ")}.` : "";
-      return `${nameThreads([over])} is ${state} now.${woken}${still}${others(id)}`;
+      return `${nameThreads([over])} is ${state} now.${woken}${still}${nextUp(threads, over)}${others(id)}`;
     },
-    ["summary", "thread"],
+    ["summary", "thread", "after"],
   );
 }

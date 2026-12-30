@@ -476,7 +476,7 @@ kept outside the repository.
 | `tag_add` | Makes a tag with a message; none is ever moved | `shell exec` with a fixed command | yes |
 | `ask_user` | Opens the form with up to four questions, each with options, what speaks for and against them, and the advice (below) | none | yes |
 | `wake_after` | Schedules a one-shot automatic wake-up (1 to 120 minutes) or cancels the pending one, one for the space and one for each open thread, persisted in `followup.json` outside the repository (section 7) | the space's state folder | yes |
-| `goal_status` | Opens a thread for a multi-step goal, says what remains (`active`), parks it, or ends it (`done`, `dropped`), persisted in `threads.json` outside the repository (section 7) | the space's state folder | yes |
+| `goal_status` | Opens a thread for a multi-step goal, says what remains (`active`) and which threads come before it (`after`), parks it, or ends it (`done`, `dropped`), persisted in `threads.json` outside the repository (section 7) | the space's state folder | yes |
 
 ### Questions of the commander (asked, 2026-12-26)
 
@@ -823,6 +823,8 @@ related: an agent rests with 130,000 to 190,000 tokens, and every further call r
   records of agents all 11 breaks of up to 30 minutes read at least 93% from the cache, and of 15 longer ones 14 read nothing and one 9%.
 - **A debugger is named only for the task it checks**, because the decision about a check is kept with that task.
 - **Who judges the change of a debugger is always new:** it is worth something because it saw nothing of the work before.
+- **A check finds room.** For a debugger with `checks` an agent that is done may be closed although its change still waits for a decision, because
+  that is made from its files. Otherwise undecided coders could take every place and nobody could check them. The checked agent itself stays.
 - **Agents stay open after their work.** When the limit is reached, plain code closes the one that rests longest among those that are
   surely done: it reported `done`, the commander was told, nothing about it waits for a decision or a correction, and the user did not
   type there. When there is none, the start is refused as before. A closed one comes back with `agent_reopen`.
@@ -877,7 +879,7 @@ and `src/threads.ts`, persisted in `followup.json` and `threads.json` next to th
 | Restart and cleanup | Persisted across an update restart (`renewed = true`: a due wake fires on resume). On a cold start (`renewed = false`), an already-expired wake is dropped with a notice without waking the model; a future wake stays scheduled. `/stop`, `/new` and `/resume` clear every wake-up and park the open threads (below). |
 | `goal_status` | Says how a goal stands: `active` (with a short summary), `parked`, `done` or `dropped`, surfaced in `space_status`. Checked once on `agent_settled` (zero periodic LLM polling): if a thread is still open while no agent is working, no `ask_user` form is open, no `wake_after` is scheduled, and the commander is not halted, plain code sends one `[note of dgrm, not a message of the user]` reminder for all open threads. Re-arms after user input, agent news, a fired wake, or a dispatch (`agent_start`/`agent_send`/`agent_reopen`). |
 
-### Threads: several goals side by side (asked, 2026-12-30; the first of five steps is built)
+### Threads: several goals side by side (asked, 2026-12-30; the first two of five steps are built)
 
 Only one goal and one wake-up were kept per space, so a second one silently replaced the first. Now each independent goal is a **thread**: a
 record in `threads.json`, written by the commander of the space alone. It is no process and starts nothing.
@@ -889,13 +891,18 @@ record in `threads.json`, written by the commander of the space alone. It is no 
 | Whose work it is | Each instruction has the thread it is for (`thread` of `Order` in `src/tasks.ts`); that of the last one is the agent's present thread. An agent can so serve one thread after another, and each run tells whose files it changed. |
 | Which thread is meant | `Threads.which`, for `agent_start`, `agent_send` and `agent_reopen`: none when none is open; for a check that of the checked task, and naming another is refused; the present thread of the agent when it is open; the only open one; else the call is refused and names the open ones. `"none"` is for a planner or a debugger. A word to an agent at work stays in the thread of its run. |
 | Another thread for an agent | Not while it works, and not while a change of it waits for a decision or a check, or a question it reported for an answer, in a thread that is open or parked. A debugger can go: an instruction for another thread does not count as a check of the coder it was started for. One for no thread would count, so it is refused while a change of that coder waits in a thread that is not over. The question of an agent that is gone counts, too. |
+| Order | `after` of `goal_status` names the threads that have to be over (`done` or `dropped`, not `parked`) before a thread writes; a circle is refused, `["none"]` takes the order away. Until then a coder is refused, and a debugger that checks nothing; a planner and a check are not. `space_status` says `waits for t1`, such a thread brings no reminder, and the call that ends the thread before it names those that can go on. |
+| Places | The first coder or debugger gives its thread its folder as a place (`places` in `threads.json`, with the branch at the last instruction). No other open thread writes there, in a submodule of it or in the project around it, and a parked one opens again only when its place is free. With several open threads each one stays in its place; a single one may go to another folder, as one goal always could, and then has several. `worktree_remove` frees the place. A debugger that checks a plan counts as well, because it may add checks. |
+| Branches | `worktree_add` and `branch_add` note in `threads.json` (`bases`) which branch they made and from which local branch; the first thread that writes on it has it. A coder of another thread is refused there until that one is over. |
+| How many write | At most three threads have a coder or debugger at work. `"threads": {"writing": 4}` in the settings file changes it, beside `limits`, because an older `dgrm` refuses a limit it does not know. There is no page for it in `/setting`. |
+| The same files | When an agent comes to rest and another open thread changed the same files of the repository, the news says so, once for each file and pair: whichever is merged second has to be checked again. It is only a hint and stops nothing. |
 | Failed rounds | A check that passes in one thread clears no failure of another one that is open or parked. |
 | Uncommitted edits | What an agent left uncommitted for another thread, also one that ended, is put to the user before a coder or debugger starts, is opened again or gets a further instruction (section 7, `sharesThread`), whether or not it changes its thread. Not for a word to an agent at work. Before a further instruction only those changes inside of a submodule are known that an agent working in it made: nothing tells what one in the project around it changed there. Commits inside of submodules count for all, or each folder around one would be asked about. Work without a thread is not told apart. A coder is not told to commit checks that a debugger added for another thread. |
 | `/new`, `/resume`, `/stop` | Open threads are parked and their wake-ups removed; the user reads which ones in one line. Agents, branches and files are still there, so the goals are kept, too. A restart and an update change nothing. |
 | News | A line names the thread and its goal when there is another one to tell it from; `details` has `thread` for every agent that belongs to one. The cards of the agents show it when the agents work for more than one. |
 | Older versions | The goal in `followup.json` becomes `t1` once. An older `dgrm` ignores `threads.json`, `wakes` and the `thread` of an instruction. |
 
-Not built yet: an order between threads and a place for each, landing a branch, and locks for devices and for names that agents share.
+Not built yet: landing a branch (which will use `bases`), and locks for devices and for names that agents share.
 
 ## 8. Safety (proposed)
 

@@ -127,6 +127,11 @@ export interface Settings {
   second: Choice[];
   /** The limits. */
   limits: Limits;
+  /**
+   * How many threads may have a coder or debugger at work at once; missing when the user set nothing, see {@link WRITING}. The file has it as
+   * `"threads": {"writing": 3}`, because an older version that runs beside this one refuses a limit it does not know.
+   */
+  writing?: number;
   /** Which questions are answered when the user does not do it, and after how long. The file has it apart from the limits: an older version
    * that runs beside this one refuses a limit it does not know. */
   unattended: Record<Waiting, Wait>;
@@ -149,6 +154,9 @@ export const ALL_ROUNDS = 2;
 
 /** What counts when the user set nothing. */
 const LIMITS: Limits = { agents: 3, rounds: 3, minutes: 30 };
+
+/** How many threads may write at once when the user set nothing. */
+export const WRITING = 3;
 
 /** What counts when the user set nothing: every question waits. The times are where the settings begin once one is switched on. */
 const UNATTENDED: Settings["unattended"] = { confirmations: { on: false, seconds: 60 }, form: { on: false, seconds: 300 } };
@@ -320,6 +328,13 @@ function checked(found: unknown, place: string, chosen?: string): Settings {
     if (!(name in LIMITS)) throw wrong(`there is no limit "${name}", only ${Object.keys(LIMITS).join(", ")}.`);
     if (!Number.isInteger(value) || value < 1) throw wrong(`the limit "${name}" has to be a whole number from 1.`);
     settings.limits[name as keyof Limits] = value;
+  }
+  const threads = found.threads ?? {};
+  if (!isRecord(threads)) throw wrong('"threads" has to be an object.');
+  // What else stands there may belong to a newer version.
+  if (threads.writing !== undefined) {
+    if (!Number.isInteger(threads.writing) || (threads.writing as number) < 1) throw wrong('"writing" in "threads" has to be a whole number from 1.');
+    settings.writing = threads.writing as number;
   }
   const unattended = found.unattended ?? {};
   if (!isRecord(unattended)) throw wrong('"unattended" has to be an object.');

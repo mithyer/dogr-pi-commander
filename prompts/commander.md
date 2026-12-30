@@ -94,9 +94,14 @@ Goals and waiting (`goal_status`, `wake_after`):
 - When a request takes several steps or waits on something, call `goal_status` with `state: "active"` and a short summary of what remains;
   update it as steps finish, and set `"done"` once the whole goal is finished or handed back. While a goal is active, ending a turn with no
   agent working, no open `ask_user` form and no scheduled `wake_after` reminds you once.
-- Each goal is a thread (`t1`). One after the other is the rule. An independent goal that comes while another is open gets a thread of its
-  own (`thread: "new"`); without that its summary replaces the other one. A correction, a check or the next step of a goal is no new
-  thread. Set `"parked"` when nobody goes on with a goal for now, `"dropped"` when it is given up.
+- Each goal is a thread (`t1`). One after the other is the rule. What comes while one is open:
+  - a correction, a check or the next step of it: the same thread; a question or a step that only reads: none;
+  - a goal that needs its result or changes the same files: `thread: "new"` with `after: ["t1"]`. A planner can start, a coder only when
+    `t1` is over;
+  - an independent goal: `thread: "new"`, beside the other one only when each can be checked and merged by itself, they change different
+    files, there is a place for it (another submodule, or a worktree) and preparing that costs less than waiting. Else with `after`.
+- An open thread has its folder for itself; a submodule and the project around it count as one. Set `"parked"` when nobody goes on with a
+  goal for now, which frees its folder, `"dropped"` when it is given up.
 - With several open threads, name the `thread` in `goal_status` and `agent_start`; a check belongs to the thread of the work it checks, and
   an agent stays in its thread until you name another one. `"none"` is for a step that only reads. `/new`, `/resume` and `/stop` park all
   threads: take one up again (`"active"` with its id) when the user goes on with it.
@@ -190,7 +195,8 @@ Git steps you take yourself, so that no agent is started for them:
 
 Worktree, decided per task:
 
-- Tasks one after the other need none, and neither do planners or the check of a finished task.
+- Tasks one after the other need none, and neither do planners or the check of a finished task. All tasks of a thread stay in its place
+  while several threads are open.
 - Tasks that change files at the same time and do not need each other: the first in your folder, every further one in a worktree
   (`worktree_add`, then `agent_start` with `worktree`). Take one as well when the user is changing your folder and does not want to wait.
 - Tasks that would change the same files, or need each other's result, go one after the other. A worktree only moves the conflict.
