@@ -11,7 +11,7 @@ import { agentCommand } from "../src/launch.ts";
 import { sessionsFolder } from "../src/conversation.ts";
 import type { Choice, Role } from "../src/roles.ts";
 import type { SpaceScope } from "../src/scope.ts";
-import { type Note, TaskFolder, tasksPlace } from "../src/tasks.ts";
+import { type Note, type Task, TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { REFLOG_MARK } from "../src/snapshot.ts";
 import { type Answer, fakeModel } from "./fake-model.ts";
 import { until } from "./fixture.ts";
@@ -21,8 +21,9 @@ import { until } from "./fixture.ts";
  *
  * @param plugin - the text of a plugin that comes along, installed through a link as package managers do it
  * @param named - the name of that plugin
+ * @param more - what else the task says
  */
-async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ model: "local/fake", thinking: "off" }], role: Role = "coder", plugin?: string, named = "made-up") {
+async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ model: "local/fake", thinking: "off" }], role: Role = "coder", plugin?: string, named = "made-up", more: Partial<Task> = {}) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-worker-")));
   const work = join(dir, "work");
   for (const path of [work, join(dir, "pi")]) mkdirSync(path);
@@ -42,7 +43,7 @@ async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ mo
   }
   // The place where a commander of the space "x" would keep it, so that its Crew can read what the real worker wrote.
   const state = { XDG_STATE_HOME: dir };
-  const folder = TaskFolder.create(tasksPlace(state, "x"), { role, title: "made-up task", folder: work, models, since: 1 });
+  const folder = TaskFolder.create(tasksPlace(state, "x"), { role, title: "made-up task", folder: work, models, since: 1, ...more });
   if (role === "planner") folder.save({ ...folder.task(), plan: join(folder.path, "plan.md") });
   const crew = new Crew({ key: "x", uncommitted: async () => [] as string[] } as unknown as SpaceScope, { pi: "/made-up/pi", extension: "/made-up/worker.ts", prompts: "/made-up", env: state });
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -386,6 +387,21 @@ test("trees: what a debugger changed is noted around its run", async (t) => {
   assert.notEqual(before.tree, after.tree);
   // Written before the rest, so that the commander sees the change together with the news.
   assert.ok(notes.indexOf(after) < notes.findIndex((note) => note.kind === "rest"));
+});
+
+test("plan check: tests run and changes are noted only while the folder is held for it", async (t) => {
+  const run: Answer = { tool: "bash", args: { command: "node -e \"require('fs').writeFileSync('made.txt', 'x')\"" } };
+  const { folder, work, rest } = await agent(t, [run, DONE, run, DONE], undefined, "debugger", undefined, undefined, { planCheck: true, readOnly: true });
+  execFileSync("git", ["init", "--quiet"], { cwd: work });
+  folder.order({ kind: "instruction", text: "Look." });
+  await rest();
+  assert.equal(folder.notes().filter((note) => note.kind === "refused").length, 1);
+  assert.ok(!existsSync(join(work, "made.txt")));
+  assert.ok(!folder.notes().some((note) => note.kind === "before"), "what others change meanwhile is not its work");
+  folder.order({ kind: "instruction", text: "Look again.", holds: true });
+  await rest(2);
+  assert.equal(folder.notes().filter((note) => note.kind === "refused").length, 1);
+  assert.deepEqual(folder.notes().find((note) => note.kind === "after")!.files, ["made.txt"]);
 });
 
 test("others: a commit of somebody else during the run of a debugger is no change of it, one of a script it ran is", async (t) => {

@@ -71,6 +71,9 @@ test("unchecked: a run that was cut off counts as unknown, one that goes on is n
   assert.deepEqual(lost, { task: "d1", key: "unknown:7", files: [] });
   assert.deepEqual(uncheckedOf(work("d1", [open, run("t1", "t1")]), []), [lost]);
   assert.deepEqual(uncheckedOf(work("d1", [open], { accepted: ["unknown:7"] }, true), []), []);
+  // Opened again after a crash it may only read, and then no further run is noted that would show the first one as over.
+  const crashed = runsOf([{ kind: "took", order: 0, at: 6 }, { kind: "before", tree: "t0", at: 7 }, { kind: "reopened", orders: 1, at: 9 }], [{ kind: "instruction" }]);
+  assert.deepEqual(uncheckedOf(work("d1", crashed), []), [lost]);
 });
 
 test("touched: a file with a check that a later run changed", () => {

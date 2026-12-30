@@ -1801,6 +1801,86 @@ test("threads: checking a plan runs beside a coder at work, and that debugger ge
   assert.match(await call("agent_reopen", { task: "d1", instruction: "report", title: "", thread: "t2" }), /^Opened debugger d1 again/);
 });
 
+test("plan check: it runs tests while the folder is free, keeps others out until it rests, and only reads otherwise", async (t) => {
+  const { start, call, ctx, r, scope } = await inSpace(t, { limits: { agents: 6 } });
+  const { folder } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  const [p1, d1, c1] = ["p1", "d1", "c1"].map((id) => taskOf(r.env, scope.key, id)) as [TaskFolder, TaskFolder, TaskFolder];
+  const last = (task: TaskFolder) => task.orders().findLast((order) => order.kind === "instruction")!;
+  const placesOf = (id: string) => JSON.parse(readFileSync(join(tasksPlace(r.env, scope.key), "threads.json"), "utf8")).threads.find((each: { id: string }) => each.id === id).places ?? [];
+  await call("goal_status", { state: "active", summary: "one" });
+  await start("planner", "report");
+  await rests(p1, 1);
+
+  // One thread, a free folder: like any debugger.
+  assert.doesNotMatch(await start("debugger", "work", { checks: "p1" }), /only reads/);
+  assert.equal(last(d1).holds, true);
+  assert.match(last(d1).text!, /Tests and builds may run/);
+  await assert.rejects(start("coder", "report"), /d1 .* is working in/, "nobody else writes there meanwhile");
+  assert.match(await call("agent_send", { task: "d1", instruction: "report" }), /^Sent to d1\. End/);
+  assert.equal(last(d1).holds, true, "a word to its run changes nothing");
+  await rests(d1, 2);
+  assert.deepEqual(placesOf("t1"), [], "no place is left behind");
+
+  // The hold is over with the report. A coder works there, so the next look only reads and does not wait.
+  await call("goal_status", { state: "active", summary: "two", thread: "new" });
+  await start("coder", "work", { thread: "t2" });
+  assert.match(await call("agent_send", { task: "d1", instruction: "report" }), /only reads this time and cannot run tests or builds there: c1 \(.*\) is working in/);
+  assert.equal(last(d1).holds, undefined);
+  assert.match(last(d1).text!, /Only what reads runs here this time, no tests and no builds: c1 /);
+  await rests(d1, 3);
+
+  // At rest its thread still has the folder.
+  await call("agent_send", { task: "c1", instruction: "report" });
+  await rests(c1, 2);
+  await closes(call, r.dir, d1);
+  assert.match(await call("agent_reopen", { task: "d1", instruction: "report", title: "" }), /only reads this time[^\n]*the folder is the place of thread t2/);
+  await rests(d1, 5);
+  await closes(call, r.dir, d1);
+  await call("goal_status", { state: "done", thread: "t2" });
+  assert.doesNotMatch(await call("agent_reopen", { task: "d1", instruction: "work", title: "" }), /only reads/);
+  assert.equal(last(d1).holds, true);
+});
+
+test("plan check: beside agents of the user it only reads with several threads, and the user is asked with one", async (t) => {
+  const { start, call, ctx, r, scope, asked } = await inSpace(t, { limits: { agents: 6 } });
+  const { folder } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  const d1 = taskOf(r.env, scope.key, "d1");
+  await call("goal_status", { state: "active", summary: "one" });
+  await start("planner", "report");
+  await rests(taskOf(r.env, scope.key, "p1"), 1);
+  userWorksIn(r.dir, folder);
+  assert.doesNotMatch(await start("debugger", "report", { checks: "p1" }), /only reads/);
+  assert.deepEqual(asked, ["Agents at work"]);
+  await rests(d1, 1);
+  await call("goal_status", { state: "active", summary: "two", thread: "new" });
+  assert.match(await call("agent_send", { task: "d1", instruction: "report" }), /only reads this time[^\n]*1 agent\(s\) of the user/);
+  assert.deepEqual(asked, ["Agents at work"]);
+});
+
+test("plan check: what it changed is judged, also where another thread has its place by then, and a crash hides nothing", async (t) => {
+  const { start, call, ctx, r, scope } = await inSpace(t, { limits: { agents: 6 } });
+  const { folder } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  const d1 = taskOf(r.env, scope.key, "d1");
+  await call("goal_status", { state: "active", summary: "one" });
+  await start("planner", "report");
+  await rests(taskOf(r.env, scope.key, "p1"), 1);
+  await start("debugger", "report", { checks: "p1" });
+  await rests(d1, 1);
+  wrote(d1, folder, "left.txt");
+  await call("goal_status", { state: "active", summary: "two", thread: "new" });
+  // A debugger of t2 looks for a cause there, which gives t2 the folder.
+  ctx.ui.select = async (_text: string, buttons: string[]) => buttons.find((each) => each.startsWith("Leave"));
+  await start("debugger", "report", { thread: "t2", fresh: "made up" });
+  await rests(taskOf(r.env, scope.key, "d2"), 1);
+  assert.match(await start("coder", "report", { thread: "t2" }), /no debugger has checked what d1 changed/);
+  assert.match(await start("debugger", "report", { checks: "d1" }), /^Started debugger d3/, "the judge needs no place, so t2 need not wait for t1");
+  const threads = JSON.parse(readFileSync(join(tasksPlace(r.env, scope.key), "threads.json"), "utf8")).threads;
+  assert.equal(threads[0].places, undefined);
+});
+
 test("threads: a coder closed for a check stays in sight without a thread, until its change is decided", async (t) => {
   const { start, call, ctx, r, scope, sent } = await inSpace(t, { limits: { agents: 2 } });
   const { folder } = repository(ctx.cwd);

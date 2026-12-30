@@ -1762,8 +1762,8 @@ function readingBeside(work: Work, judged: (work: Work) => Verdict | undefined, 
 }
 
 /**
- * Judges a call of an agent, with what it may read without a question (see `readingBeside`). A debugger that checks a plan works in a folder
- * that somebody else may be changing, so it follows the rules of a planner, and what a planner would have to ask for because it may change
+ * Judges a call of an agent, with what it may read without a question (see `readingBeside`). A debugger that checks a plan in a folder that
+ * somebody else may be changing (`planCheck`; the worker leaves it out while the folder is held for it) follows the rules of a planner, and what a planner would have to ask for because it may change
  * files is refused: nobody can allow it.
  *
  * @param work - the work
@@ -1777,7 +1777,7 @@ export function besideReading(work: Work, judged: (work: Work) => Verdict | unde
   // The rules of a planner ask whether there is a plan file: without one they are those of the commander. No tool can write this one.
   const verdict = readingBeside({ ...work, role: "planner", plan: "/dev/null" }, judged, opened);
   if (!verdict || "refuse" in verdict || !verdict.writes) return verdict;
-  return { refuse: `${verdict.ask} Who checks a plan only reads: run nothing that changes files or may do so, also no tests.` };
+  return { refuse: `${verdict.ask} Somebody else may change this folder, so who checks a plan only reads here: run nothing that changes files or may do so, also no tests.` };
 }
 
 /**

@@ -47,7 +47,10 @@ export interface Task {
   checks?: string;
   /** Set when the agent has no tool to edit files: a debugger whose changes could not be checked. */
   readOnly?: boolean;
-  /** Set for a debugger that checks a plan. It only reads, so it can work beside whoever changes the folder; see `besideReading` in guard.ts. */
+  /**
+   * Set for a debugger that checks a plan. It has no tool to edit files. Whether it may run tests is decided with each instruction, see
+   * `Order.holds`; without that it only reads, so it can work beside whoever changes the folder.
+   */
   planCheck?: true;
   /** Set for a coder that was closed to make room for a check while its own change waited for a decision, so that it stays in sight. */
   madeRoom?: true;
@@ -81,6 +84,11 @@ export interface Order {
   models?: Choice[];
   /** The thread that an instruction belongs to, see `Threads`; missing when it belongs to none. */
   thread?: string;
+  /**
+   * Set for a debugger that checks a plan while nobody else needs the folder: until it comes to rest it has the folder like any debugger, so
+   * it may run tests there. See `holdsFolder` in crew.ts.
+   */
+  holds?: true;
 }
 
 /** What calls of a plugin's tool have in common that can be allowed together: small steps with one tool on one device. */

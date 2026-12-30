@@ -114,6 +114,9 @@ export function runsOf(notes: Note[], orders: Order[]): Run[] {
       Object.assign(open, { to: note.at, ...(note.tree && note.files ? { after: note.tree, files: note.files } : {}) });
       if (note.commit) open.commit = note.commit;
       if (note.lines) open.lines = note.lines;
+    } else if (note.kind === "reopened" && open) {
+      // Its pi crashed in the middle of it. What the run changed stays unknown, also when the next one only reads and is not noted.
+      open.to = note.at;
     }
   }
   return runs;

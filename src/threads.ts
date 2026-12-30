@@ -382,9 +382,21 @@ export class Threads {
     return thread;
   }
 
+  /**
+   * Finds the open thread that has a folder, a submodule of it or the project around it as its place.
+   *
+   * @param folder - the folder
+   * @param id - a thread that does not count
+   * @returns the thread, or nothing when the folder is free
+   */
+  // TEST:extension.test.ts[plan check]
+  holderOf(folder: string, id?: string): Thread | undefined {
+    return this.open.find((each) => each.id !== id && each.places?.some((place) => overlap(place.folder, folder)));
+  }
+
   /** Makes sure that no other open thread writes in a folder, in a submodule of it or in the project around it. */
   #mustBeFree(id: string, folder: string): void {
-    const other = this.open.find((each) => each.id !== id && each.places?.some((place) => overlap(place.folder, folder)));
+    const other = this.holderOf(folder, id);
     if (!other) return;
     throw new Error(
       `${nameThreads([other])} is open and has ${other.places!.find((place) => overlap(place.folder, folder))!.folder}. Give ${id} another place ` +

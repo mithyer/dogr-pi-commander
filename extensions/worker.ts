@@ -140,6 +140,8 @@ export default function worker(pi: ExtensionAPI): void {
   let settling = false;
   /** The files of the folder as they were before the run on an instruction, until that run is over. */
   let before: { tree?: string } | undefined;
+  /** Whether the folder is held for the current run of a debugger that checks a plan, so that it may run tests. It ends when the agent rests. */
+  let holds = false;
   /** The commit that was checked out then. */
   let commit: string | undefined;
   /** The files that the agent wrote with a tool of pi in that run, as absolute paths. */
@@ -262,8 +264,8 @@ export default function worker(pi: ExtensionAPI): void {
   /** Notes what the folder holds before a run on an instruction, or one that may go on with it, so that nobody has to take the agent's word for what it changed. */
   const lookBefore = () => {
     // A planner writes only its plan, which lies outside of the project. What it is allowed to change is noted call by call.
-    // Who checks a plan changes nothing, and what somebody else changes there meanwhile must not count as its work.
-    before = task.role === "planner" || task.planCheck ? undefined : snapshot(task.folder);
+    // Who checks a plan and only reads changes nothing, and what somebody else changes there meanwhile must not count as its work.
+    before = task.role === "planner" || (task.planCheck && !holds) ? undefined : snapshot(task.folder);
     commit = before && headCommit(task.folder);
     written.clear();
     if (before) folder.note({ kind: "before", ...before, ...(commit ? { commit } : {}), at: Date.now() });
@@ -336,6 +338,8 @@ export default function worker(pi: ExtensionAPI): void {
     lookAfter(ran);
     changing.clear();
     busy = false;
+    // From here on somebody else may start in the folder. What the user begins in this pane only reads as well.
+    holds = false;
     folder.note({ kind: "rest", why, ...(reason ? { error: reason } : {}), at: Date.now(), ...(context ? { context } : {}) });
   };
 
@@ -346,7 +350,7 @@ export default function worker(pi: ExtensionAPI): void {
    * @param ctx - the context of the event
    * @param order - the instruction, with the models of the task from now on when the user set others
    */
-  const instruct = async (ctx: ExtensionContext, { text = "", gist, models }: Order): Promise<void> => {
+  const instruct = async (ctx: ExtensionContext, { text = "", gist, models, holds: held }: Order): Promise<void> => {
     // A run that is going on ends with the model it has.
     coming = models ?? coming;
     // Into a run of the commander the text is steered; a new run has to be waited for.
@@ -366,6 +370,8 @@ export default function worker(pi: ExtensionAPI): void {
     repeats = [];
     opened = [];
     begin("commander");
+    // A run that is going on keeps what it began with: the folder was not looked at before it.
+    if (fresh) holds = held === true;
     if (fresh) lookBefore();
     if (fresh) starting = Date.now() + START_WAIT;
     // The instruction is mostly English. This line alone tells the agent which language the user reads.
@@ -546,7 +552,7 @@ export default function worker(pi: ExtensionAPI): void {
     if (event.toolName === "write" || event.toolName === "edit") written.add(absolute(String(input.path ?? ""), task.folder));
     // The files of the commander for all spaces lie two folders above the one of this task.
     const state = dirname(dirname(folder.path));
-    const work = { ...task, state, pi: process.env.PI_CODING_AGENT_DIR };
+    const work = { ...task, planCheck: holds ? undefined : task.planCheck, state, pi: process.env.PI_CODING_AGENT_DIR };
     const plugin = pluginOf(plugins, pi.getAllTools().find(({ name }) => name === event.toolName)?.sourceInfo.path);
     const verdict = besideReading(work, (each) => (plugin ? judgePlugin(plugin, event.toolName, input, each) : judge(event.toolName, input, each)), opened);
     if (!verdict) return undefined;

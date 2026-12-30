@@ -81,6 +81,13 @@ export interface CrewParts {
 export const checksPlan = (role: Role, author: { role: Role } | undefined): true | undefined =>
   role === "debugger" && author?.role === "planner" ? true : undefined;
 
+/** How a debugger that checks a plan may work: with the folder to itself until it rests, or only reading, and why. */
+export type PlanMode = { holds: true } | { because: string };
+
+/** Tells whether an agent changes nothing where it works, so that it is in nobody's way: a planner, or who checks a plan and only reads. */
+// TEST:extension.test.ts[plan check]
+export const onlyReads = ({ role, planCheck, holds }: Pick<AgentFacts, "role" | "planCheck" | "holds">): boolean => role === "planner" || (planCheck === true && !holds);
+
 /** What is known about an agent. */
 export interface AgentFacts {
   /** The id of its task. */
@@ -101,8 +108,10 @@ export interface AgentFacts {
   failedModels: string[];
   /** The plan file of a planner. */
   plan?: string;
-  /** Set for a debugger that checks a plan and can only read. */
+  /** Set for a debugger that checks a plan. Without `holds` it only reads. */
   planCheck?: true;
+  /** Set while such a debugger has the folder for its run, so that it may run tests and nobody else writes there. */
+  holds?: true;
   /** The id of the task whose work it checks. */
   checks?: string;
   /** Set for a debugger that checks what another debugger changed. */
@@ -262,6 +271,8 @@ export interface StartWanted {
   git?: FolderFacts;
   /** The thread the instruction belongs to, if any. */
   thread?: string;
+  /** For a debugger that checks a plan: how it may work. Left out, it only reads. */
+  plan?: PlanMode;
 }
 
 /** What the commander asks for when it opens a closed agent again. */
@@ -282,6 +293,8 @@ export interface ReopenWanted {
   title?: string;
   /** The thread the instruction belongs to, if any. */
   thread?: string;
+  /** For a debugger that checks a plan: how it may work. Left out, it only reads. */
+  plan?: PlanMode;
 }
 
 /** An agent with what tells whether it is the right one for further work. */
@@ -291,6 +304,9 @@ export interface Experienced extends AgentFacts {
   /** Whether its prompt cache is still there; missing while it works. */
   cache?: CacheState;
 }
+
+/** An instruction with what plain code added to it. */
+type Brief = Pick<Order, "reviews" | "holds"> & { text: string };
 
 /** The agents of one space. */
 export class Crew {
@@ -395,7 +411,7 @@ export class Crew {
     const { role, title, folder, around, models, set, limits, checks, git } = wanted;
     const author = checks ? this.#find(checks).task() : undefined;
     const planCheck = checksPlan(role, author);
-    this.room(role, folder, limits, checks, planCheck);
+    this.room(role, folder, limits, checks, planCheck && !holdsIn(wanted.plan));
     // A debugger that is asked about another one's changes judges them and writes nothing. Without git nobody can see what a
     // debugger wrote, so it writes nothing there either.
     const reviewer = role === "debugger" && this.unchecked(folder).some((change) => change.task === author?.id && change.after);
@@ -404,7 +420,7 @@ export class Crew {
     const plugins = pluginsFor("agents", this.#parts.env).map((plugin) => plugin.folder);
     // Before the task is written: should git not answer, there is no half started agent.
     const instruction = around ? `${wanted.instruction}\n\n${aroundText(around)}` : wanted.instruction;
-    const brief = await this.#brief({ role, folder, reviewer, readOnly, ...(planCheck ? { planCheck } : {}), ...(author ? { checks: author.id } : {}) }, instruction, wanted.thread);
+    const brief = await this.#brief({ role, folder, reviewer, readOnly, ...(planCheck ? { planCheck } : {}), ...(author ? { checks: author.id } : {}) }, instruction, wanted.thread, wanted.plan);
     const closed = await this.#makeRoom(limits, checks);
     const kept = TaskFolder.create(this.#place, {
       ...{ role, title, folder, models, since: Date.now() },
@@ -471,12 +487,13 @@ export class Crew {
   async reopen(id: string, wanted: ReopenWanted): Promise<AgentFacts & { closed?: string }> {
     this.canReopen(id, wanted.limits);
     const kept = this.#find(id);
+    if (holdsIn(wanted.plan)) this.oneWriter(kept.task().folder, id);
     const { terminal: _, bridge: __, began: ___, madeRoom: ____, ...before } = kept.task();
     const task = { ...before, title: wanted.title ?? before.title };
     // Everything that can fail comes before the first change.
     const bridge = bridgeFor(wanted.models, this.#parts.env);
     const plugins = pluginsFor("agents", this.#parts.env).map((plugin) => plugin.folder);
-    const brief = await this.#brief(task, `${REOPENED}\n\n${wanted.instruction}`, wanted.thread);
+    const brief = await this.#brief(task, `${REOPENED}\n\n${wanted.instruction}`, wanted.thread, wanted.plan);
     const closed = await this.#makeRoom(wanted.limits, task.checks);
     this.#starting.add(id);
     try {
@@ -506,7 +523,7 @@ export class Crew {
   async #bringUp(
     kept: TaskFolder,
     wanted: Pick<StartWanted, "role" | "folder" | "space" | "models" | "gist" | "thread">,
-    brief: { text: string; reviews?: string[] },
+    brief: Brief,
     plugins: string[],
     bridge?: Bridge,
     session?: string,
@@ -553,7 +570,7 @@ export class Crew {
    * @param folder - the folder it would work in
    * @param limits - the limits of the user
    * @param checks - the id of the task whose work it would check; that agent is not closed for it
-   * @param planCheck - whether that work is a plan: such a check only reads, so it may work beside others
+   * @param planCheck - whether that work is a plan and the check only reads, so that it may work beside others
    * @throws Error when a limit is reached and no agent can be closed for it, or when another agent is changing the folder
    */
   // TEST:crew.test.ts[limit, one writer], extension.test.ts[questions]
@@ -639,7 +656,7 @@ export class Crew {
       .filter(
         (agent) =>
           agent.role === role && agent.folder === folder && !agent.reviewer && !agent.userTyped && agent.state !== "working" &&
-          // Who checks a plan can only read, so it is of no use for other work.
+          // Who checks a plan has no tool to edit files, so it is of no use for other work.
           (checks ? agent.checks === checks : !agent.planCheck),
       );
     /** Whether a closed agent can come back without a question to the user, who may have closed it on purpose. */
@@ -691,10 +708,10 @@ export class Crew {
     });
   }
 
-  /** @returns the threads that have a coder or debugger at work, each once; the check of a plan only reads and does not count */
+  /** @returns the threads that have a coder or debugger at work, each once; the check of a plan counts only while it has the folder */
   // TEST:extension.test.ts[threads: no more than three]
   writing(): string[] {
-    const working = this.list().filter(({ role, planCheck, state }) => role !== "planner" && !planCheck && state === "working");
+    const working = this.list().filter((agent) => !onlyReads(agent) && agent.state === "working");
     return [...new Set(working.flatMap(({ thread }) => thread ?? []))];
   }
 
@@ -721,16 +738,17 @@ export class Crew {
    * @param id - the id of its task
    * @param instruction - the text
    * @param more - what goes with it: `gist` says the same in one sentence for the user, `title` is a new name for its task when this is
-   *   another piece of work, `thread` the thread it belongs to, and `others` has the models it uses from this instruction on and what the user set for them, when that is
+   *   another piece of work, `thread` the thread it belongs to, `plan` how a check of a plan may work, and `others` has the models it uses from this instruction on and what the user set for them, when that is
    *   not what it has
    */
   // TEST:crew.test.ts[news, one writer, review], extension.test.ts[reuse, presets]
-  async send(id: string, instruction: string, more: { gist?: string; title?: string; thread?: string; others?: { models: Choice[]; set: Choice[] } } = {}): Promise<void> {
-    const { gist, title, thread, others } = more;
+  async send(id: string, instruction: string, more: { gist?: string; title?: string; thread?: string; plan?: PlanMode; others?: { models: Choice[]; set: Choice[] } } = {}): Promise<void> {
+    const { gist, title, thread, plan, others } = more;
     this.canSend(id);
     const folder = this.#here(id);
+    if (holdsIn(plan)) this.oneWriter(folder.task().folder, id);
     if (title) folder.save({ ...folder.task(), title });
-    const brief = await this.#brief(folder.task(), instruction, thread);
+    const brief = await this.#brief(folder.task(), instruction, thread, plan);
     if (others) {
       const task = folder.task();
       folder.save({ ...task, ...others, began: task.began ?? task.models[0]!.model });
@@ -1043,7 +1061,7 @@ export class Crew {
    * Makes sure that only one agent at a time changes a folder, whatever the model decided. Whoever works in a submodule of it or in the
    * project around it is in the way as well, whoever works in another submodule beside it is not. One that rests is not in the way: a debugger
    * checks the work of a coder in the same folder while the coder waits. A planner is only while a call runs that was allowed to change
-   * files, and a debugger that checks a plan never, because it only reads.
+   * files, and a debugger that checks a plan only while it has the folder.
    *
    * @param folder - the folder
    * @param self - the id of a task that does not count
@@ -1052,8 +1070,9 @@ export class Crew {
   // TEST:crew.test.ts[one writer, submodules]
   oneWriter(folder: string, self?: string): void {
     const other = this.list().find(
-      ({ task, role, planCheck, folder: place, state }) =>
-        state === "working" && task !== self && !planCheck && overlap(place, folder) && (role !== "planner" || changesNow(this.#find(task))),
+      (agent) =>
+        agent.state === "working" && agent.task !== self && overlap(agent.folder, folder) &&
+        (!onlyReads(agent) || (agent.role === "planner" && changesNow(this.#find(agent.task)))),
     );
     if (other) throw new Error(`${other.task} (${other.title}) is working in ${other.folder}. Wait for its report, or interrupt it first.`);
   }
@@ -1152,19 +1171,23 @@ export class Crew {
    * @param task - the task of the agent
    * @param instruction - the text of the commander
    * @param thread - the thread the instruction belongs to, if any
-   * @returns the text and, for a reviewer, the changes its report is about
+   * @param plan - for a debugger that checks a plan, how it may work
+   * @returns the text; for a reviewer the changes its report is about, and whether the folder is held for the run
    */
   async #brief(
     { role, folder, checks, reviewer, readOnly, planCheck }: Pick<Task, "role" | "folder" | "checks" | "reviewer" | "readOnly" | "planCheck">,
     instruction: string,
     thread?: string,
-  ): Promise<{ text: string; reviews?: string[] }> {
+    plan?: PlanMode,
+  ): Promise<Brief> {
     // The author may be gone for so long that its files were removed.
     const author = checks ? TaskFolder.all(this.#place).find((each) => each.task().id === checks)?.task() : undefined;
     if (author?.role === "planner" && author.plan) {
-      const text = `The plan to check is in ${author.plan}. Its planner corrects it: change neither the plan nor the project, and add no test.${planCheck ? " Only what reads runs here: no tests and no builds. Tries belong below /tmp." : ""}`;
-      return { text: `${instruction}\n\n${text}` };
+      const text = `The plan to check is in ${author.plan}. Its planner corrects it: change neither the plan nor the project, and add no test.${planCheck ? ` ${modeText(plan)}` : ""}`;
+      return { text: `${instruction}\n\n${text}`, ...holdsIn(plan) };
     }
+    // The planner and its plan are gone, and the rule is the same.
+    if (planCheck) return { text: `${instruction}\n\n${modeText(plan)}`, ...holdsIn(plan) };
     if (reviewer) {
       const changes = this.unchecked(folder).filter((change) => change.task === checks && change.after);
       const commands = changes.map(commandFor);
@@ -1251,7 +1274,7 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
     ...(task.plan ? { plan: task.plan } : {}),
     ...(task.checks ? { checks: task.checks } : {}),
     ...(task.reviewer ? { reviewer: true } : {}),
-    ...(task.planCheck ? { planCheck: true } : {}),
+    ...(task.planCheck ? { planCheck: true, ...(working && !gone && holdsFolder(notes, orders) ? { holds: true } : {}) } : {}),
     ...(task.startCommit ? { startCommit: task.startCommit } : {}),
     state,
     ...(state === "report" && report ? { outcome: report.outcome } : {}),
@@ -1275,6 +1298,25 @@ function keepSessionsOf(folder: TaskFolder): void {
   const started = folder.notes().findLast((note) => note.kind === "started");
   if (started && !processRuns(started.pid, started.at)) folder.keepSessions();
 }
+
+/**
+ * Tells whether the folder is held for a debugger that checks a plan and is at work: its last instruction says so, and it did not come to
+ * rest since. What the user begins in its pane afterwards is no part of that.
+ */
+// TEST:extension.test.ts[plan check]
+function holdsFolder(notes: Note[], orders: Order[]): boolean {
+  if (!orders.findLast((order) => order.kind === "instruction")?.holds) return false;
+  return waits(notes, orders) || lastInstruction(notes, orders) > notes.findLastIndex((note) => note.kind === "rest");
+}
+
+/** The part of an order that says that the folder is held. */
+const holdsIn = (plan: PlanMode | undefined): { holds: true } | undefined => (plan && "holds" in plan ? { holds: true } : undefined);
+
+/** Tells a debugger that checks a plan what it may run. */
+const modeText = (plan: PlanMode | undefined): string =>
+  holdsIn(plan)
+    ? "Tests and builds may run: nobody else writes in this folder until you are done. Tries belong below /tmp."
+    : `Only what reads runs here this time, no tests and no builds${plan && "because" in plan ? `: ${plan.because}` : ""}. Say in the report what could not be tried.`;
 
 /** Tells whether an instruction was given that the agent did not take yet. */
 function waits(notes: Note[], orders: Order[]): boolean {

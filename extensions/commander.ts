@@ -9,7 +9,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { keepCache, prepareRequests } from "../src/cache.ts";
 import { holdsSpace } from "../src/claim.ts";
 import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, usualAgentDir } from "../src/conversation.ts";
-import { type AgentFacts, Crew, type Experienced, type News, checksPlan } from "../src/crew.ts";
+import { type AgentFacts, Crew, type Experienced, type News, type PlanMode, checksPlan, onlyReads } from "../src/crew.ts";
 import { FollowUp, MAX_WAKE_MINUTES, MAX_WAKE_STREAK, MIN_WAKE_MINUTES, formatTime } from "../src/followup.ts";
 import type { Undecided } from "../src/review.ts";
 import { overlap, within } from "../src/guard.ts";
@@ -711,7 +711,7 @@ export default function commander(pi: ExtensionAPI): void {
 
   /** Finds the agents of other commanders that may change the checkout of a folder. A planner changes nothing. */
   const writersThere = async (scope: SpaceScope, folder: string): Promise<Near[]> =>
-    (await around(process.env, scope, folder)).filter((other) => other.here && other.agent.role !== "planner" && !other.agent.planCheck);
+    (await around(process.env, scope, folder)).filter((other) => other.here && !onlyReads(other.agent));
 
   /**
    * Asks the user before an agent changes files in a checkout in which another commander has agents. Plain code asks, so that the
@@ -772,9 +772,55 @@ export default function commander(pi: ExtensionAPI): void {
   /** Tells whether the task that an agent checks belongs to a thread. A debugger that goes on for another thread checks nothing there. */
   const checksFor = (crew: Crew, id: string, checks: string | undefined): boolean => checks !== undefined && agentOf(crew, checks)?.thread === id;
 
-  /** Tells whether an agent only looks at what a thread has: a planner, or a debugger with a plan of that thread. It needs no place. */
-  const onlyReads = (crew: Crew, id: string, { role, checks, planCheck }: Pick<AgentFacts, "role" | "checks" | "planCheck">): boolean =>
-    role === "planner" || (planCheck === true && checksFor(crew, id, checks));
+  /**
+   * Tells whether an agent needs neither a place nor its turn for a thread: a planner, a debugger with a plan of that thread, and one that
+   * judges what such a debugger changed. A plan can be checked where another thread has its place by then, and its check must not wait for it.
+   */
+  // TEST:extension.test.ts[threads: checking a plan, plan check]
+  const needsNoPlace = (crew: Crew, id: string, { role, checks, planCheck }: Pick<AgentFacts, "role" | "checks" | "planCheck">): boolean =>
+    role === "planner" || ((planCheck === true || agentOf(crew, checks)?.planCheck === true) && checksFor(crew, id, checks));
+
+  /** Says why no further thread may write now, or nothing when one may. */
+  const tooMany = (crew: Crew, id: string): string | undefined => {
+    const writing = crew.writing();
+    const most = settingsNow().writing ?? WRITING;
+    if (writing.includes(id) || writing.length < most) return undefined;
+    return `${writing.length} threads have a coder or debugger at work (${writing.join(", ")}), and ${most} may at once`;
+  };
+
+  /**
+   * Decides how a debugger that checks a plan may work with its next instruction. It gets the folder for one run when nobody else needs
+   * it. Otherwise it only reads instead of waiting, so no thread can wait for another one because of a plan.
+   *
+   * @param parts - the space with its agents and threads
+   * @param id - the thread of the instruction, if any
+   * @param agent - the folder, and for an agent that is there already its task and whether it works
+   * @param home - the folder of the commander
+   * @returns that it has the folder, or why it only reads
+   */
+  // TEST:extension.test.ts[plan check]
+  const planMode = async ({ scope, crew, threads }: Parts, id: string | undefined, agent: Pick<AgentFacts, "folder"> & Partial<AgentFacts>, home: string): Promise<PlanMode> => {
+    // What is said to an agent at work becomes part of its run, which goes on as it began.
+    if (agent.state === "working") return agent.holds ? { holds: true } : { because: "its present run only reads" };
+    const { folder } = agent;
+    try {
+      crew.oneWriter(folder, agent.task);
+    } catch (error) {
+      return { because: (error as Error).message.replace(/ Wait for .*$/s, "").replace(/\.$/, "") };
+    }
+    const holder = threads.holderOf(folder, id);
+    if (holder) return { because: `the folder is the place of thread ${nameThreads([holder])}` };
+    const full = id && tooMany(crew, id);
+    if (full) return { because: full };
+    // With one goal the user is asked about others who work there, as for any debugger.
+    if (threads.open.length < 2) return { holds: true };
+    const others = (await writersThere(scope, folder)).length + (await usersAt(scope, folder, home));
+    return others ? { because: `${others} agent(s) of the user or of another commander work in the folder` } : { holds: true };
+  };
+
+  /** Tells the commander when the check of a plan only reads. */
+  const modeLine = (plan: PlanMode | undefined): string[] =>
+    plan && "because" in plan ? [`It only reads this time and cannot run tests or builds there: ${plan.because}. When the plan needs them, let it check again once the folder is free.`] : [];
 
   /**
    * Makes sure that a thread may have an agent change files in a folder: in its turn, in a place of its own, on a branch that is not
@@ -787,14 +833,15 @@ export default function commander(pi: ExtensionAPI): void {
    */
   // TEST:extension.test.ts[threads: order, threads: a second goal, threads: no more than three, threads: a branch]
   const mayWrite = async ({ scope, crew, threads }: Parts, id: string | undefined, agent: Pick<AgentFacts, "role" | "folder" | "checks" | "planCheck">): Promise<void> => {
-    if (!id || onlyReads(crew, id, agent)) return;
-    const { role, folder, checks } = agent;
-    threads.mayWrite(id, folder, role === "coder" || !checksFor(crew, id, checks));
-    const writing = crew.writing();
-    const most = settingsNow().writing ?? WRITING;
-    if (!writing.includes(id) && writing.length >= most) {
+    const { role, folder, checks, planCheck } = agent;
+    if (!id) return;
+    const free = needsNoPlace(crew, id, agent);
+    if (free && (role === "planner" || planCheck)) return;
+    if (!free) threads.mayWrite(id, folder, role === "coder" || !checksFor(crew, id, checks));
+    const full = tooMany(crew, id);
+    if (full) {
       throw new Error(
-        `${writing.length} threads have a coder or debugger at work (${writing.join(", ")}), and ${most} may at once. Wait until one of them rests. ` +
+        `${full}. Wait until one of them rests. ` +
           'Only the user changes this number: "threads": {"writing": ...} in the settings file.',
       );
     }
@@ -809,10 +856,10 @@ export default function commander(pi: ExtensionAPI): void {
     );
   };
 
-  /** Remembers where a thread writes, once an agent has its instruction. */
+  /** Remembers where a thread writes, once an agent has its instruction. Who checks a plan has a folder for one run at most, never as a place. */
   // TEST:extension.test.ts[threads: a second goal, threads: a branch]
   const claimPlace = async ({ scope, crew, threads }: Parts, id: string | undefined, agent: AgentFacts): Promise<void> => {
-    if (!id || onlyReads(crew, id, agent)) return;
+    if (!id || agent.planCheck || needsNoPlace(crew, id, agent)) return;
     const { folder } = agent;
     const branch = (await scope.folderFacts(folder))?.branch;
     threads.claim(id, { folder, ...(branch ? { branch } : {}) }, (await scope.repository(folder))?.data);
@@ -1666,9 +1713,10 @@ export default function commander(pi: ExtensionAPI): void {
       const { folder, tree, around: project } = await placeOf(parts, params, ctx.cwd);
       const planCheck = checksPlan(role, checked);
       await mayWrite(parts, meant, { role, folder, checks, ...(planCheck ? { planCheck } : {}) });
-      crew.room(role, folder, limits, checks, planCheck);
+      const plan = planCheck && (await planMode(parts, meant, { folder }, ctx.cwd));
       /** Whether it can change files, so that it matters who else is there. */
-      const writes = role !== "planner" && !planCheck;
+      const writes = !onlyReads({ role, ...(planCheck ? { planCheck } : {}), ...(plan && "holds" in plan ? plan : {}) });
+      crew.room(role, folder, limits, checks, !writes);
       // Said by plain code, because the model forgets who is there. Who judges a debugger's changes is always somebody new.
       const free = checked?.role === "debugger" || params.fresh?.trim() ? [] : crew.free(role, folder, limits, checks);
       if (free.length) {
@@ -1736,6 +1784,7 @@ export default function commander(pi: ExtensionAPI): void {
         ...(checks ? { checks } : {}),
         ...(git ? { git } : {}),
         ...(meant ? { thread: meant } : {}),
+        ...(plan ? { plan } : {}),
       });
       await claimPlace(parts, meant, agent);
       wentOn();
@@ -1746,6 +1795,7 @@ export default function commander(pi: ExtensionAPI): void {
         `Started ${role} ${agent.task} in terminal ${agent.terminal} with ${agent.model}, in ${tree ? "the worktree " : project ? "the submodule " : ""}${folder}, ${where}.`,
         ...(agent.closed ? [`${agent.closed} was closed for it, because the limit of agents was reached. agent_reopen brings it back.`] : []),
         ...(agent.plan ? [`Its plan file: ${agent.plan}`] : []),
+        ...modeLine(plan),
         ...(skipped.length ? [`Left out, because pi does not know them or has no login: ${skipped.join(", ")}. Tell the user.`] : []),
         ...(checked?.model === agent.model ? ["It uses the same model as the author, because no other one is set. Tell the user."] : []),
         "End your turn now; you are woken when it needs you.",
@@ -2011,7 +2061,8 @@ export default function commander(pi: ExtensionAPI): void {
       // A word to an agent at work starts nothing, unless its run belonged to no thread and now becomes one of this thread.
       const joins = agent.state !== "working" || agent.thread !== meant;
       if (joins) await mayWrite(parts, meant, agent);
-      const writes = agent.role !== "planner" && !agent.planCheck;
+      const plan = agent.planCheck && (await planMode(parts, meant, agent, ctx.cwd));
+      const writes = agent.role !== "planner" && !(plan && "because" in plan);
       const about = purpose(`send ${agent.role} ${agent.task} (${agent.title}) a further instruction`, params.plan, params.saw);
       const ask = asking(ctx, about);
       if (!(await mayTouch(crew, agent, ask))) return `Not sent: the user keeps ${agent.task} for now.`;
@@ -2027,14 +2078,15 @@ export default function commander(pi: ExtensionAPI): void {
       if (held) return `Not sent: ${held}`;
       const others = othersFor(crew, ctx, agent);
       const models = others && "models" in others ? others : undefined;
-      await crew.send(params.task, params.instruction, { gist: params.gist, title: params.title?.trim() || undefined, thread: meant, others: models });
+      await crew.send(params.task, params.instruction, { gist: params.gist, title: params.title?.trim() || undefined, thread: meant, plan, others: models });
       if (joins) await claimPlace(parts, meant, agent);
       toAnswer.delete(params.task);
       waitingUser.delete(params.task);
       wentOn();
       goalReminded = false;
       const goes = models ? ` The user set other models meanwhile: from this instruction on it uses ${models.models[0]!.model}.` : "";
-      return `Sent to ${params.task}.${others && "stays" in others ? ` ${others.stays}` : goes} End your turn now; you are woken when it needs you.`;
+      const reads = modeLine(plan).map((line) => ` ${line}`).join("");
+      return `Sent to ${params.task}.${others && "stays" in others ? ` ${others.stays}` : goes}${reads} End your turn now; you are woken when it needs you.`;
     },
     ["title", "thread"],
   );
@@ -2058,11 +2110,12 @@ export default function commander(pi: ExtensionAPI): void {
       const by = crew.canReopen(params.task, limits);
       const agent = crew.report(params.task).agent;
       const { role, title } = agent;
-      const writes = role !== "planner" && !agent.planCheck;
       const meant = parts.threads.which({ named: namedThread(params.thread), role, present: agent.thread });
       mayGoTo(parts, agent.task, meant, namedThread(params.thread));
       const { folder, tree, around: project } = await placeOf(parts, { checks: params.task }, ctx.cwd);
       await mayWrite(parts, meant, agent);
+      const plan = agent.planCheck && (await planMode(parts, meant, agent, ctx.cwd));
+      const writes = role !== "planner" && !(plan && "because" in plan);
       const others = othersFor(crew, ctx, agent, true);
       const set = others && "models" in others ? others : undefined;
       const models = set?.models ?? crew.modelsOf(params.task).models.filter((choice) => usable(ctx, choice));
@@ -2094,6 +2147,7 @@ export default function commander(pi: ExtensionAPI): void {
         ...(tree ? { space: tree.space } : {}),
         ...(params.title ? { title: params.title } : {}),
         ...(meant ? { thread: meant } : {}),
+        ...(plan ? { plan } : {}),
       });
       await claimPlace(parts, meant, now);
       wentOn();
@@ -2102,6 +2156,7 @@ export default function commander(pi: ExtensionAPI): void {
       return [
         `Opened ${role} ${now.task} again in terminal ${now.terminal} with ${now.model}, in ${folder}${git ? `, on branch ${git.branch ?? "(none)"}` : ""}.`,
         ...(now.closed ? [`${now.closed} was closed for it, because the limit of agents was reached.`] : []),
+        ...modeLine(plan),
         "End your turn now; you are woken when it needs you.",
       ].join("\n");
     },

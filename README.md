@@ -139,8 +139,8 @@ push and never merges.
 
 ### Checks
 
-The commander checks a plan itself before it asks you to agree. When it is still not sure, it can have a debugger look at the plan, too. It
-tells you who checked it. You can also ask for that check yourself.
+The commander checks a plan itself before it asks you to agree. When it is still not sure, it can have a debugger look at the plan, too. That
+one runs tests only when nobody else needs the folder. The commander tells you who checked the plan. You can also ask for that check yourself.
 
 What a coder changed is checked once or, when it is small and clear, not at all; the commander decides and shows you the reason when it
 leaves a check out. A repair of what a debugger found is checked again only when the problem was a big one or the repair is risky itself.
