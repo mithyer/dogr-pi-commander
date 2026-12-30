@@ -2,7 +2,7 @@
 // thread is a line in a ledger. It is no process and starts nothing. Which thread an agent works for stands in its instructions
 // (`Order.thread`), and wake-ups stay in `followup.json`.
 
-import { existsSync, mkdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Env } from "./backend.ts";
 import { type FollowUp, checkedLine, storedLine } from "./followup.ts";
@@ -78,6 +78,8 @@ export class Threads {
   readonly #place: string;
   /** What the file holds. */
   #state: StoredThreads;
+  /** Where a copy of the file is that could not be read whole, see `lost`. */
+  #lost: string | undefined;
 
   /**
    * @param env - the environment, which tells where the state folder is
@@ -87,6 +89,12 @@ export class Threads {
     this.#place = tasksPlace(env, key);
     this.#file = join(this.#place, "threads.json");
     this.#state = this.#load();
+  }
+
+  /** The path of a copy of the file, when threads in it could not be read and are missing here; nothing when all is well. */
+  // TEST:threads.test.ts[broken], extension.test.ts[threads: a broken]
+  get lost(): string | undefined {
+    return this.#lost;
   }
 
   /** The threads that are open, the oldest first. */
@@ -264,7 +272,10 @@ export class Threads {
     return thread;
   }
 
-  /** Reads the file. What cannot be read in it is left out, so that a broken file does not stop the work. */
+  /**
+   * Reads the file. What cannot be read in it is left out, so that a broken file does not stop the work. It is copied first, because the
+   * next goal overwrites it.
+   */
   #load(): StoredThreads {
     let raw: Partial<StoredThreads> | undefined;
     try {
@@ -280,6 +291,15 @@ export class Threads {
       if (state === "done" || state === "dropped") return [{ id, goal, state, since, ended: typeof each.ended === "number" ? each.ended : since }];
       return [];
     });
+    if (existsSync(this.#file) && (!Array.isArray(raw?.threads) || threads.length < raw.threads.length)) {
+      this.#lost = `${this.#file}.broken`;
+      try {
+        copyFileSync(this.#file, this.#lost);
+      } catch {
+        // The file itself is all there is then.
+        this.#lost = this.#file;
+      }
+    }
     const last = Number.isSafeInteger(raw?.last) ? raw!.last! : this.#lastUsed();
     return { last: Math.max(0, last, ...threads.map(({ id }) => numberOf(id))), threads };
   }

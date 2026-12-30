@@ -103,6 +103,22 @@ test("states: calls without a thread mean the only open one, and what is over st
   assert.equal(threads.close("done", "t2", 9)?.ended, 9);
 });
 
+test("broken: threads that cannot be read are said to be missing, and the file is kept", (t) => {
+  const { open, file } = scratch(t);
+  assert.equal(open().lost, undefined, "no file yet");
+  open().activate("one");
+  assert.equal(open().lost, undefined);
+  const whole = JSON.parse(readFileSync(file, "utf8"));
+  for (const text of ["{broken", "null", JSON.stringify({ ...whole, threads: [...whole.threads, { id: "t2" }] })]) {
+    writeFileSync(file, text);
+    const threads = open();
+    assert.equal(threads.lost, `${file}.broken`);
+    threads.activate("after");
+    assert.equal(readFileSync(threads.lost!, "utf8"), text);
+  }
+  assert.equal(open().lost, undefined);
+});
+
 test("which: each line of the rule", (t) => {
   const threads = scratch(t).open();
   const which = (meant: Partial<Meant>) => threads.which({ role: "coder", ...meant });
