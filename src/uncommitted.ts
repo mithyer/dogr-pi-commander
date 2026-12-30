@@ -3,7 +3,7 @@
 // accounted for as long as the file stays as it is.
 
 import { realpathSync } from "node:fs";
-import type { Work } from "./review.ts";
+import { type Work, sharesThread } from "./review.ts";
 import { type Difference, differences, headTree, insideOf, insideSubmodules, snapshot } from "./snapshot.ts";
 
 /** Changes the user has to be asked about. */
@@ -32,13 +32,14 @@ const insideKey = (path: string) => keyOf(path, "inside");
  * @param open - what differs from the commit that is checked out
  * @param works - the agents that worked there
  * @param known - what is accounted for already; what is found is added
+ * @param thread - the thread of the new work, if any: what was done for another one does not count
  */
-function addWritten(folder: string, open: Difference[], works: Work[], known: Set<string>): void {
+function addWritten(folder: string, open: Difference[], works: Work[], known: Set<string>, thread?: string): void {
   const committed = new Map(open.map(({ path, before }) => [path, before]));
   const runs = works
     .flatMap(({ task, runs }) => runs.map((run) => ({ ...run, start: task.startCommit })))
     // git is only asked about runs that matter.
-    .filter(({ files }) => files.some((file) => committed.has(file)))
+    .filter((run) => sharesThread(run, thread) && run.files.some((file) => committed.has(file)))
     .sort((a, b) => a.from - b.from);
   for (const { before, after, start } of runs) {
     if (!before || !after) continue;
@@ -99,9 +100,11 @@ export class Uncommitted {
    *
    * @param folder - a folder in the checkout
    * @param works - the agents that worked there and in the submodules in it
+   * @param thread - the thread of the new work, if any. What agents wrote for another thread is asked about then; what they committed in
+   *   a submodule is not, or it would be in each folder around one
    * @returns the changes, or undefined when there is nothing to ask about
    */
-  open(folder: string, works: Work[]): OpenChanges | undefined {
+  open(folder: string, works: Work[], thread?: string): OpenChanges | undefined {
     const seen = snapshot(folder);
     if (!seen) return undefined;
     const { tree } = seen;
@@ -110,7 +113,7 @@ export class Uncommitted {
     // What git cannot tell is asked about each time.
     if (!tree || !all) return { files: [], inside: [], keys: [] };
     const known = new Set(this.#agreed.get(folder));
-    if (all.length) addWritten(folder, all, works.filter(({ task }) => task.folder === folder), known);
+    if (all.length) addWritten(folder, all, works.filter(({ task }) => task.folder === folder), known, thread);
     // The commits of agents in a submodule show here as another commit of it, which none of them recorded.
     const elsewhere = works.filter(({ task }) => task.folder !== folder);
     for (const each of all) if (movedByAgents(folder, each, elsewhere)) known.add(keyOf(each.path, each.after));

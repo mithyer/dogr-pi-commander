@@ -27,7 +27,20 @@ export interface Run {
   reviews: string[];
   /** The outcome of the report it handed in. */
   outcome?: Report["outcome"];
+  /** The thread of the instruction it began with; missing when that belonged to none. */
+  thread?: string;
 }
+
+/**
+ * Tells whether new work may build on what a run left uncommitted without anybody being asked. What belongs to another thread is not to end
+ * up in its commits. Where one side belongs to no thread there is nothing to tell apart, as before there were threads.
+ *
+ * @param run - the run
+ * @param thread - the thread of the new work, if any
+ * @returns whether both can belong together
+ */
+// TEST:uncommitted.test.ts[threads]
+export const sharesThread = (run: Pick<Run, "thread">, thread?: string): boolean => !thread || !run.thread || run.thread === thread;
 
 /** A task with what it did. */
 export interface Work {
@@ -76,18 +89,21 @@ export interface Undecided {
  * @param orders - its orders
  * @returns the runs on instructions of the commander that were noted, the oldest first
  */
-// TEST:review.test.ts[runs]
+// TEST:review.test.ts[runs, thread]
 export function runsOf(notes: Note[], orders: Order[]): Run[] {
   const runs: Run[] = [];
   /** The trees the last instruction asked to check. An instruction steered into a run counts for that run. */
   let reviews: string[] = [];
+  /** The thread of the last instruction. */
+  let thread: string | undefined;
   for (const note of notes) {
     const run = runs.at(-1);
     const open = run && run.to === undefined ? run : undefined;
     if (note.kind === "took" && orders[note.order]?.kind === "instruction") {
       reviews = orders[note.order]!.reviews ?? [];
+      thread = orders[note.order]!.thread;
     } else if (note.kind === "before") {
-      runs.push({ ...(note.tree ? { before: note.tree } : {}), files: [], from: note.at, reviews });
+      runs.push({ ...(note.tree ? { before: note.tree } : {}), files: [], from: note.at, reviews, ...(thread ? { thread } : {}) });
     } else if (note.kind === "report" && open) {
       open.outcome = note.report.outcome;
       open.reviews = reviews;

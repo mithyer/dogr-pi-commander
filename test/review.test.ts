@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { type Run, type Work, runsOf, touchedChecks, uncheckedOf, undecidedOf, commandFor } from "../src/review.ts";
-import type { Task } from "../src/tasks.ts";
+import type { Note, Order, Task } from "../src/tasks.ts";
 
 /** A run from one made-up tree to another that changed some files. */
 const run = (before: string, after: string, more: Partial<Run> = {}): Run => ({ before, after, files: [`${after}.ts`], from: 1, to: 2, reviews: [], ...more });
@@ -104,4 +104,14 @@ test("command: only the files of the change are shown, as far as their names nee
   assert.equal(commandFor({ ...change, files: ["x/a.ts", "b.md"] }), "git diff a b -- :/x/a.ts :/b.md");
   assert.equal(commandFor({ ...change, files: ["a.ts", "$(b).ts"] }), "git diff a b");
   assert.equal(commandFor({ ...change, files: Array(31).fill("a.ts") }), "git diff a b");
+});
+
+test("thread: a run belongs to the thread of the instruction it began with", () => {
+  const orders: Order[] = [{ kind: "instruction", thread: "t1" }, { kind: "instruction", thread: "t2" }, { kind: "instruction" }];
+  const notes: Note[] = orders.flatMap((_, order): Note[] => [
+    { kind: "took", order, at: order },
+    { kind: "before", tree: "a", at: order },
+    { kind: "after", tree: "a", files: [], at: order },
+  ]);
+  assert.deepEqual(runsOf(notes, orders).map(({ thread }) => thread), ["t1", "t2", undefined]);
 });

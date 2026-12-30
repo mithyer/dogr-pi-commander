@@ -9,7 +9,7 @@ import type { Env } from "./backend.ts";
 import { overlap, within } from "./guard.ts";
 import { agentCommand } from "./launch.ts";
 import { pluginsFor } from "./plugins.ts";
-import { type Unchecked, type Work, commandFor, runsOf, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
+import { type Unchecked, type Work, commandFor, runsOf, sharesThread, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
 import type { Choice, Limits, Role } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
 import { type Note, type Order, type Report, type Rest, type Kept, type Task, TaskFolder, isFailure, lastInstruction, nextOrder, tasksPlace, type Question, openQuestions, sinceOpened } from "./tasks.ts";
@@ -78,6 +78,8 @@ export interface AgentFacts {
   role: Role;
   /** The name of its task. */
   title: string;
+  /** The thread it works for, which is that of its last instruction; missing when that belonged to none. */
+  thread?: string;
   /** Its terminal. */
   terminal: string;
   /** Its folder. */
@@ -245,6 +247,8 @@ export interface StartWanted {
   checks?: string;
   /** What the folder was like before the work. */
   git?: FolderFacts;
+  /** The thread the instruction belongs to, if any. */
+  thread?: string;
 }
 
 /** What the commander asks for when it opens a closed agent again. */
@@ -263,6 +267,8 @@ export interface ReopenWanted {
   limits: Limits;
   /** A new name for its task, when this is another piece of work. */
   title?: string;
+  /** The thread the instruction belongs to, if any. */
+  thread?: string;
 }
 
 /** An agent with what tells whether it is the right one for further work. */
@@ -384,7 +390,7 @@ export class Crew {
     const plugins = pluginsFor("agents", this.#parts.env).map((plugin) => plugin.folder);
     // Before the task is written: should git not answer, there is no half started agent.
     const instruction = around ? `${wanted.instruction}\n\n${aroundText(around)}` : wanted.instruction;
-    const brief = await this.#brief({ role, folder, reviewer, readOnly, ...(author ? { checks: author.id } : {}) }, instruction);
+    const brief = await this.#brief({ role, folder, reviewer, readOnly, ...(author ? { checks: author.id } : {}) }, instruction, wanted.thread);
     const closed = await this.#makeRoom(limits, checks);
     const kept = TaskFolder.create(this.#place, {
       ...{ role, title, folder, models, since: Date.now() },
@@ -455,7 +461,7 @@ export class Crew {
     // Everything that can fail comes before the first change.
     const bridge = bridgeFor(wanted.models, this.#parts.env);
     const plugins = pluginsFor("agents", this.#parts.env).map((plugin) => plugin.folder);
-    const brief = await this.#brief(task, `${REOPENED}\n\n${wanted.instruction}`);
+    const brief = await this.#brief(task, `${REOPENED}\n\n${wanted.instruction}`, wanted.thread);
     const closed = await this.#makeRoom(wanted.limits, task.checks);
     this.#starting.add(id);
     try {
@@ -484,19 +490,19 @@ export class Crew {
   // TEST:crew.test.ts[start, broken start, reopen]
   async #bringUp(
     kept: TaskFolder,
-    wanted: Pick<StartWanted, "role" | "folder" | "space" | "models" | "gist">,
+    wanted: Pick<StartWanted, "role" | "folder" | "space" | "models" | "gist" | "thread">,
     brief: { text: string; reviews?: string[] },
     plugins: string[],
     bridge?: Bridge,
     session?: string,
   ): Promise<AgentFacts> {
-    const { role, folder, space, models, gist } = wanted;
+    const { role, folder, space, models, gist, thread } = wanted;
     const { id, reviewer, readOnly } = kept.task();
     // The plan lies with the task and not in the project, so it never ends up in a commit by mistake.
     const plan = role === "planner" ? join(kept.path, "plan.md") : undefined;
     if (plan) kept.save({ ...kept.task(), plan });
     const text = plan ? `${brief.text}\n\nThe plan file: ${plan}` : brief.text;
-    kept.order({ kind: "instruction", at: Date.now(), ...brief, text, ...(gist ? { gist } : {}) });
+    kept.order({ kind: "instruction", at: Date.now(), ...brief, text, ...(gist ? { gist } : {}), ...(thread ? { thread } : {}) });
 
     const { pi, extension, env } = this.#parts;
     const prompts = ["agent", reviewer ? "reviewer" : role].map((name) => join(this.#parts.prompts, `${name}.md`));
@@ -647,21 +653,21 @@ export class Crew {
    * @param id - the id of its task
    * @param instruction - the text
    * @param more - what goes with it: `gist` says the same in one sentence for the user, `title` is a new name for its task when this is
-   *   another piece of work, and `others` has the models it uses from this instruction on and what the user set for them, when that is
+   *   another piece of work, `thread` the thread it belongs to, and `others` has the models it uses from this instruction on and what the user set for them, when that is
    *   not what it has
    */
   // TEST:crew.test.ts[news, one writer, review], extension.test.ts[reuse, presets]
-  async send(id: string, instruction: string, more: { gist?: string; title?: string; others?: { models: Choice[]; set: Choice[] } } = {}): Promise<void> {
-    const { gist, title, others } = more;
+  async send(id: string, instruction: string, more: { gist?: string; title?: string; thread?: string; others?: { models: Choice[]; set: Choice[] } } = {}): Promise<void> {
+    const { gist, title, thread, others } = more;
     this.canSend(id);
     const folder = this.#here(id);
     if (title) folder.save({ ...folder.task(), title });
-    const brief = await this.#brief(folder.task(), instruction);
+    const brief = await this.#brief(folder.task(), instruction, thread);
     if (others) {
       const task = folder.task();
       folder.save({ ...task, ...others, began: task.began ?? task.models[0]!.model });
     }
-    folder.order({ kind: "instruction", at: Date.now(), ...brief, ...(gist ? { gist } : {}), ...(others ? { models: others.models } : {}) });
+    folder.order({ kind: "instruction", at: Date.now(), ...brief, ...(gist ? { gist } : {}), ...(thread ? { thread } : {}), ...(others ? { models: others.models } : {}) });
   }
 
   /**
@@ -1057,11 +1063,13 @@ export class Crew {
    *
    * @param task - the task of the agent
    * @param instruction - the text of the commander
+   * @param thread - the thread the instruction belongs to, if any
    * @returns the text and, for a reviewer, the changes its report is about
    */
   async #brief(
     { role, folder, checks, reviewer, readOnly }: Pick<Task, "role" | "folder" | "checks" | "reviewer" | "readOnly">,
     instruction: string,
+    thread?: string,
   ): Promise<{ text: string; reviews?: string[] }> {
     // The author may be gone for so long that its files were removed.
     const author = checks ? TaskFolder.all(this.#place).find((each) => each.task().id === checks)?.task() : undefined;
@@ -1081,7 +1089,8 @@ export class Crew {
     if (role !== "coder") return { text: instruction };
     const made = this.#worksIn(folder)
       .filter(({ task }) => task.role === "debugger" && !task.reviewer)
-      .flatMap(({ runs }) => runs.flatMap((run) => run.files));
+      // The checks of another thread are not for this coder to commit.
+      .flatMap(({ runs }) => runs.filter((run) => sharesThread(run, thread)).flatMap((run) => run.files));
     const open = await this.#scope.uncommitted(folder, [...new Set(made)]);
     if (!open.length) return { text: instruction };
     const note =
@@ -1125,6 +1134,7 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
   const lastAt = (kind: Note["kind"]) => notes.findLastIndex((note) => note.kind === kind);
   const failedModels = notes.flatMap((note) => (note.kind === "model" && !note.back ? [note.after] : []));
   const orders = folder.orders();
+  const thread = orders.findLast((order) => order.kind === "instruction")?.thread;
   const rest = last("rest");
   // Whether it is there is told only by what was noted since it was last opened.
   const now = sinceOpened(notes);
@@ -1144,6 +1154,7 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
     task: task.id,
     role: task.role,
     title: task.title,
+    ...(thread ? { thread } : {}),
     terminal: task.terminal ?? "",
     folder: task.folder,
     // An agent that was opened again began with the first model once more.

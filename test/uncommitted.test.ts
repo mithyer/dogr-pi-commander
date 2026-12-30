@@ -77,3 +77,17 @@ test("submodule: the commits of an agent in it are known in the project, those o
   run("four\n");
   assert.deepEqual(files(), ["sub"], "the commit of somebody else is among them");
 });
+
+test("threads: what was made for another thread is asked about, the own work and work without a thread is not", (t) => {
+  const { folder, git, write, known } = rig(t);
+  const work = { task: { folder, startCommit: git("rev-parse", "HEAD") }, runs: [], gone: false } as unknown as Work;
+  const before = snapshot(folder)!.tree!;
+  write("own.txt", "one");
+  const after = snapshot(folder)!.tree!;
+  work.runs.push({ before, after, files: ["own.txt"], from: 1, reviews: [], thread: "t1" });
+  assert.equal(known.open(folder, [work], "t1"), undefined);
+  assert.equal(known.open(folder, [work]), undefined);
+  assert.deepEqual(known.open(folder, [work], "t2")?.files, ["own.txt"]);
+  delete work.runs[0]!.thread;
+  assert.equal(known.open(folder, [work], "t2"), undefined);
+});
