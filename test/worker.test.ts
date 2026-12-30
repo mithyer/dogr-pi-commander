@@ -14,7 +14,7 @@ import type { SpaceScope } from "../src/scope.ts";
 import { type Note, type Task, TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { REFLOG_MARK } from "../src/snapshot.ts";
 import { type Answer, fakeModel } from "./fake-model.ts";
-import { until } from "./fixture.ts";
+import { submodule, until } from "./fixture.ts";
 
 /**
  * Starts pi as an agent, in a folder of its own, and closes everything after the test.
@@ -387,6 +387,23 @@ test("trees: what a debugger changed is noted around its run", async (t) => {
   assert.notEqual(before.tree, after.tree);
   // Written before the rest, so that the commander sees the change together with the news.
   assert.ok(notes.indexOf(after) < notes.findIndex((note) => note.kind === "rest"));
+});
+
+test("inside: files in a submodule that are not committed are noted for a debugger, before and after its run", async (t) => {
+  const { folder, work, dir, rest } = await agent(t, [DONE, DONE], undefined, "debugger");
+  const env = { PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: "1" };
+  const git = (...words: string[]) =>
+    execFileSync("git", ["-c", "user.name=made-up", "-c", "user.email=made-up@example.invalid", ...words], { cwd: work, env, encoding: "utf8" }).trim();
+  git("init", "--quiet", "-b", "main");
+  const inner = submodule({ folder: work, git }, "sub");
+  const noted = () => folder.notes().flatMap((note) => (note.kind === "before" || note.kind === "after" ? [note.inside] : []));
+  folder.order({ kind: "instruction", text: "Look." });
+  await rest();
+  assert.deepEqual(noted(), [undefined, undefined]);
+  writeFileSync(join(inner.folder, "a.txt"), "changed");
+  folder.order({ kind: "instruction", text: "Look again." });
+  await rest(2);
+  assert.deepEqual(noted().slice(2), [true, true]);
 });
 
 test("plan check: tests run and changes are noted only while the folder is held for it", async (t) => {

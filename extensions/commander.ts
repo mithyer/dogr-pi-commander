@@ -2227,7 +2227,7 @@ export default function commander(pi: ExtensionAPI): void {
     const { task, outcome, commit } = said;
     if (outcome !== "done") return `The last debugger, ${task}, did not pass it (${outcome}).`;
     if (isPassed(parts, id, landing)) return `The debugger ${task} passed exactly this.`;
-    if (commit === tip) return `The debugger ${task} passed this commit, but the files there were not exactly those of it.`;
+    if (commit === tip) return `The debugger ${task} passed this commit, but not exactly it: other files were there, or the commit changed while it looked.`;
     try {
       const since = (await scope.commitsBetween(folder, commit!, tip)).length;
       const brought = (await scope.commitsBetween(folder, commit!, old)).length;
@@ -2272,18 +2272,23 @@ export default function commander(pi: ExtensionAPI): void {
         if (left.length === 1) throw new Error(left[0]!.reason);
         if (left.length) throw new Error(["Nothing can land now:", ...piecesText(left)].join("\n"));
         // What was left after the last landing is in order by now.
-        if (threads.branchesOf(thread.id).some(({ landed }) => landed)) return `Nothing is left to land. ${finish(thread.id)}`;
+        if (threads.branchesOf(thread.id).some(({ landedBy }) => landedBy === thread.id)) return `Nothing is left to land. ${finish(thread.id)}`;
         throw new Error(pieces[0]?.over ?? `${thread.id} has no folder of its own by now. A branch lands from the folder in which its agents worked, before that is removed.`);
       }
       const { branch, base, tip, old, target, ahead, files, folder, data } = found;
       /** Counts who else works where files would change. */
       const others = async () => (target ? (await writersThere(scope, target)).length + (await usersAt(scope, target, ctx.cwd)) : 0);
       const busy = await others();
-      const passed = isPassed(parts, thread.id, found);
-      const title = passed ? LANDING_PASSED : LANDING;
-      const step = `bring ${branch} into ${base}`;
-      const ask = asking(ctx, purpose(step, params.why));
-      if (target && !(await mayMove(parts, target, ctx.cwd, ask, title, `Move ${base} forward in ${target}`))) {
+      const confirm = asking(ctx, purpose(`bring ${branch} into ${base}`, params.why));
+      /** Whether the check counted when the last question opened. */
+      let passed = false;
+      /** Asks with the title that fits the check at this very moment: it decides whether the question may be answered without the user. */
+      const ask: Ask = (_title, question) => {
+        passed = isPassed(parts, thread.id, found);
+        const waits = passed ? "" : "No debugger passed exactly these commits, so this question waits for you, however long it takes.\n\n";
+        return confirm(passed ? LANDING_PASSED : LANDING, waits + question);
+      };
+      if (target && !(await mayMove(parts, target, ctx.cwd, ask, LANDING, `Move ${base} forward in ${target}`))) {
         return "Not landed: the user does not want the files to change there now. Ask how to go on.";
       }
       const same = await alsoChanged(parts, thread.id, found);
@@ -2294,11 +2299,10 @@ export default function commander(pi: ExtensionAPI): void {
         await checkText(parts, thread.id, found),
         ...(same.length ? ["Others changed the same files, so they have to look again afterwards:", ...listed(same)] : []),
         target ? `${base} is checked out in ${target}; the files there change.` : `${base} is checked out nowhere, so no file changes.`,
-        ...(passed ? [] : ["No debugger passed exactly these commits, so this question waits for you, however long it takes."]),
         "",
         `Move ${base} forward to ${tip.slice(0, 12)}? Nothing is pushed.`,
       ];
-      if (!(await ask(title, text.join("\n")))) return "Not landed: the user does not want this now. Ask how to go on.";
+      if (!(await ask(LANDING, text.join("\n")))) return "Not landed: the user does not want this now. Ask how to go on.";
       // The question can stand for long. What goes in is what the user saw, or nothing.
       try {
         const now = (await survey(parts, mine(thread.id), named, ctx.cwd)).find((piece) => piece.folder === folder);
@@ -2312,7 +2316,7 @@ export default function commander(pi: ExtensionAPI): void {
       if (target) await scope.forward(target, tip);
       else await scope.moveBranch(folder, base, tip, old);
       // Also for a base that the call named: the branch must never go into another one later.
-      threads.made({ data, branch, base, thread: thread.id, landed: tip });
+      threads.made({ data, branch, base, thread: thread.id, landed: tip, landedBy: thread.id });
       const behind = threads.open.filter((each) => {
         const its = (each.places ?? []).find((place) => each.repositories?.[place.folder] === data);
         return each.id !== thread.id && its?.branch !== undefined && threads.madeBranch(data, its.branch)?.base === base;

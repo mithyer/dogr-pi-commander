@@ -17,6 +17,8 @@ export interface Run {
   after?: string;
   /** The commit that was checked out when it ended, or when it began while that is not known; missing from older agents. */
   commit?: string;
+  /** Set when it did not see exactly one commit: another one was checked out at its end, or files in a submodule were not committed. */
+  inexact?: true;
   /** The files that differ between the two, from the top of the repository. */
   files: string[];
   /** The lines added and removed; missing when nothing differs or git could not tell. */
@@ -106,12 +108,14 @@ export function runsOf(notes: Note[], orders: Order[]): Run[] {
       thread = orders[note.order]!.thread;
     } else if (note.kind === "before") {
       const commit = note.commit ? { commit: note.commit } : {};
-      runs.push({ ...(note.tree ? { before: note.tree } : {}), ...commit, files: [], from: note.at, reviews, ...(thread ? { thread } : {}) });
+      runs.push({ ...(note.tree ? { before: note.tree } : {}), ...commit, ...(note.inside ? { inexact: true as const } : {}), files: [], from: note.at, reviews, ...(thread ? { thread } : {}) });
     } else if (note.kind === "report" && open) {
       open.outcome = note.report.outcome;
       open.reviews = reviews;
     } else if (note.kind === "after" && open) {
       Object.assign(open, { to: note.at, ...(note.tree && note.files ? { after: note.tree, files: note.files } : {}) });
+      // From an older agent the commit before is not known, and neither is then whether it stayed the same.
+      if (note.inside || note.commit !== open.commit) open.inexact = true;
       if (note.commit) open.commit = note.commit;
       if (note.lines) open.lines = note.lines;
     } else if (note.kind === "reopened" && open) {

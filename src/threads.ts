@@ -42,6 +42,8 @@ export interface MadeBranch {
   thread?: string;
   /** The commit it was at when it last landed. Without its base, which may be gone by then, only this tells that nothing is left. */
   landed?: string;
+  /** The thread that landed it then. One that takes the branch over later has not landed anything by that. */
+  landedBy?: string;
 }
 
 /** One goal that can be finished by itself. */

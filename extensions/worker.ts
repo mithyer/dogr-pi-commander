@@ -12,7 +12,7 @@ import { HandedOn, installedPlugins, judgePlugin, pluginOf, repeatOf } from "../
 import { failureOf, useModel } from "../src/recovery.ts";
 import type { Choice } from "../src/roles.ts";
 import { purposeIn } from "../src/purpose.ts";
-import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, headCommit, hold, movedSince, ownFiles, snapshot } from "../src/snapshot.ts";
+import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, headCommit, hold, insideSubmodules, movedSince, ownFiles, snapshot } from "../src/snapshot.ts";
 import { type Answer, type Order, type Repeat, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder, owesReport } from "../src/tasks.ts";
 import { useVersion } from "../src/version.ts";
 import { neededSoon } from "../src/warm.ts";
@@ -261,6 +261,10 @@ export default function worker(pi: ExtensionAPI): void {
     error = undefined;
   };
 
+  /** Says for a note whether files in a submodule are not committed. Only a debugger has to have seen exactly what is committed. */
+  // TEST:worker.test.ts[inside]
+  const inside = (): { inside?: true } => (task.role === "debugger" && insideSubmodules(task.folder).length ? { inside: true } : {});
+
   /** Notes what the folder holds before a run on an instruction, or one that may go on with it, so that nobody has to take the agent's word for what it changed. */
   const lookBefore = () => {
     // A planner writes only its plan, which lies outside of the project. What it is allowed to change is noted call by call.
@@ -268,7 +272,7 @@ export default function worker(pi: ExtensionAPI): void {
     before = task.role === "planner" || (task.planCheck && !holds) ? undefined : snapshot(task.folder);
     commit = before && headCommit(task.folder);
     written.clear();
-    if (before) folder.note({ kind: "before", ...before, ...(commit ? { commit } : {}), at: Date.now() });
+    if (before) folder.note({ kind: "before", ...before, ...(commit ? { commit } : {}), ...inside(), at: Date.now() });
   };
 
   /**
@@ -298,7 +302,7 @@ export default function worker(pi: ExtensionAPI): void {
     // Two different trees count as a change. When nothing in between is the agent's, the first one stands for both.
     const end = task.role === "debugger" && !files?.length ? tree : after;
     const now = headCommit(task.folder);
-    folder.note({ kind: "after", ...(files ? { tree: end!, files } : {}), ...(now ? { commit: now } : {}), ...(lines ? { lines } : {}), at: Date.now() });
+    folder.note({ kind: "after", ...(files ? { tree: end!, files } : {}), ...(now ? { commit: now } : {}), ...inside(), ...(lines ? { lines } : {}), at: Date.now() });
   };
 
   /**

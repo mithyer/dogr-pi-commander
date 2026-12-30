@@ -195,11 +195,12 @@ export type Note =
   /**
    * The files of the folder before a run on an instruction, as a git tree; without it git could not tell. A planner changes nothing by
    * itself, so for it this stands before a call that was allowed to change files, and the next one after that call. `commit` is the one that
-   * was checked out then; older agents do not note it.
+   * was checked out then; older agents do not note it. `inside` is set for a debugger when files in a submodule are not committed, which
+   * the tree does not show.
    */
-  | { kind: "before"; tree?: string; commit?: string; at: number }
+  | { kind: "before"; tree?: string; commit?: string; inside?: true; at: number }
   /** The same after it, with the files that differ and the lines added and removed; without them git could not tell. */
-  | { kind: "after"; tree?: string; commit?: string; files?: string[]; lines?: [number, number]; at: number }
+  | { kind: "after"; tree?: string; commit?: string; inside?: true; files?: string[]; lines?: [number, number]; at: number }
   /** A run began; the user began it by typing, or the commander by an order. */
   | { kind: "busy"; by: "commander" | "user" }
   /** The user typed into the agent's pane. */

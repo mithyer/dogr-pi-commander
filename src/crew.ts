@@ -714,15 +714,15 @@ export class Crew {
    * @param thread - the thread
    * @param folder - the folder
    * @returns the debugger with its result, the commit that was checked out when it was done, as far as known, and the tree of the files when
-   *   that was the same before and after; nothing when none looked
+   *   that and the commit were the same before and after, with nothing uncommitted in a submodule; nothing when none looked
    */
   // TEST:land.test.ts[two threads]
   lastCheck(thread: string, folder: string): { task: string; outcome: Report["outcome"]; commit?: string; tree?: string } | undefined {
     return this.#worksIn(folder)
       .filter(({ task }) => task.role === "debugger" && task.checks !== undefined && !task.reviewer && !task.planCheck)
       .flatMap(({ task, runs }) =>
-        runs.flatMap(({ outcome, commit, before, after, to, from, thread: whose }) =>
-          outcome && whose === thread ? [{ task: task.id, outcome, at: to ?? from, ...(commit ? { commit } : {}), ...(after && after === before ? { tree: after } : {}) }] : [],
+        runs.flatMap(({ outcome, commit, before, after, inexact, to, from, thread: whose }) =>
+          outcome && whose === thread ? [{ task: task.id, outcome, at: to ?? from, ...(commit ? { commit } : {}), ...(after && after === before && !inexact ? { tree: after } : {}) }] : [],
         ),
       )
       .sort((a, b) => b.at - a.at)
