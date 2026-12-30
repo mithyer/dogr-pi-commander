@@ -239,6 +239,9 @@ it is off at first; each plugin has one switch for the commander and one for its
   simulator of this computer: taps, texts, starting apps and pictures of the screen. On a real phone each call is asked about, and so are
   installing and removing apps, their data and web addresses. An app in a simulator can be connected to something real: say in your task
   what the agent must not touch there.
+- One simulator or phone belongs to one agent at a time, across all commanders on this computer: a call of a tool that names a `device` takes it
+  until the agent comes to rest, and another agent is refused with the name of the one that has it. Shell commands such as `xcodebuild` or `adb`
+  are not seen, so there the commander has to name the device when it gives the work. What you do in the pane of an agent is never refused for it.
 - Every call of any other tool is asked about first, however harmless it is. What nobody may allow, such as `git push`, is also refused
   in the text of a command that such a tool would run.
 - "Always allow" covers one tool with whatever it is called, for every commander on this computer. Behind `pi-mcp-adapter` it covers one MCP

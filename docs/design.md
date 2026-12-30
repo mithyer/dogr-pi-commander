@@ -433,7 +433,7 @@ In Dogr a worktree is a space of its own. "Only its space" and "works with workt
 Two spaces can be folders of one repository, or even the same folder. Each commander alone cannot see that the other one changes the
 same files, so it reads what the other ones keep about their tasks (the owner's decision of 2026-12-24).
 
-- **Where from:** the task folders of the other spaces under `~/.local/state/dogr-pi-commander/`, only read; no new right, no
+- **Where from:** the task folders of the other spaces under `~/.local/state/dogr-pi-commander/` and in the state folders listed in `roots/` there, only read; no new right, no
   message between commanders, and it works across the two backends. Each commander writes the name of its space there
   (`space.json`).
 - **What it learns:** of the open tasks in the same repository the name of the space, whether it is the same checkout, the branch,
@@ -446,7 +446,8 @@ same files, so it reads what the other ones keep about their tasks (the owner's 
 - **Questions of agents:** `agent_answer` is held only for a planner that would change files; `task_report` says `shared` beside a question, so that the commander knows that
   a command on the branch or the commit reaches further.
 - Agents the user started by hand count as before: warned about, never blocked; now also those in other spaces.
-- **Limit:** two commanders that start a writer within the same seconds can both pass the check.
+- **At the same moment:** the new task is written first and the look is repeated afterwards, so of two commanders that start a writer in the same
+  seconds at most one goes on (section 7, "Devices"). A write that is allowed to a planner is only looked at once.
 
 ## 5. No output of its own (proposed)
 
@@ -460,9 +461,9 @@ kept outside the repository.
 | `pane_read` | Reads the last questions and answers of a pi in a pane of the user, after the user agreed | `shell resume-args`, pi's session file | yes |
 | `task_report` | Reads the last report of a task, the plan of a planner, what it changed with permission, and the refused tool calls. While a call waits for an answer it reads only that call, unless `whole` asks for everything | the worker's log and the plan file | yes |
 | `review_skip` | Leaves out the check of a coder's change and shows the user why (section 4). For a debugger's change the user is asked | the task files | yes |
-| `agent_start` | Starts the pi of a role with a task and the models of that role. While an agent of that role rests in the folder, or was closed there not long ago, it names it instead, until `fresh` says why it does not fit (section 7) | `shell run`; before it fixed git commands that read; `git commit` of the files shown, only when the user presses that button (section 7) | yes |
-| `agent_send` | Gives an instruction to one of its agents, with a new title when it is another piece of work | the worker extension | yes |
-| `agent_reopen` | Opens a closed agent again under its task, with its conversation (below), and with a new title when it is another piece of work | `shell run`; the kept conversation is moved back | yes |
+| `agent_start` | Starts the pi of a role with a task and the models of that role. While an agent of that role rests in the folder, or was closed there not long ago, it names it instead, until `fresh` says why it does not fit (section 7). `locks` names devices for this agent alone (section 7) | `shell run`; before it fixed git commands that read; `git commit` of the files shown, only when the user presses that button (section 7) | yes |
+| `agent_send` | Gives an instruction to one of its agents, with a new title when it is another piece of work. `locks` names devices for this agent alone (section 7) | the worker extension | yes |
+| `agent_reopen` | Opens a closed agent again under its task, with its conversation (below), and with a new title when it is another piece of work. `locks` names devices for this agent alone (section 7) | `shell run`; the kept conversation is moved back | yes |
 | `agent_answer` | Allows or refuses one tool call of an agent that waits, with `further` also the same step on the same device until the next instruction (section 8) | the worker extension | yes |
 | `agent_stop` | Interrupts or ends one of its agents | the worker extension; `shell kill` when it does not react | yes |
 | `project_facts` | Fixed read-only git questions: status, and the commits with their files, since a task began if wanted. A long answer is cut and says so | `shell exec` | yes |
@@ -894,7 +895,7 @@ and `src/threads.ts`, persisted in `followup.json` and `threads.json` next to th
 | Restart and cleanup | Persisted across an update restart (`renewed = true`: a due wake fires on resume). On a cold start (`renewed = false`), an already-expired wake is dropped with a notice without waking the model; a future wake stays scheduled. `/stop`, `/new` and `/resume` clear every wake-up and park the open threads (below). |
 | `goal_status` | Says how a goal stands: `active` (with a short summary), `parked`, `done` or `dropped`, surfaced in `space_status`. Checked once on `agent_settled` (zero periodic LLM polling): if a thread is still open while no agent is working, no `ask_user` form is open, no `wake_after` is scheduled, and the commander is not halted, plain code sends one `[note of dgrm, not a message of the user]` reminder for all open threads. Re-arms after user input, agent news, a fired wake, or a dispatch (`agent_start`/`agent_send`/`agent_reopen`). |
 
-### Threads: several goals side by side (asked, 2026-12-30; the first three of five steps are built)
+### Threads: several goals side by side (asked, 2026-12-30; the first four of five steps are built)
 
 Only one goal and one wake-up were kept per space, so a second one silently replaced the first. Now each independent goal is a **thread**: a
 record in `threads.json`, written by the commander of the space alone. It is no process and starts nothing.
@@ -933,7 +934,25 @@ record in `threads.json`, written by the commander of the space alone. It is no 
 | Landed once | The base a branch went into is noted with the commit (`bases`, `landed`), also when the call named it, so a branch never goes into a second one. `landedBy` names the thread: one that takes the branch over later has not landed anything by that. A `base` in a later call is no mistake for a branch that has nothing left. |
 | Not covered | A thread is needed, and its worktree must still be there. A submodule that landed is not recorded in the project around it: that is `git_commit`, as before. |
 
-Not built yet: locks for devices and for names that agents share.
+### Devices: one agent at a time (asked, 2026-12-30)
+
+Two agents could use the same simulator and nobody noticed. Now a device belongs to one agent of this computer while it works (`src/locks.ts`).
+
+| Point | Rule |
+|---|---|
+| Record | There is no list of holders and nothing is given back after a crash: a lock is derived from the files of the tasks. `using.json` in the folder of a task has the devices that its agent uses, and only its extension writes it. `locks` in `task.json` has what the commander declared. |
+| By itself | Every call of a plugin's tool with a `device`, however deep it stands, also behind the MCP gateway, takes that device. A list of steps takes all of its devices or none. A UUID counts the same in small and in capital letters. Other names of the parameter are not known. |
+| Declared | `locks: ["device:<id>"]` of `agent_start`, `agent_send` and `agent_reopen`. **Shell commands are not looked at**: many name no id, and one in a text that is only read would count as a use. |
+| How long | Until the agent comes to rest, for whatever reason, or its process is gone. A run of the user keeps what was declared only while the report on that instruction is owed. |
+| In use | The call or the start is refused at once and names the holder. Nobody waits inside of a run, so run locks cannot form a circle. An agent is refused before the commander is asked about its call, and takes the device after the yes, so one that waits for an answer holds none. |
+| Runs of the user | The device is noted, and nothing is refused. So two can have one device then. |
+| A word to an agent at work | It only adds locks. When it cannot be sent, the agent keeps what it had. An instruction to one at rest replaces them. |
+| Taking | Look, write it down, look again; when somebody else is there, take it back, wait 50 to 200 ms and try again, three times. Both write before they look, so never do both get it. The commander writes `claiming` (its process) into `task.json` until the instruction is written; the folder of a writer is claimed the same way. Only then is a resting agent closed to make room. |
+| A commander that dies | Its claim counts only while its process runs. A task whose pi never came up is gone at once then, but is told as news only after a minute, because its pi may still come. One of an older version without `claiming` counts for a minute. |
+| Whole computer | Commanders with another `XDG_STATE_HOME` note their state folder in `~/.local/state/dogr-pi-commander/roots/`, one file each. Every look reads all of them. An entry whose folder is gone does no harm. |
+| Not covered | What the user does by hand, other users, agents of a `dgrm` before this version, and an agent that uses a device in the shell which nobody declared. A process that an agent left running goes on after its lock ended. |
+
+Not built yet: locks for names that agents share, and locks of a whole thread.
 
 ## 8. Safety (proposed)
 
