@@ -139,8 +139,12 @@ test("order: a thread waits until those before it are over, never in a circle, a
   threads.close("dropped", "t1");
   threads.mayWrite("t2", "/a");
   assert.deepEqual(threads.waiting("t1").map(({ id }) => id), ["t2"]);
-  threads.activate("three", "t3", 1, [NONE]);
+  // Only the order changes, so the goal need not be said again.
+  assert.equal(threads.activate(undefined, "t3", 1, [NONE]).goal, "three");
   assert.deepEqual(waits("t3"), []);
+  assert.equal(threads.activate(" ", "t3", 1, ["t2"]).goal, "three");
+  assert.deepEqual(waits("t3"), ["t2"]);
+  assert.throws(() => threads.activate(undefined, NEW, 1, ["t2"]), /summary is empty/);
 });
 
 test("places: one open thread for each, submodules and the project around them are one, and a single goal is free", (t) => {
@@ -165,6 +169,10 @@ test("places: one open thread for each, submodules and the project around them a
   assert.throws(() => threads.activate(undefined, "t1"), /t2 \("two"\) is open and has \/repo\/a/);
   threads.leave("/repo/a");
   assert.equal(threads.activate(undefined, "t1").state, "open");
+  // Which repository a folder belonged to is known after it was left, also by the next commander.
+  threads.claim("t1", { folder: "/repo/c" }, "/repo/.git");
+  threads.leave("/repo/c");
+  assert.equal(open().find("t1")!.repositories?.["/repo/c"], "/repo/.git");
 });
 
 test("branches: one belongs to the first thread that writes on it until that is over", (t) => {

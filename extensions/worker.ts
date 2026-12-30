@@ -262,7 +262,8 @@ export default function worker(pi: ExtensionAPI): void {
   /** Notes what the folder holds before a run on an instruction, or one that may go on with it, so that nobody has to take the agent's word for what it changed. */
   const lookBefore = () => {
     // A planner writes only its plan, which lies outside of the project. What it is allowed to change is noted call by call.
-    before = task.role === "planner" ? undefined : snapshot(task.folder);
+    // Who checks a plan changes nothing, and what somebody else changes there meanwhile must not count as its work.
+    before = task.role === "planner" || task.planCheck ? undefined : snapshot(task.folder);
     commit = before && headCommit(task.folder);
     written.clear();
     if (before) folder.note({ kind: "before", ...before, ...(commit ? { commit } : {}), at: Date.now() });

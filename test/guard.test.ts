@@ -750,6 +750,21 @@ test("links: ordinary ones cause neither a question nor a refusal", (t) => {
   assert.equal(outcome("bash", { command: "cp a.txt node_modules/kit/b.js" }, roles[0]!), "run");
 });
 
+test("plan check: a debugger that checks a plan reads, and nobody can allow it to change files", () => {
+  const decided = (tool: string, input: Record<string, unknown>, work: Work) => {
+    const verdict = besideReading(work, (each) => judge(tool, input, each));
+    return !verdict ? "run" : "ask" in verdict ? "ask" : "refuse";
+  };
+  const checker: Work = { role: "debugger", folder: WORK, readOnly: true, planCheck: true };
+  const shell = (command: string, work = checker) => decided("bash", { command }, work);
+  for (const command of ["git log --oneline", "git diff", "grep -rn made src", "ls -la"]) assert.equal(shell(command), "run", command);
+  for (const command of ["npm test", "echo x > a.txt", "rm a.txt", "git commit -m x", "node made-up.js"]) assert.equal(shell(command), "refuse", command);
+  for (const tool of ["write", "edit"]) assert.equal(decided(tool, { path: `${WORK}/a.txt`, content: "x" }, checker), "refuse", tool);
+  assert.equal(decided("read", { path: `${WORK}/a.txt` }, checker), "run");
+  // Who judges a change still runs the tests.
+  assert.equal(shell("npm test", { role: "debugger", folder: WORK, readOnly: true }), "run");
+});
+
 test("read only: a debugger writes in its folder, unless it judges another one's changes or nobody could see its own", (t) => {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-guard-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));

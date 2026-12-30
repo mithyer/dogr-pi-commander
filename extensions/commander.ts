@@ -9,7 +9,7 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { keepCache, prepareRequests } from "../src/cache.ts";
 import { holdsSpace } from "../src/claim.ts";
 import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, usualAgentDir } from "../src/conversation.ts";
-import { type AgentFacts, Crew, type Experienced, type News } from "../src/crew.ts";
+import { type AgentFacts, Crew, type Experienced, type News, checksPlan } from "../src/crew.ts";
 import { FollowUp, MAX_WAKE_MINUTES, MAX_WAKE_STREAK, MIN_WAKE_MINUTES, formatTime } from "../src/followup.ts";
 import type { Undecided } from "../src/review.ts";
 import { overlap, within } from "../src/guard.ts";
@@ -711,7 +711,7 @@ export default function commander(pi: ExtensionAPI): void {
 
   /** Finds the agents of other commanders that may change the checkout of a folder. A planner changes nothing. */
   const writersThere = async (scope: SpaceScope, folder: string): Promise<Near[]> =>
-    (await around(process.env, scope, folder)).filter((other) => other.here && other.agent.role !== "planner");
+    (await around(process.env, scope, folder)).filter((other) => other.here && other.agent.role !== "planner" && !other.agent.planCheck);
 
   /**
    * Asks the user before an agent changes files in a checkout in which another commander has agents. Plain code asks, so that the
@@ -737,21 +737,8 @@ export default function commander(pi: ExtensionAPI): void {
     return true;
   };
 
-  /** The git data folder of each folder that a thread writes in; checkouts with the same one belong to one repository. */
-  const repositories = new Map<string, string | undefined>();
   /** The files shared by two threads that the model was told of. Only in memory: a new commander says it once more. */
   const toldShared = new Set<string>();
-
-  /**
-   * Finds the repositories of the folders that threads write in, so that `look` can compare their files without waiting for git. With
-   * one open thread there is nothing to compare.
-   */
-  const learnRepositories = async ({ scope, threads }: Parts): Promise<void> => {
-    if (threads.open.length < 2) return;
-    for (const { folder } of threads.open.flatMap(({ places = [] }) => places)) {
-      if (!repositories.has(folder)) repositories.set(folder, (await scope.repository(folder).catch(() => undefined))?.data);
-    }
-  };
 
   /**
    * Finds the files that an agent and another open thread both changed in one repository. Each is told once for the same two threads.
@@ -762,14 +749,16 @@ export default function commander(pi: ExtensionAPI): void {
    */
   // TEST:extension.test.ts[threads: files]
   const sharedFiles = ({ crew, threads }: Parts, agent: AgentFacts): Shared[] => {
-    const data = repositories.get(agent.folder);
+    /** The git data of a folder of a thread. It is kept with the thread, so it is still known once a worktree was removed. */
+    const repository = (id: string | undefined, folder: string) => threads.find(id)?.repositories?.[folder];
+    const data = repository(agent.thread, agent.folder);
     const others = new Set(threads.open.flatMap(({ id }) => (id === agent.thread ? [] : [id])));
     if (!data || !agent.thread || !others.size || agent.state === "working") return [];
     const runs = crew.changedFor();
     const own = new Set(runs.filter(({ task, thread }) => task === agent.task && thread === agent.thread).flatMap(({ files }) => files));
     const found = new Map<string, Set<string>>();
     for (const { thread, folder, files } of runs) {
-      if (!others.has(thread) || repositories.get(folder) !== data) continue;
+      if (!others.has(thread) || repository(thread, folder) !== data) continue;
       for (const file of files) {
         const key = `${[agent.thread, thread].sort().join(" ")} ${data}\0${file}`;
         if (!own.has(file) || toldShared.has(key)) continue;
@@ -780,19 +769,27 @@ export default function commander(pi: ExtensionAPI): void {
     return [...found].map(([file, by]) => ({ file, threads: [...by] }));
   };
 
+  /** Tells whether the task that an agent checks belongs to a thread. A debugger that goes on for another thread checks nothing there. */
+  const checksFor = (crew: Crew, id: string, checks: string | undefined): boolean => checks !== undefined && agentOf(crew, checks)?.thread === id;
+
+  /** Tells whether an agent only looks at what a thread has: a planner, or a debugger with a plan of that thread. It needs no place. */
+  const onlyReads = (crew: Crew, id: string, { role, checks, planCheck }: Pick<AgentFacts, "role" | "checks" | "planCheck">): boolean =>
+    role === "planner" || (planCheck === true && checksFor(crew, id, checks));
+
   /**
    * Makes sure that a thread may have an agent change files in a folder: in its turn, in a place of its own, on a branch that is not
-   * meant for another one, and beside not too many others. Without a thread, or for a planner, there is nothing to look at.
+   * meant for another one, and beside not too many others. Without a thread, or for an agent that only reads, there is nothing to look at.
    *
    * @param parts - the space with its agents and threads
    * @param id - the thread of the instruction, if any
-   * @param agent - the role, the folder, and the task whose work it checks, if any
+   * @param agent - the role, the folder, the task whose work it checks, if any, and whether that is a plan
    * @throws Error with what to do instead
    */
   // TEST:extension.test.ts[threads: order, threads: a second goal, threads: no more than three, threads: a branch]
-  const mayWrite = async ({ scope, crew, threads }: Parts, id: string | undefined, { role, folder, checks }: Pick<AgentFacts, "role" | "folder" | "checks">): Promise<void> => {
-    if (!id || role === "planner") return;
-    threads.mayWrite(id, folder, role === "coder" || !checks);
+  const mayWrite = async ({ scope, crew, threads }: Parts, id: string | undefined, agent: Pick<AgentFacts, "role" | "folder" | "checks" | "planCheck">): Promise<void> => {
+    if (!id || onlyReads(crew, id, agent)) return;
+    const { role, folder, checks } = agent;
+    threads.mayWrite(id, folder, role === "coder" || !checksFor(crew, id, checks));
     const writing = crew.writing();
     const most = settingsNow().writing ?? WRITING;
     if (!writing.includes(id) && writing.length >= most) {
@@ -814,8 +811,9 @@ export default function commander(pi: ExtensionAPI): void {
 
   /** Remembers where a thread writes, once an agent has its instruction. */
   // TEST:extension.test.ts[threads: a second goal, threads: a branch]
-  const claimPlace = async ({ scope, threads }: Parts, id: string | undefined, { role, folder }: Pick<AgentFacts, "role" | "folder">): Promise<void> => {
-    if (!id || role === "planner") return;
+  const claimPlace = async ({ scope, crew, threads }: Parts, id: string | undefined, agent: AgentFacts): Promise<void> => {
+    if (!id || onlyReads(crew, id, agent)) return;
+    const { folder } = agent;
     const branch = (await scope.folderFacts(folder))?.branch;
     threads.claim(id, { folder, ...(branch ? { branch } : {}) }, (await scope.repository(folder))?.data);
   };
@@ -1073,7 +1071,6 @@ export default function commander(pi: ExtensionAPI): void {
       try {
         const all = await parts();
         const { scope, crew, threads } = all;
-        await learnRepositories(all);
         if (name === undefined) {
           const found = (await scope.status()).name;
           crew.prune();
@@ -1519,10 +1516,11 @@ export default function commander(pi: ExtensionAPI): void {
    */
   // TEST:extension.test.ts[threads: two goals]
   const standings = ({ crew, threads }: Parts): (Thread & { standing: Standing; agents: string[] })[] => {
-    const all = crew.list();
+    // One that was closed to make room for a check still has its change waiting.
+    const all = [...crew.list().filter(({ state }) => state !== "gone"), ...crew.closedUndecided()];
     return threads.open.map((each) => {
       const before = threads.waitsFor(each).map(({ id }) => id);
-      const agents = all.filter((agent) => agent.thread === each.id && agent.state !== "gone");
+      const agents = all.filter((agent) => agent.thread === each.id);
       const standing = agents.some(({ asks, outcome }) => asks || outcome === "question")
         ? "asks"
         : agents.some(({ state }) => state === "working")
@@ -1556,6 +1554,8 @@ export default function commander(pi: ExtensionAPI): void {
       for (const { agent } of near) {
         if (!branches.has(agent.folder)) branches.set(agent.folder, (await scope.folderFacts(agent.folder).catch(() => undefined))?.branch);
       }
+      // Their panes are gone, but the decision about their changes is not.
+      const closed = crew.closedUndecided().map(({ task, title, thread, folder }) => JSON.stringify({ task, goal: oneLine(title), ...(thread ? { thread } : {}), folder }));
       const tracking = [...describeThreads(standings(parts), threads.parked), ...followup.describe()];
       return [
         ...[describe(name, panes, crew.list().map((agent) => crew.experienced(agent))), ""],
@@ -1565,6 +1565,7 @@ export default function commander(pi: ExtensionAPI): void {
             return { ...other, branch: branches.get(folder), ...(folder === ctx.cwd ? {} : { folder }) };
           }),
         ),
+        ...(closed.length ? ["Closed to make room for a check, while their own change waits: have it checked, or say with review_skip why not.", ...closed, ""] : []),
         ...(made.length ? ["Worktrees you made:", ...made, ""] : []),
         ...(inside.length ? [`Submodules of your folder, for the parameter submodule: ${JSON.stringify(inside.map(({ path }) => path))}`, ""] : []),
         ...(tracking.length ? [...tracking, ""] : []),
@@ -1663,8 +1664,11 @@ export default function commander(pi: ExtensionAPI): void {
       }
       const meant = parts.threads.which({ named: namedThread(params.thread), role, ...(checked ? { checked } : {}) });
       const { folder, tree, around: project } = await placeOf(parts, params, ctx.cwd);
-      await mayWrite(parts, meant, { role, folder, checks });
-      crew.room(role, folder, limits, checks);
+      const planCheck = checksPlan(role, checked);
+      await mayWrite(parts, meant, { role, folder, checks, ...(planCheck ? { planCheck } : {}) });
+      crew.room(role, folder, limits, checks, planCheck);
+      /** Whether it can change files, so that it matters who else is there. */
+      const writes = role !== "planner" && !planCheck;
       // Said by plain code, because the model forgets who is there. Who judges a debugger's changes is always somebody new.
       const free = checked?.role === "debugger" || params.fresh?.trim() ? [] : crew.free(role, folder, limits, checks);
       if (free.length) {
@@ -1683,8 +1687,8 @@ export default function commander(pi: ExtensionAPI): void {
       }
       const about = purpose(`start a ${role}: ${title}`, params.plan, params.saw);
       const ask = asking(ctx, about);
-      const working = role === "planner" ? 0 : await usersAt(scope, folder, ctx.cwd);
-      const near = role === "planner" ? [] : (await writersThere(scope, folder)).filter((other) => !beside.has(other.key));
+      const working = writes ? await usersAt(scope, folder, ctx.cwd) : 0;
+      const near = !writes ? [] : (await writersThere(scope, folder)).filter((other) => !beside.has(other.key));
       // A worktree is made for this, so nobody is asked. A check has to stay where the work is. A submodule as well unless the commander
       // chose otherwise, because the project around it uses the files in that place.
       if ((working || near.length) && !tree && !project && !checks && !params.here?.trim() && (await couldMove(scope, folder))) {
@@ -1705,7 +1709,7 @@ export default function commander(pi: ExtensionAPI): void {
       const refused = role === "coder" ? await unchecked(crew, folder, ctx, ask) : undefined;
       if (refused) return `Not started: ${refused}`;
       // A coder and a debugger change files, so both ask.
-      if (role !== "planner") {
+      if (writes) {
         if (working) {
           const reason = params.here?.trim() ? ` The commander says why it does not use a worktree: ${oneLine(params.here)}` : "";
           const place = project ? `${folder} or in the project around it` : folder;
@@ -1716,7 +1720,7 @@ export default function commander(pi: ExtensionAPI): void {
         if (held) return `Not started: ${held}`;
       }
       // Asked last, so that little time passes between the look at the other commanders and the start.
-      if (role !== "planner" && !(await mayShare(scope, folder, ask))) {
+      if (writes && !(await mayShare(scope, folder, ask))) {
         return (
           `Not started: the user does not want a ${role} beside the agents of another commander. Use a worktree (worktree_add, then ` +
           "agent_start with worktree), or ask how to go on."
@@ -2004,25 +2008,27 @@ export default function commander(pi: ExtensionAPI): void {
       crew.canSend(params.task);
       const meant = parts.threads.which({ named: namedThread(params.thread), role: agent.role, present: agent.thread, working: agent.state === "working" });
       mayGoTo(parts, params.task, meant, namedThread(params.thread));
-      // A word to an agent at work starts nothing.
-      if (agent.state !== "working") await mayWrite(parts, meant, agent);
+      // A word to an agent at work starts nothing, unless its run belonged to no thread and now becomes one of this thread.
+      const joins = agent.state !== "working" || agent.thread !== meant;
+      if (joins) await mayWrite(parts, meant, agent);
+      const writes = agent.role !== "planner" && !agent.planCheck;
       const about = purpose(`send ${agent.role} ${agent.task} (${agent.title}) a further instruction`, params.plan, params.saw);
       const ask = asking(ctx, about);
       if (!(await mayTouch(crew, agent, ask))) return `Not sent: the user keeps ${agent.task} for now.`;
       const refused = agent.role === "coder" ? await unchecked(crew, agent.folder, ctx, ask) : undefined;
       if (refused) return `Not sent: ${refused}`;
-      if (agent.role !== "planner" && !(await mayShare(scope, agent.folder, ask))) {
+      if (writes && !(await mayShare(scope, agent.folder, ask))) {
         return `Not sent: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
       }
       const wentOn = await mayGoOn(parts, ask, agent.checks ?? agent.task);
       if (!wentOn) return "Not sent: the user wants to stop after these failures. Ask how to go on.";
       // A word to an agent at work stays in its run. Any other instruction could commit what was left for another thread.
-      const held = agent.role === "planner" || agent.state === "working" ? undefined : await settle(parts, agent.folder, ctx, about, "send it", meant);
+      const held = !writes || agent.state === "working" ? undefined : await settle(parts, agent.folder, ctx, about, "send it", meant);
       if (held) return `Not sent: ${held}`;
       const others = othersFor(crew, ctx, agent);
       const models = others && "models" in others ? others : undefined;
       await crew.send(params.task, params.instruction, { gist: params.gist, title: params.title?.trim() || undefined, thread: meant, others: models });
-      if (agent.state !== "working") await claimPlace(parts, meant, agent);
+      if (joins) await claimPlace(parts, meant, agent);
       toAnswer.delete(params.task);
       waitingUser.delete(params.task);
       wentOn();
@@ -2052,6 +2058,7 @@ export default function commander(pi: ExtensionAPI): void {
       const by = crew.canReopen(params.task, limits);
       const agent = crew.report(params.task).agent;
       const { role, title } = agent;
+      const writes = role !== "planner" && !agent.planCheck;
       const meant = parts.threads.which({ named: namedThread(params.thread), role, present: agent.thread });
       mayGoTo(parts, agent.task, meant, namedThread(params.thread));
       const { folder, tree, around: project } = await placeOf(parts, { checks: params.task }, ctx.cwd);
@@ -2068,7 +2075,7 @@ export default function commander(pi: ExtensionAPI): void {
       const refused = role === "coder" ? await unchecked(crew, folder, ctx, ask) : undefined;
       if (refused) return `Not opened: ${refused}`;
       // One question for both, so that the user does not confirm the same step twice.
-      const working = role === "planner" ? 0 : await usersAt(scope, folder, ctx.cwd);
+      const working = writes ? await usersAt(scope, folder, ctx.cwd) : 0;
       const reasons = [
         ...(by === "user" ? ["You closed it, or its terminal was closed."] : []),
         ...(working ? [`${working} agent(s) of yours are working in ${folder}${project ? " or in the project around it" : ""}.`] : []),
@@ -2077,9 +2084,9 @@ export default function commander(pi: ExtensionAPI): void {
         const go = await ask("Open an agent again", `${reasons.join(" ")} Open ${agent.task} again?`);
         if (!go) return `Not opened: the user does not want ${agent.task} back now. Ask how to go on.`;
       }
-      const held = role === "planner" ? undefined : await settle(parts, folder, ctx, about, "open it", meant);
+      const held = writes ? await settle(parts, folder, ctx, about, "open it", meant) : undefined;
       if (held) return `Not opened: ${held}`;
-      if (role !== "planner" && !(await mayShare(scope, folder, ask))) {
+      if (writes && !(await mayShare(scope, folder, ask))) {
         return `Not opened: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
       }
       const now = await crew.reopen(agent.task, {
@@ -2345,7 +2352,7 @@ export default function commander(pi: ExtensionAPI): void {
       "schedule a wake-up, ask the user, or mark it done.",
     {
       state: { type: "string", enum: ["active", "done", "parked", "dropped"], description: "How the goal stands from now on" },
-      summary: { type: "string", description: 'One short sentence naming the goal and what remains. Required when state is "active", except to take up a parked thread as it was' },
+      summary: { type: "string", description: 'One short sentence naming the goal and what remains. Required when state is "active", except to take up a parked thread as it was, or to change only its order with after' },
       thread: { type: "string", description: `"${NEW}" for a further goal beside an open one, or the id of a thread, for example t1. Needed only when several are open` },
       after: {
         type: "array",

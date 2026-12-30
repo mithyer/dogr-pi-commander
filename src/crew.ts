@@ -70,6 +70,17 @@ export interface CrewParts {
   env: Env;
 }
 
+/**
+ * Tells whether an agent is started to check a plan.
+ *
+ * @param role - its role
+ * @param author - the one whose work it checks, if any
+ * @returns true for a debugger of a planner, which gets no way to change files; else nothing
+ */
+// TEST:extension.test.ts[threads: checking a plan]
+export const checksPlan = (role: Role, author: { role: Role } | undefined): true | undefined =>
+  role === "debugger" && author?.role === "planner" ? true : undefined;
+
 /** What is known about an agent. */
 export interface AgentFacts {
   /** The id of its task. */
@@ -90,6 +101,8 @@ export interface AgentFacts {
   failedModels: string[];
   /** The plan file of a planner. */
   plan?: string;
+  /** Set for a debugger that checks a plan and can only read. */
+  planCheck?: true;
   /** The id of the task whose work it checks. */
   checks?: string;
   /** Set for a debugger that checks what another debugger changed. */
@@ -380,17 +393,18 @@ export class Crew {
   // TEST:crew.test.ts[start, limit, one writer, planner, broken start]
   async start(wanted: StartWanted): Promise<AgentFacts & { closed?: string }> {
     const { role, title, folder, around, models, set, limits, checks, git } = wanted;
-    this.room(role, folder, limits, checks);
     const author = checks ? this.#find(checks).task() : undefined;
+    const planCheck = checksPlan(role, author);
+    this.room(role, folder, limits, checks, planCheck);
     // A debugger that is asked about another one's changes judges them and writes nothing. Without git nobody can see what a
     // debugger wrote, so it writes nothing there either.
     const reviewer = role === "debugger" && this.unchecked(folder).some((change) => change.task === author?.id && change.after);
-    const readOnly = role === "debugger" && (reviewer || !git);
+    const readOnly = role === "debugger" && (reviewer || planCheck === true || !git);
     const bridge = bridgeFor(models, this.#parts.env);
     const plugins = pluginsFor("agents", this.#parts.env).map((plugin) => plugin.folder);
     // Before the task is written: should git not answer, there is no half started agent.
     const instruction = around ? `${wanted.instruction}\n\n${aroundText(around)}` : wanted.instruction;
-    const brief = await this.#brief({ role, folder, reviewer, readOnly, ...(author ? { checks: author.id } : {}) }, instruction, wanted.thread);
+    const brief = await this.#brief({ role, folder, reviewer, readOnly, ...(planCheck ? { planCheck } : {}), ...(author ? { checks: author.id } : {}) }, instruction, wanted.thread);
     const closed = await this.#makeRoom(limits, checks);
     const kept = TaskFolder.create(this.#place, {
       ...{ role, title, folder, models, since: Date.now() },
@@ -400,6 +414,7 @@ export class Crew {
       ...(author ? { checks: author.id } : {}),
       ...(reviewer ? { reviewer } : {}),
       ...(readOnly ? { readOnly } : {}),
+      ...(planCheck ? { planCheck } : {}),
       ...(git?.commit ? { startCommit: git.commit } : {}),
     });
     const { id } = kept.task();
@@ -423,11 +438,11 @@ export class Crew {
   // TEST:crew.test.ts[reopen]
   canReopen(id: string, limits: Limits): "commander" | "user" | "nobody" {
     const kept = this.#find(id);
-    const { role, folder, checks } = kept.task();
+    const { role, folder, checks, planCheck } = kept.task();
     if (factsOfTask(kept).state !== "gone") throw new Error(`The agent of ${id} is still open. Use agent_send.`);
     if (!kept.lastSession()) throw new Error(`The conversation of ${id} is not there any more. Start a new agent.`);
     if (!existsSync(folder)) throw new Error(`The folder ${id} worked in is not there any more: ${folder}. Start a new agent.`);
-    this.room(role, folder, limits, checks);
+    this.room(role, folder, limits, checks, planCheck);
     const notes = kept.notes();
     const from = notes.findLast((note) => note.kind === "reopened")?.orders ?? 0;
     if (kept.orders().slice(from).some((order) => order.kind === "end")) return "commander";
@@ -456,7 +471,7 @@ export class Crew {
   async reopen(id: string, wanted: ReopenWanted): Promise<AgentFacts & { closed?: string }> {
     this.canReopen(id, wanted.limits);
     const kept = this.#find(id);
-    const { terminal: _, bridge: __, began: ___, ...before } = kept.task();
+    const { terminal: _, bridge: __, began: ___, madeRoom: ____, ...before } = kept.task();
     const task = { ...before, title: wanted.title ?? before.title };
     // Everything that can fail comes before the first change.
     const bridge = bridgeFor(wanted.models, this.#parts.env);
@@ -538,17 +553,18 @@ export class Crew {
    * @param folder - the folder it would work in
    * @param limits - the limits of the user
    * @param checks - the id of the task whose work it would check; that agent is not closed for it
+   * @param planCheck - whether that work is a plan: such a check only reads, so it may work beside others
    * @throws Error when a limit is reached and no agent can be closed for it, or when another agent is changing the folder
    */
   // TEST:crew.test.ts[limit, one writer], extension.test.ts[questions]
-  room(role: Role, folder: string, limits: Limits, checks?: string): void {
+  room(role: Role, folder: string, limits: Limits, checks?: string, planCheck = false): void {
     // A resting agent counts as well: its pi is open and its tab takes the user's attention.
     const open = this.list().filter((agent) => agent.state !== "gone");
     if (open.length >= limits.agents && !this.#spare(checks)) {
       const more = checks ? ` Or wait until another one is done: that one is closed for this check. With a higher limit of agents (/setting) checks need not wait.` : "";
       throw new Error(`${open.length} agents are open, which is the limit. None of them is surely done. End one that is no longer needed: ${open.map((agent) => agent.task).join(", ")}.${more}`);
     }
-    if (role !== "planner") this.oneWriter(folder);
+    if (role !== "planner" && !planCheck) this.oneWriter(folder);
   }
 
   /**
@@ -598,8 +614,11 @@ export class Crew {
   async #makeRoom(limits: Limits, checks?: string): Promise<string | undefined> {
     if (this.list().filter((agent) => agent.state !== "gone").length < limits.agents) return undefined;
     const spare = this.#spare(checks);
-    if (spare) await this.end(spare.task);
-    return spare?.task;
+    if (!spare) return undefined;
+    await this.end(spare.task);
+    const kept = this.#find(spare.task);
+    if (this.undecided(spare.task)) kept.save({ ...kept.task(), madeRoom: true });
+    return spare.task;
   }
 
   /**
@@ -619,7 +638,9 @@ export class Crew {
       .map(factsOfTask)
       .filter(
         (agent) =>
-          agent.role === role && agent.folder === folder && !agent.reviewer && !agent.userTyped && agent.state !== "working" && (!checks || agent.checks === checks),
+          agent.role === role && agent.folder === folder && !agent.reviewer && !agent.userTyped && agent.state !== "working" &&
+          // Who checks a plan can only read, so it is of no use for other work.
+          (checks ? agent.checks === checks : !agent.planCheck),
       );
     /** Whether a closed agent can come back without a question to the user, who may have closed it on purpose. */
     const returns = ({ task }: AgentFacts) => {
@@ -656,10 +677,24 @@ export class Crew {
     return this.#open().map(factsOfTask);
   }
 
-  /** @returns the threads that have a coder or debugger at work, each once */
+  /**
+   * Lists the coders that were closed to make room for a check while their own change waited for a decision. It still waits, although no pane
+   * shows them any more.
+   *
+   * @returns those whose change was neither checked nor skipped since
+   */
+  // TEST:extension.test.ts[threads: closing an undecided, closed for a check]
+  closedUndecided(): AgentFacts[] {
+    return TaskFolder.all(this.#place).flatMap((folder) => {
+      const task = folder.task();
+      return task.madeRoom && folder.seen().gone && this.#told(task).undecided ? [factsOfTask(folder)] : [];
+    });
+  }
+
+  /** @returns the threads that have a coder or debugger at work, each once; the check of a plan only reads and does not count */
   // TEST:extension.test.ts[threads: no more than three]
   writing(): string[] {
-    const working = this.list().filter(({ role, state }) => role !== "planner" && state === "working");
+    const working = this.list().filter(({ role, planCheck, state }) => role !== "planner" && !planCheck && state === "working");
     return [...new Set(working.flatMap(({ thread }) => thread ?? []))];
   }
 
@@ -765,8 +800,8 @@ export class Crew {
    */
   // TEST:crew.test.ts[one writer]
   canSend(id: string): void {
-    const { role, folder } = this.#here(id).task();
-    if (role !== "planner") this.oneWriter(folder, id);
+    const { role, folder, planCheck } = this.#here(id).task();
+    if (role !== "planner" && !planCheck) this.oneWriter(folder, id);
   }
 
   /**
@@ -1008,7 +1043,7 @@ export class Crew {
    * Makes sure that only one agent at a time changes a folder, whatever the model decided. Whoever works in a submodule of it or in the
    * project around it is in the way as well, whoever works in another submodule beside it is not. One that rests is not in the way: a debugger
    * checks the work of a coder in the same folder while the coder waits. A planner is only while a call runs that was allowed to change
-   * files.
+   * files, and a debugger that checks a plan never, because it only reads.
    *
    * @param folder - the folder
    * @param self - the id of a task that does not count
@@ -1017,8 +1052,8 @@ export class Crew {
   // TEST:crew.test.ts[one writer, submodules]
   oneWriter(folder: string, self?: string): void {
     const other = this.list().find(
-      ({ task, role, folder: place, state }) =>
-        state === "working" && task !== self && overlap(place, folder) && (role !== "planner" || changesNow(this.#find(task))),
+      ({ task, role, planCheck, folder: place, state }) =>
+        state === "working" && task !== self && !planCheck && overlap(place, folder) && (role !== "planner" || changesNow(this.#find(task))),
     );
     if (other) throw new Error(`${other.task} (${other.title}) is working in ${other.folder}. Wait for its report, or interrupt it first.`);
   }
@@ -1120,14 +1155,14 @@ export class Crew {
    * @returns the text and, for a reviewer, the changes its report is about
    */
   async #brief(
-    { role, folder, checks, reviewer, readOnly }: Pick<Task, "role" | "folder" | "checks" | "reviewer" | "readOnly">,
+    { role, folder, checks, reviewer, readOnly, planCheck }: Pick<Task, "role" | "folder" | "checks" | "reviewer" | "readOnly" | "planCheck">,
     instruction: string,
     thread?: string,
   ): Promise<{ text: string; reviews?: string[] }> {
     // The author may be gone for so long that its files were removed.
     const author = checks ? TaskFolder.all(this.#place).find((each) => each.task().id === checks)?.task() : undefined;
     if (author?.role === "planner" && author.plan) {
-      const text = `The plan to check is in ${author.plan}. Its planner corrects it: change neither the plan nor the project, and add no test.`;
+      const text = `The plan to check is in ${author.plan}. Its planner corrects it: change neither the plan nor the project, and add no test.${planCheck ? " Only what reads runs here: no tests and no builds. Tries belong below /tmp." : ""}`;
       return { text: `${instruction}\n\n${text}` };
     }
     if (reviewer) {
@@ -1216,6 +1251,7 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
     ...(task.plan ? { plan: task.plan } : {}),
     ...(task.checks ? { checks: task.checks } : {}),
     ...(task.reviewer ? { reviewer: true } : {}),
+    ...(task.planCheck ? { planCheck: true } : {}),
     ...(task.startCommit ? { startCommit: task.startCommit } : {}),
     state,
     ...(state === "report" && report ? { outcome: report.outcome } : {}),

@@ -163,7 +163,7 @@ const FIND_RUNS = /^-(exec|execdir|ok|okdir)$/;
 const DEVICES = /^\/dev\/(null|stdin|stdout|stderr|fd\/\d+)$/;
 
 /** What the guard needs to know about the work of an agent. */
-export interface Work extends Pick<Task, "role" | "folder" | "around" | "plan" | "readOnly"> {
+export interface Work extends Pick<Task, "role" | "folder" | "around" | "plan" | "readOnly" | "planCheck"> {
   /** The folder with the files of the commander for all spaces; no agent changes anything there. */
   state?: string;
   /** The folder of pi's settings and logins, when it is not the usual one. */
@@ -1750,7 +1750,7 @@ function installed({ pi }: Work): string[] {
  *   stands against the call
  */
 // TEST:guard.test.ts[around, installed]
-export function besideReading(work: Work, judged: (work: Work) => Verdict | undefined, opened: string[] = []): Verdict | undefined {
+function readingBeside(work: Work, judged: (work: Work) => Verdict | undefined, opened: string[]): Verdict | undefined {
   const verdict = judged(work);
   if (!verdict || "refuse" in verdict) return verdict;
   const folders = [...installed(work), ...(work.around ? [work.around] : []), ...opened];
@@ -1759,6 +1759,25 @@ export function besideReading(work: Work, judged: (work: Work) => Verdict | unde
   const grants = ("ask" in left && left.always) || [];
   const reads = grants.flatMap((grant) => ("folder" in grant ? [grant.folder] : []));
   return reads.length && reads.length === grants.length ? { ...verdict, reads } : verdict;
+}
+
+/**
+ * Judges a call of an agent, with what it may read without a question (see `readingBeside`). A debugger that checks a plan works in a folder
+ * that somebody else may be changing, so it follows the rules of a planner, and what a planner would have to ask for because it may change
+ * files is refused: nobody can allow it.
+ *
+ * @param work - the work
+ * @param judged - judges the call for a given work
+ * @param opened - further folders that somebody allowed to be read
+ * @returns why it is refused or has to be allowed first, or undefined when it may run
+ */
+// TEST:guard.test.ts[around, installed, plan check]
+export function besideReading(work: Work, judged: (work: Work) => Verdict | undefined, opened: string[] = []): Verdict | undefined {
+  if (!work.planCheck) return readingBeside(work, judged, opened);
+  // The rules of a planner ask whether there is a plan file: without one they are those of the commander. No tool can write this one.
+  const verdict = readingBeside({ ...work, role: "planner", plan: "/dev/null" }, judged, opened);
+  if (!verdict || "refuse" in verdict || !verdict.writes) return verdict;
+  return { refuse: `${verdict.ask} Who checks a plan only reads: run nothing that changes files or may do so, also no tests.` };
 }
 
 /**
@@ -1788,6 +1807,7 @@ export function judge(tool: string, input: Record<string, unknown>, work: Work):
   if (tool === "report") return undefined;
   if (tool === "bash") return judgeShell(String(input.command ?? ""), work);
   const writes = tool === "edit" || tool === "write";
+  if (writes && work.planCheck) return { refuse: "Who checks a plan writes no files with this tool." };
   const path = absolute(String(input.path ?? (writes ? "" : ".")), folder);
   if (!writes) return judgePath(path, work, false);
   if (role === "planner") {

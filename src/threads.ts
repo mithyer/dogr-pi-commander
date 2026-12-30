@@ -61,6 +61,8 @@ export interface Thread {
    * open no other thread writes there.
    */
   places?: Place[];
+  /** The folder with the git data for each folder it ever wrote in, kept when that is removed: it tells when files of two threads are the same. */
+  repositories?: Record<string, string>;
 }
 
 /** What `threads.json` holds. */
@@ -164,7 +166,7 @@ export class Threads {
   /**
    * Opens a thread, takes up a parked one, or writes down what remains of one.
    *
-   * @param goal - the goal and what remains, in one short line; it may be missing when a parked thread is taken up
+   * @param goal - the goal and what remains, in one short line; it may be missing when a parked thread is taken up or only the order changes
    * @param named - `new`, or the id of the thread. Left out, it is the only open one, or a new one when none is open
    * @param now - the present time in milliseconds
    * @param after - the threads that have to be over before this one writes; `none` alone for none any more. Left out, nothing changes
@@ -178,8 +180,9 @@ export class Threads {
     const order = after && { after: this.#order(after, thread?.id) };
     if (!thread) return this.#add(checkedLine(goal, "summary"), now, order);
     if (thread.ended) throw new Error(`${thread.id} is ${thread.state}. Open a new thread with thread "${NEW}".`);
-    // A parked one keeps its goal when nothing new is said about it.
-    const text = goal === undefined && thread.state === "parked" ? thread.goal : checkedLine(goal, "summary");
+    // It keeps its goal when nothing new is said about it. Models fill in what they leave out with an empty text.
+    const silent = goal === undefined || (order !== undefined && typeof goal === "string" && !goal.trim());
+    const text = silent && (thread.state === "parked" || order) ? thread.goal : checkedLine(goal, "summary");
     if (thread.state === "parked") for (const { folder } of thread.places ?? []) this.#mustBeFree(thread.id, folder);
     return this.#change({ ...thread, ...order, goal: text, state: "open" });
   }
@@ -247,11 +250,12 @@ export class Threads {
     const thread = this.find(id);
     if (thread?.state !== "open") return;
     const places = [...(thread.places ?? []).filter(({ folder }) => folder !== place.folder), place];
+    const repositories = data === undefined ? {} : { repositories: { ...thread.repositories, [place.folder]: data } };
     const bases = this.#state.bases?.map((each) => {
       const free = !each.thread || this.find(each.thread)?.ended !== undefined || !this.find(each.thread);
       return free && each.data === data && each.branch === place.branch ? { ...each, thread: id } : each;
     });
-    this.#save({ ...this.#state, threads: this.#state.threads.map((each) => (each.id === id ? { ...thread, places } : each)), ...(bases ? { bases } : {}) });
+    this.#save({ ...this.#state, threads: this.#state.threads.map((each) => (each.id === id ? { ...thread, places, ...repositories } : each)), ...(bases ? { bases } : {}) });
   }
 
   /**
@@ -461,7 +465,9 @@ export class Threads {
       const { id, since, state } = each as Thread;
       const after = Array.isArray(each.after) ? each.after.filter(numberOf) : [];
       const places = Array.isArray(each.places) ? each.places.filter((place) => typeof place?.folder === "string") : [];
-      const more = { ...(after.length ? { after } : {}), ...(places.length ? { places } : {}) };
+      const known = Object.entries(each.repositories ?? {}).filter(([, data]) => typeof data === "string");
+      const repositories = known.length ? { repositories: Object.fromEntries(known) } : {};
+      const more = { ...(after.length ? { after } : {}), ...(places.length ? { places } : {}), ...repositories };
       if (state === "open" || state === "parked") return [{ id, goal, state, since, ...more }];
       if (state === "done" || state === "dropped") return [{ id, goal, state, since, ended: typeof each.ended === "number" ? each.ended : since, ...more }];
       return [];

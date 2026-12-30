@@ -47,6 +47,10 @@ export interface Task {
   checks?: string;
   /** Set when the agent has no tool to edit files: a debugger whose changes could not be checked. */
   readOnly?: boolean;
+  /** Set for a debugger that checks a plan. It only reads, so it can work beside whoever changes the folder; see `besideReading` in guard.ts. */
+  planCheck?: true;
+  /** Set for a coder that was closed to make room for a check while its own change waited for a decision, so that it stays in sight. */
+  madeRoom?: true;
   /** Set for a debugger that checks what another debugger changed. */
   reviewer?: boolean;
   /** When the commander last said that what this coder had changed needs no check, in milliseconds. */
