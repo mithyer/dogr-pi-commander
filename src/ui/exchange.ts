@@ -1,6 +1,7 @@
 // What the commander and one agent said to each other, read from the files of the task. Nothing is written here and no terminal is touched.
 
 import { type AgentFacts, factsOfTask } from "../crew.ts";
+import { type Said, repairOf, saidBy } from "../recheck.ts";
 import { type Note, type Order, type Report, TaskFolder } from "../tasks.ts";
 import { goalsIn } from "../threads.ts";
 import { clean, oneLine, outcomeWord } from "./talk.ts";
@@ -35,6 +36,16 @@ export interface Exchange {
   turns: Turn[];
   /** The goal of the thread it works for; missing without a thread and when the goal is not known any more. */
   goal?: string;
+  /** For a debugger whose finding was repaired and that did not look again: whether nobody did, or another debugger passed it. */
+  repair?: "waiting" | "passed";
+}
+
+/** An agent as it was read, with its reports for those who check it or are checked by it. */
+interface Known {
+  /** The agent and what was said. */
+  exchange: Exchange;
+  /** Its reports. */
+  said: Said[];
 }
 
 /** What happened when an agent came to rest without a report. */
@@ -229,7 +240,7 @@ export class ExchangeReader {
   /** The folder with the tasks of the space, see `tasksPlace`. */
   readonly #place: string;
   /** The agents that the commander knows to be gone, by the folder of their task. Nothing is said there unless they are opened again. */
-  readonly #over = new Map<string, Exchange>();
+  readonly #over = new Map<string, Known>();
   /** What was read last. */
   #last = "[]";
 
@@ -245,25 +256,31 @@ export class ExchangeReader {
    *   read is left out: the commander itself says what is wrong.
    */
   read(): Exchange[] | undefined {
-    const found = TaskFolder.all(this.#place).flatMap((folder): Exchange[] => {
+    const found = TaskFolder.all(this.#place).flatMap((folder): Known[] => {
       try {
         const known = this.#over.get(folder.path);
         if (known && folder.seen().gone) return [known];
         this.#over.delete(folder.path);
-        const exchange = { agent: factsOfTask(folder), turns: turnsOf(folder.notes(), folder.orders()) };
-        if (folder.seen().gone) this.#over.set(folder.path, exchange);
-        return [exchange];
+        const [agent, notes, orders] = [factsOfTask(folder), folder.notes(), folder.orders()];
+        const read = { exchange: { agent, turns: turnsOf(notes, orders) }, said: saidBy(agent.task, notes, orders) };
+        if (folder.seen().gone) this.#over.set(folder.path, read);
+        return [read];
       } catch {
         return [];
       }
     });
     // The folders come with the oldest first, and sorting keeps the order of equals.
-    found.reverse().sort((a, b) => rank(a.agent) - rank(b.agent));
+    found.reverse().sort((a, b) => rank(a.exchange.agent) - rank(b.exchange.agent));
     // A goal can change while nothing is said, also that of an agent that is gone.
     const goals = goalsIn(this.#place);
-    const told = found.map((exchange): Exchange => {
-      const goal = goals.get(exchange.agent.thread ?? "");
-      return goal ? { ...exchange, goal } : exchange;
+    const told = found.map(({ exchange, said }): Exchange => {
+      const { task, thread, role, checks, reviewer } = exchange.agent;
+      const goal = goals.get(thread ?? "");
+      // What a reviewer found is about a check of another debugger, which plain code holds until it is passed.
+      const author = role === "debugger" && checks && !reviewer ? found.find((each) => each.exchange.agent.task === checks) : undefined;
+      const others = author ? found.filter(({ exchange: { agent } }) => agent.role === "debugger" && agent.checks === checks && agent.task !== task) : [];
+      const repair = author && repairOf(said, author.said, others.flatMap((each) => each.said));
+      return { ...exchange, ...(goal ? { goal } : {}), ...(repair ? { repair } : {}) };
     });
     const now = JSON.stringify(told);
     if (now === this.#last) return undefined;

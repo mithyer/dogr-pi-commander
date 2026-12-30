@@ -254,6 +254,9 @@ right, a card for each agent with what the commander and it said to each other; 
   commander in `agent_start`, `agent_send` and `agent_reopen`, the agent in `report`. So no model is called only for that. The agent learns
   the language of the user from the sentence of its instruction. Without one, as in tasks from before 0.9.34, the beginning of the text
   stands there. The floating window shows the sentence above the whole text.
+- A debugger whose finding was repaired and that did not look again shows `repaired, not re-checked` instead of `found problems` (asked,
+  2026-12-30), and `repaired` when another debugger passed the work since. Only the panel says so (`repairOf`): the states, labels and files
+  that Dogr Desktop, Collie and the phone read stay as they are.
 - How many checks failed is not said: a debugger breaks the program on purpose to see a test fail, and beside "done" that looked like a
   mistake. That a model failed is said only while nothing came after it.
 - A click, or Ctrl+T with the arrows and Enter, opens a floating window with everything of that agent. It begins at the end and follows it
@@ -677,6 +680,10 @@ a big problem, because a second debugger has to judge each one.
 | When it is said | With the news of the coder's finished run, in `task_report` as `undecided`, and once more when the commander ends a turn without a decision. News that is only shown when a commander opens is not reminded of, because opening one must not cost by itself. |
 | The decision | A debugger started or sent with `checks` naming the coder, or `review_skip` with a reason, which the user is shown. A debugger that is gone without a report did not look. |
 | What comes after | A further change, a fix after a check included, waits again. After a rejection `rejectedBy` names the debugger, and the line to the model calls leaving the second check out the usual way. |
+| Who looks again | Only the debugger that found the problems (asked, 2026-12-30), for the work of a coder and for a plan: `agent_send`, or `agent_reopen` when it is closed. `agent_start` with `checks` refuses a new one and names the one to ask (`Crew.finder`, `src/recheck.ts`); so do `agent_send` and `agent_reopen` for another debugger of the same work, unless it is at work or has changes of its own to put right. Before, a reason in `fresh` was enough for a new one, and none was asked for when the first was working, was closed more than two days ago, or had been typed to or closed by the user. |
+| How long that holds | Until a debugger passes the work, or until `review_skip` and a further instruction to the coder. What was found in one thread does not count in another. A second opinion before the repair is refused as well, because it would take the place of the finding. |
+| When a new one may | The conversation or the folder of the first is gone, pi has no login for its models, it failed twice in a row since its finding (model, no report, `failed`, crash, did not come up), or the user did not let the commander use it. `fresh` must say why. A limit of agents, a folder in use or a parked thread is no such reason: it passes, and would stop a new one, too. When the files of the first were removed after 30 days, nothing is held. |
+| What it does not see | A debugger started without `checks`, which is there to look for a cause, and a repair that another coder made under a task of its own. The prompt forbids the first. |
 | Names of files | They are the only words of an agent in a line to the model. Only names of plain path characters are written, at most eight; the others are counted and are in `task_report`. |
 
 ### Presets of models (asked)

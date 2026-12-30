@@ -270,3 +270,20 @@ test("threads: the keys go from area to area and show the line above the first c
   assert.equal(look("\x1b[A"), 11, "the line of t2 is seen again");
   assert.equal(look("\x1b[A"), 0);
 });
+
+test("state: a finding that was repaired does not look as if it were still there", () => {
+  const found: Turn = { kind: "report", text: "Two defects.", verdict: "attention", word: "found problems" };
+  const debuggerOf = (state: AgentFacts["state"], repair?: Exchange["repair"]): Exchange => ({ ...exchange("d1", state, [found], { role: "debugger", checks: "c1" }), ...(repair ? { repair } : {}) });
+  assert.deepEqual(stateOf(debuggerOf("report")), { word: "found problems", hue: "yellow" });
+  assert.deepEqual(stateOf(debuggerOf("report", "waiting")), { word: "repaired, not re-checked", hue: "yellow" });
+  assert.deepEqual(stateOf(debuggerOf("gone", "waiting")), { word: "repaired, not re-checked", hue: "grey" });
+  assert.deepEqual(stateOf(debuggerOf("report", "passed")), { word: "repaired", hue: "green" });
+  assert.equal(stateOf(debuggerOf("working", "waiting")).word, "working", "it looks again");
+  // The tag fits the narrowest card.
+  const cards = new AgentCards(() => {}, () => 20);
+  cards.exchanges = [debuggerOf("report", "waiting")];
+  assert.match(plain(cards.render(42)).join("\n"), /d1.*repaired, not re-checked/);
+  const lines = plain(cards.render(36));
+  assert.match(lines.join("\n"), /d1.* not re-checked/);
+  assert.ok(lines.every((line) => visibleWidth(line) <= 36));
+});

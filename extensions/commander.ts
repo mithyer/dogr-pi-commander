@@ -292,7 +292,7 @@ export function toDecideText(change: Undecided): string {
     return (
       `${changedText(change)} It comes after ${rejectedBy} rejected the work. Decide: leave a second check out and say why (review_skip), ` +
       `which is the usual way; or, only when ${rejectedBy} found a big problem or this change is large or risky itself, have ` +
-      `${rejectedBy} look at this change alone (agent_send).`
+      `${rejectedBy} look at this change alone (agent_send, or agent_reopen when it is closed). Nobody else may.`
     );
   }
   return (
@@ -693,6 +693,43 @@ export default function commander(pi: ExtensionAPI): void {
     if (models.length) return { models, set };
     const why = found.length ? "it was started without the models of Antigravity; closed and opened again it can use them" : "pi has no login for them";
     return { stays: `The user set other models for it meanwhile, but it stays with those it has: ${why}. Tell the user.` };
+  };
+
+  /** The ids of the tasks whose agent the user did not let the commander use when it last asked. */
+  const kept = new Set<string>();
+
+  /**
+   * Holds the repair of what a debugger found for that debugger, whatever the model decided.
+   *
+   * @param crew - the agents
+   * @param ctx - the context of the call
+   * @param id - the id of the task whose work is to be checked
+   * @param thread - the thread of the check, if any
+   * @param by - the reason for a new debugger, if one was given, or the agent that is to go on
+   * @returns why nobody else may look and whom to ask; nothing when this one may
+   */
+  // TEST:extension.test.ts[finder]
+  const onlyFinder = (crew: Crew, ctx: ExtensionContext, id: string, thread: string | undefined, by: { reason?: string } | AgentFacts): string | undefined => {
+    const found = crew.finder(id, thread);
+    const other = "task" in by ? by : undefined;
+    // One at work is only told something, and what a debugger changed itself has to be put right by it.
+    const own = other && (other.task === found?.agent.task || other.state === "working" || crew.unchecked(other.folder).some((change) => change.task === other.task));
+    if (!found || own) return undefined;
+    const { agent } = found;
+    const { task, state } = agent;
+    /** Whether a model is left that it could be opened with. */
+    const runs = () => {
+      const others = othersFor(crew, ctx, agent, true);
+      return (others && "models" in others) || crew.modelsOf(task).models.some((choice) => usable(ctx, choice));
+    };
+    const cannot =
+      found.cannot ??
+      (kept.has(task) ? `The user did not let you use ${task}.` : state === "gone" && !runs() ? `pi has no login any more for the models of ${task}.` : undefined);
+    const rule = `${task} found problems in the work of ${id}, and only the one who found them looks at the repair.`;
+    if (cannot) return "task" in by || by.reason?.trim() ? undefined : `${rule} ${cannot} So a new one may do it: call agent_start again and say in fresh why.`;
+    const way = state === "gone" ? `Open ${task} again with agent_reopen` : state === "working" ? `${task} is working: wait for its report, or tell it with agent_send` : `Ask ${task} with agent_send`;
+    const skip = agentOf(crew, id)?.role === "coder" ? " When the repair is small, leave the second check out (review_skip)." : "";
+    return `${rule} ${way}.${skip}${other ? "" : ` A reason in fresh changes nothing as long as ${task} can do it.`}`;
   };
 
   /**
@@ -2219,7 +2256,8 @@ export default function commander(pi: ExtensionAPI): void {
         type: "string",
         description:
           "For a debugger: the id of the task whose work it checks: a coder, a planner whose plan it checks, or a debugger that changed " +
-          "files. Leave it out when it only looks for the cause of a failure. It works in the same folder and gets another model if there is one",
+          "files. Leave it out when it only looks for the cause of a failure. The repair of what a debugger found is not for a new one: " +
+          "only the debugger that found it looks again (agent_send, agent_reopen). It works in the same folder and gets another model if there is one",
       },
       worktree: { type: "string", description: "The branch of a worktree you made with worktree_add. Left out, the agent works in your folder" },
       submodule: {
@@ -2239,7 +2277,8 @@ export default function commander(pi: ExtensionAPI): void {
         type: "string",
         description:
           "Only after a start was refused because you have earlier agents of this role in that folder: why this work needs a new one. For " +
-          "example, it has nothing to do with what they know, their cache is gone and only part of it is related, or both have to work at the same time",
+          "example, it has nothing to do with what they know, their cache is gone and only part of it is related, or both have to work at the same time. For the repair of what a debugger found it " +
+          "counts only when that debugger cannot look again at all: say why",
       },
       thread,
       locks,
@@ -2264,6 +2303,8 @@ export default function commander(pi: ExtensionAPI): void {
         throw new Error(`pi knows none of these models or has no login for them: ${wanted.map(({ model }) => model).join(", ") || "none set"}. Tell the user, who changes them with /setting in this window.`);
       }
       const meant = parts.threads.which({ named: namedThread(params.thread), role, ...(checked ? { checked } : {}) });
+      const bound = role === "debugger" && checked ? onlyFinder(crew, ctx, checked.task, meant, { reason: params.fresh }) : undefined;
+      if (bound) return `Not started: ${bound}`;
       const { folder, tree, around: project } = await placeOf(parts, params, ctx.cwd);
       const planCheck = checksPlan(role, checked);
       await mayWrite(parts, meant, { role, folder, checks, ...(planCheck ? { planCheck } : {}) });
@@ -2929,6 +2970,8 @@ export default function commander(pi: ExtensionAPI): void {
       crew.canSend(params.task);
       const meant = parts.threads.which({ named: namedThread(params.thread), role: agent.role, present: agent.thread, working: agent.state === "working" });
       mayGoTo(parts, params.task, meant, namedThread(params.thread));
+      const bound = agent.role === "debugger" && agent.checks ? onlyFinder(crew, ctx, agent.checks, meant, agent) : undefined;
+      if (bound) return `Not sent: ${bound}`;
       const needed = await lockNames(parts, params, ctx.cwd, agent.folder);
       await orWait(parts, meant, needed, () => crew.unlocked(needed, params.task, meant), params.task);
       // A word to an agent at work starts nothing, unless its run belonged to no thread and now becomes one of this thread.
@@ -2938,7 +2981,11 @@ export default function commander(pi: ExtensionAPI): void {
       const writes = agent.role !== "planner" && !(plan && "because" in plan);
       const about = purpose(`send ${agent.role} ${agent.task} (${agent.title}) a further instruction`, params.plan, params.saw);
       const ask = asking(ctx, about);
-      if (!(await mayTouch(crew, agent, ask))) return `Not sent: the user keeps ${agent.task} for now.`;
+      if (!(await mayTouch(crew, agent, ask))) {
+        kept.add(agent.task);
+        return `Not sent: the user keeps ${agent.task} for now.`;
+      }
+      kept.delete(agent.task);
       const refused = agent.role === "coder" ? await unchecked(crew, agent.folder, ctx, ask) : undefined;
       if (refused) return `Not sent: ${refused}`;
       if (writes && !(await mayShare(scope, agent.folder, ask))) {
@@ -3002,6 +3049,8 @@ export default function commander(pi: ExtensionAPI): void {
       const models = set?.models ?? crew.modelsOf(params.task).models.filter((choice) => usable(ctx, choice));
       if (!models.length) throw new Error(`pi has no login any more for the models of ${agent.task}. Tell the user, or start a new agent.`);
 
+      const bound = role === "debugger" && agent.checks ? onlyFinder(crew, ctx, agent.checks, meant, agent) : undefined;
+      if (bound) return `Not opened: ${bound}`;
       const about = purpose(`open ${role} ${agent.task} (${title}) again with its conversation`, params.plan, params.saw);
       const ask = asking(ctx, about);
       const wentOn = await mayGoOn(parts, ask, agent.checks ?? agent.task);
@@ -3016,8 +3065,12 @@ export default function commander(pi: ExtensionAPI): void {
       ];
       if (reasons.length) {
         const go = await ask("Open an agent again", `${reasons.join(" ")} Open ${agent.task} again?`);
-        if (!go) return `Not opened: the user does not want ${agent.task} back now. Ask how to go on.`;
+        if (!go) {
+          kept.add(agent.task);
+          return `Not opened: the user does not want ${agent.task} back now. Ask how to go on.`;
+        }
       }
+      kept.delete(agent.task);
       const held = writes ? await settle(parts, folder, ctx, about, "open it", meant) : undefined;
       if (held) return `Not opened: ${held}`;
       if (writes && !(await mayShare(scope, folder, ask))) {

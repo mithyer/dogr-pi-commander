@@ -166,3 +166,31 @@ test("reader: urgent agents come first, a broken task is left out, and nothing i
   writeFileSync(join(works.path, "task.json"), "{");
   assert.deepEqual(titles(), ["asks", "rests", "gone"]);
 });
+
+test("reader: a repaired finding is told until the debugger looked again, for code and for a plan", (t) => {
+  for (const role of ["coder", "planner"] as const) {
+    const place = mkdtempSync(join(tmpdir(), "dgrm-exchange-"));
+    t.after(() => rmSync(place, { recursive: true, force: true }));
+    const make = (more: object) => TaskFolder.create(place, { role, title: "x", folder: "/made-up", models: [{ model: "a/b" }], since: 1, ...more });
+    const author = make({});
+    const checker = make({ role: "debugger", checks: author.task().id });
+    let now = 10;
+    /** One round of an agent: its instruction and what it reports. */
+    const round = (folder: TaskFolder, outcome: Report["outcome"]) => {
+      const index = folder.orders().length;
+      folder.order({ kind: "instruction", text: "x", at: now++ });
+      folder.note({ kind: "took", order: index, at: now++ });
+      folder.note({ kind: "report", report: { outcome, summary: "x" }, at: now++ });
+      folder.note({ kind: "rest", why: "report", at: now++ });
+    };
+    const repair = () => new ExchangeReader(place).read()?.find(({ agent }) => agent.role === "debugger")?.repair;
+    for (const folder of [author, checker]) folder.note({ kind: "started", pid: process.pid });
+    round(author, "done");
+    round(checker, "rejected");
+    assert.equal(repair(), undefined);
+    round(author, "done");
+    assert.equal(repair(), "waiting", role);
+    round(checker, "done");
+    assert.equal(repair(), undefined);
+  }
+});

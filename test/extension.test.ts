@@ -243,7 +243,7 @@ test("tell: a coder's change comes with the call for a decision, and only plain 
   assert.match(line, /review_skip.*checked once .*checks c1/);
   // After a check that found something the usual way is no second one.
   const repair = tell({ agent, outcome: "done", undecided: { ...change, rejectedBy: "d1" } });
-  assert.match(repair, /after d1 rejected the work.*review_skip\), which is the usual way.*big problem.*d1 look at this change alone \(agent_send\)/);
+  assert.match(repair, /after d1 rejected the work.*review_skip\), which is the usual way.*big problem.*d1 look at this change alone \(agent_send, or agent_reopen when it is closed\)\. Nobody else may/);
   const unknown = { task: "c1", files: [], added: 0, removed: 0, unknown: true as const };
   assert.match(tell({ agent, undecided: unknown }), /What c1 changed in the files is not known\./);
 });
@@ -2181,4 +2181,61 @@ test("threads: /new parks them and says so, and one survives close, reopen and r
   // /stop does the same and tells the model as well.
   await next.commands.get(STOP_ALL).handler("", { ...ctx, abort: () => {}, waitForIdle: async () => {} });
   assert.match(next.sent.at(-1)!, /These threads are parked: t1 \("one"\)/);
+});
+
+test("finder: a new debugger for a repair is refused, whatever the reason, until the first one cannot do it", async (t) => {
+  const { r, scope, call, start } = await inSpace(t, { limits: { agents: 9, rounds: 9, minutes: 30 } });
+  const folder = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+  const rests = (id: string, count: number) => until(() => folder(id).notes().filter((note) => note.kind === "rest").length === count);
+  await start("coder", "report");
+  await rests("c1", 1);
+  assert.match(await start("debugger", "report rejected", { checks: "c1" }), /^Started debugger d1/);
+  await rests("d1", 1);
+  await call("agent_send", { task: "c1", instruction: "report" });
+  await rests("c1", 2);
+  const again = (more = {}) => start("debugger", "report", { checks: "c1", ...more });
+  assert.match(await again(), /^Not started: d1 found problems in the work of c1, .*Ask d1 with agent_send\..*review_skip/);
+  assert.match(await again({ fresh: "a second opinion" }), /^Not started: d1 found problems/);
+  // A debugger that looks for a cause and the check of other work are free.
+  assert.doesNotMatch(await start("debugger", "report", { fresh: "a cause" }), /^Not started/);
+  // It fails twice in a row: now a reason is enough, and it is needed.
+  await call("agent_send", { task: "d1", instruction: "silent" });
+  await rests("d1", 2);
+  assert.match(await again({ fresh: "it failed" }), /^Not started: d1 found problems/, "once is not enough");
+  await call("agent_send", { task: "d1", instruction: "silent" });
+  await rests("d1", 3);
+  assert.match(await again(), /^Not started: .*d1 failed several times in a row\. .*say in fresh why/);
+  assert.match(await again({ fresh: "d1 keeps failing" }), /^Started debugger d3/);
+});
+
+test("finder: the one who found the problems passes the repair, and then anybody may check", async (t) => {
+  const { r, scope, call, start } = await inSpace(t, { limits: { agents: 9, rounds: 9, minutes: 30 } });
+  const rests = (id: string, count: number) =>
+    until(() => new TaskFolder(join(tasksPlace(r.env, scope.key), id)).notes().filter((note) => note.kind === "rest").length === count);
+  await start("coder", "report");
+  await rests("c1", 1);
+  await start("debugger", "report rejected", { checks: "c1" });
+  await rests("d1", 1);
+  assert.match(await call("agent_send", { task: "d1", instruction: "report" }), /^Sent to d1/);
+  await rests("d1", 2);
+  assert.match(await start("debugger", "report", { checks: "c1", fresh: "other work" }), /^Started debugger d2/);
+});
+
+test("finder: another debugger that checked the work before does not get the repair either", async (t) => {
+  const { r, scope, call, start } = await inSpace(t, { limits: { agents: 9, rounds: 9, minutes: 30 } });
+  const folder = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+  const rests = (id: string, count: number) => until(() => folder(id).notes().filter((note) => note.kind === "rest").length === count);
+  await start("coder", "report");
+  await rests("c1", 1);
+  await start("debugger", "report", { checks: "c1" });
+  await rests("d1", 1);
+  await start("debugger", "report rejected", { checks: "c1", fresh: "made up" });
+  await rests("d2", 1);
+  assert.match(await call("agent_send", { task: "d1", instruction: "report" }), /^Not sent: d2 found problems .*Ask d2 with agent_send/);
+  const session = join(r.dir, "one.jsonl");
+  writeFileSync(session, "made-up");
+  folder("d1").note({ ...folder("d1").notes().find((note) => note.kind === "started")!, session });
+  await call("agent_stop", { task: "d1", end: true });
+  assert.match(await call("agent_reopen", { task: "d1", instruction: "report" }), /^Not opened: d2 found problems/);
+  assert.match(await call("agent_send", { task: "d2", instruction: "report" }), /^Sent to d2/);
 });

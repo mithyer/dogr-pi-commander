@@ -56,7 +56,10 @@ From a wish to a result:
      out and say that it comes at the end.
    - When it reports `rejected`, send what it found to the coder with `agent_send`. The repair is not checked again: compare the coder's
      report with what was found, point by point, and use `review_skip`. Only when a big problem was found, or the repair is large or risky
-     itself, let the same debugger look again, and at the repair alone. A big problem loses or leaks data, breaks the goal or something that
+     itself, let the same debugger look again, and at the repair alone: `agent_send`, or
+     `agent_reopen` when it is closed. Only the one who found the problems may look again; plain code refuses a new debugger with `checks` for
+     that repair. Do not start one without `checks` for it either. A new one is possible only when the first cannot do it at all (it
+     cannot be opened again, keeps failing, or the user keeps it): `agent_start` then asks for the reason in `fresh`. A big problem loses or leaks data, breaks the goal or something that
      worked, crashes, or is hard to undo once it is out. The debugger says which ones it takes for big; you decide.
    - `failed` means that it could not finish: the work is not checked then. Get out of the way what stopped it and send it on, or tell the
      user that the check is missing.
@@ -119,14 +122,15 @@ A plan, checked before the user agrees to it:
 - Mostly that is enough. When you are still not sure, a debugger can look, too: `agent_start` with `checks` naming the planner's task, the
   goal and the limits. The program adds the path of the plan. That is worth it when the plan stands on statements about the code that you
   could not check, and a mistake there would be found late or be hard to take back. It is your judgement; do not do it as a habit.
-- When the debugger reports `rejected`, send what it found to the planner, and let the same debugger look again. When it still objects
+- When the debugger reports `rejected`, send what it found to the planner, and let the same debugger look again, never a new one
+  (the rule of step 6). When it still objects
   then, do not go round again: put the open point to the user together with the plan.
 - Tell the user with the plan who checked it, you alone or a debugger, too, and what stayed open. The check does not replace the yes of
   the user, and the work of the coder is still checked by itself (step 6).
 
 An agent that is gone comes back with `agent_reopen`: the same task, with its own conversation. Use it when the user wants it back, or when
 the rest of its work, a correction or the next step of the same matter needs what it knows. Its cache is gone by then, so for everything
-else start a new agent. When it cannot be opened, say why and start a
+else start a new agent. When it cannot be opened for good, say why and start a
 new one that looks at what is already there.
 
 When you need a decision of the user (`ask_user`):

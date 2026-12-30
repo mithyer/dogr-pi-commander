@@ -10,6 +10,7 @@ import { agentCommand } from "./launch.ts";
 import { COMING_UP, type ReleaseNames, Taken, claim, claimRuns, describeHolder, holderOf, isGone, locksCount, noteRoot, onInstruction } from "./locks.ts";
 import { pluginsFor } from "./plugins.ts";
 import { processRuns } from "./processes.ts";
+import { type Said, findingOf, keepsFailing, saidBy } from "./recheck.ts";
 import { type Unchecked, type Work, commandFor, runsOf, sharesThread, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
 import type { Choice, Limits, Role } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
@@ -477,8 +478,8 @@ export class Crew {
     const kept = this.#find(id);
     const { role, folder, checks, planCheck } = kept.task();
     if (factsOfTask(kept).state !== "gone") throw new Error(`The agent of ${id} is still open. Use agent_send.`);
-    if (!kept.lastSession()) throw new Error(`The conversation of ${id} is not there any more. Start a new agent.`);
-    if (!existsSync(folder)) throw new Error(`The folder ${id} worked in is not there any more: ${folder}. Start a new agent.`);
+    const lost = lostOf(kept);
+    if (lost) throw new Error(`${lost} Start a new agent.`);
     this.room(role, folder, limits, checks, planCheck);
     const notes = kept.notes();
     const from = notes.findLast((note) => note.kind === "reopened")?.orders ?? 0;
@@ -724,6 +725,34 @@ export class Crew {
       .sort((a, b) => b.rested! - a.rested!)
       .slice(0, CLOSED_NAMED);
     return [...known.filter((agent) => agent.state !== "gone"), ...closed];
+  }
+
+  /**
+   * Finds the debugger that alone may look at some work again, because it found problems there and nobody passed the work since.
+   *
+   * @param id - the id of the task whose work is to be checked
+   * @param thread - the thread the check is for, if any. That of the author counts as well, so that naming another one changes nothing
+   * @returns the debugger, and in `cannot` why it cannot do it at all, if so; nothing when any debugger may check this work, which is
+   *   always so for the change of a debugger: that is judged by somebody else
+   */
+  // TEST:crew.test.ts[finder]
+  finder(id: string, thread?: string): { agent: AgentFacts; cannot?: string } | undefined {
+    const author = this.#find(id);
+    const task = author.task();
+    if (task.role === "debugger") return undefined;
+    const orders = author.orders();
+    const checks = TaskFolder.all(this.#place).flatMap((folder): Said[] => {
+      const { id: by, role, checks } = folder.task();
+      return role === "debugger" && checks === id ? saidBy(by, folder.notes(), folder.orders()) : [];
+    });
+    const threads = [thread, factsOfTask(author).thread].filter((each) => each !== undefined);
+    const found = findingOf(task, orders, checks, threads);
+    if (!found) return undefined;
+    const folder = this.#find(found.by);
+    const agent = factsOfTask(folder);
+    const gone = agent.state === "gone";
+    const cannot = (gone ? lostOf(folder) : undefined) ?? (keepsFailing(folder.notes(), folder.orders(), gone) ? `${found.by} failed several times in a row.` : undefined);
+    return { agent, ...(cannot ? { cannot } : {}) };
   }
 
   /**
@@ -1404,6 +1433,13 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
     userTyped: lastAt("user") > lastInstruction(notes, orders),
     ...(state === "working" && asks.length ? { asks } : {}),
   };
+}
+
+/** Says what is missing for ever to open a closed agent again; nothing when it is all there. A limit or a busy folder passes. */
+function lostOf(kept: TaskFolder): string | undefined {
+  const { id, folder } = kept.task();
+  if (!kept.lastSession()) return `The conversation of ${id} is not there any more.`;
+  return existsSync(folder) ? undefined : `The folder ${id} worked in is not there any more: ${folder}.`;
 }
 
 /**

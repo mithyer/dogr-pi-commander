@@ -920,3 +920,27 @@ test("outcome and unansweredAsks: facts expose report outcome and exclude answer
   await crew.send("c1", "work");
   assert.deepEqual([crew.report("c1").agent.state, crew.report("c1").agent.outcome], ["working", undefined]);
 });
+
+test("finder: only the debugger that found problems may look again, also closed, until it cannot any more", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  const limits = { agents: 9, rounds: 9, minutes: 30 };
+  const task = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+  const rested = (id: string, count = 1) => until(() => task(id).notes().filter((note) => note.kind === "rest").length === count);
+  for (const role of ["coder", "planner"] as const) {
+    const { task: author } = await crew.start({ ...wanted(r, "report", role), limits });
+    await rested(author);
+    assert.equal(crew.finder(author), undefined, "nobody checked it");
+    const { task: checker } = await crew.start({ ...wanted(r, "report rejected", "debugger"), limits, checks: author });
+    await rested(checker);
+    assert.equal(crew.finder(author)?.agent.task, checker);
+    assert.equal(crew.finder(checker), undefined, "what a debugger changed is judged by another one");
+    // Closed it can come back, and that it is closed is no reason for a new one.
+    converse(r, task(checker));
+    await crew.end(checker);
+    assert.deepEqual([crew.finder(author)?.agent.state, crew.finder(author)?.cannot], ["gone", undefined]);
+    // Its conversation is lost.
+    rmSync(task(checker).lastSession()!.now);
+    assert.match(crew.finder(author)!.cannot!, /conversation .* is not there any more/);
+  }
+});

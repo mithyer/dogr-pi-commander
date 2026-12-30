@@ -35,6 +35,12 @@ const [CARD, LOW_CARD] = [14, 7];
 /** How many lines of a text a card shows: of the last round, and of those before. */
 const [LINES, EARLIER_LINES] = [4, 2];
 
+/** What a debugger's card says whose finding was repaired without another look. */
+const UNCHECKED = "repaired, not re-checked";
+
+/** The columns a frame needs beside the text at the end of its edge; with fewer it leaves that text out. */
+const BESIDE = 12;
+
 const grey = ink("grey");
 
 /** The colors of a verdict. */
@@ -57,9 +63,14 @@ const RESTS: Partial<Record<Exchange["agent"]["state"], string>> = {
  * @returns the word and its color
  */
 // TEST:agents.test.ts[state]
-export function stateOf({ agent, turns }: Exchange): { word: string; hue: Hue } {
+export function stateOf({ agent, turns, repair }: Exchange): { word: string; hue: Hue } {
   if (agent.asks) return { word: "asks", hue: STATES.asks! };
   const report = turns.findLast((turn) => turn.kind === "report");
+  // Problems that were repaired must not look as if they were still there.
+  if (repair && (agent.state === "report" || agent.state === "gone")) {
+    const hue = agent.state === "gone" ? "grey" : repair === "waiting" ? "yellow" : "green";
+    return { word: repair === "waiting" ? UNCHECKED : "repaired", hue };
+  }
   if (agent.state === "report" && report?.verdict) return { word: report.word!, hue: VERDICTS[report.verdict] };
   // How the work of a closed agent ended says more than that it is closed.
   if (agent.state === "gone") return { word: report?.word ?? RESTS.gone!, hue: "grey" };
@@ -69,11 +80,12 @@ export function stateOf({ agent, turns }: Exchange): { word: string; hue: Hue } 
 /** Tells whether an agent is at work now. One that waits for an answer is not. */
 const works = ({ agent }: Exchange): boolean => agent.state === "working" && !agent.asks;
 
-/** Writes the state of an agent on a small block. That of an agent at work blinks slowly: every other second its word is a little pale. */
+/** Writes the state of an agent on a small block. That of an agent at work blinks slowly: every other second its word is a little pale. In a card too narrow for the longest word a shorter one stands. */
 // TEST:agents.test.ts[blink]
-function badge(exchange: Exchange): string {
+function badge(exchange: Exchange, width = Infinity): string {
   const { word, hue } = stateOf(exchange);
-  return pill(hue, word, works(exchange) && !bright() ? pale : ink);
+  const drawn = pill(hue, word, works(exchange) && !bright() ? pale : ink);
+  return word === UNCHECKED && visibleWidth(drawn) + BESIDE > width ? pill(hue, "not re-checked") : drawn;
 }
 
 /** Writes the name of an agent's work in one line. */
@@ -323,7 +335,7 @@ export class AgentCards implements Component, Focusable {
         const { task, role, model } = exchange.agent;
         const { hue } = stateOf(exchange);
         const title = `${named(task)} ${grey(`${role} · ${clean(model.slice(model.indexOf("/") + 1))}`)}`;
-        const parts = { title, end: badge(exchange), heavy: stands(task) };
+        const parts = { title, end: badge(exchange, size), heavy: stands(task) };
         return frame(hue, filled(face(exchange, Math.max(1, size - FRAME), height), height), size, parts);
       });
       row.forEach(({ agent: { task } }, i) => {
