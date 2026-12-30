@@ -9,7 +9,7 @@ import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Env } from "../src/backend.ts";
 import { Crew } from "../src/crew.ts";
-import { Devices, addLock, circleOf, deviceLock, holderOf, holdersOf, knownLocks, noteRoot, projectLock, projectOf, readLocks, releaseLock, spacePlaces, waitersFor } from "../src/locks.ts";
+import { Devices, addLock, circleOf, deviceLock, holderOf, holdersOf, knownLocks, noteRoot, ownLocks, projectLock, projectOf, readLocks, releaseLock, spacePlaces, waitersFor } from "../src/locks.ts";
 import { neighbors } from "../src/neighbors.ts";
 import { openScope } from "../src/scope.ts";
 import { type Task, TaskFolder, tasksPlace } from "../src/tasks.ts";
@@ -179,6 +179,21 @@ test("thread: what it holds keeps out everybody else, its own agents only from e
   assert.equal(holdersOf([lock], { env, place, thread: "t2", whole: true })[1]?.claim?.left, undefined, "an agent of it still works");
   threads.close("dropped", "t1");
   assert.equal(holdersOf([lock], { env, place, thread: "t2", whole: true }).length, 1);
+});
+
+test("its own: what an agent has counts for itself and for its thread, and never what another commander has", async (t) => {
+  const r = crewRig(t);
+  const { env, scope, place, start } = await commanderIn(r, "t1");
+  const theirs = await commanderIn(r, "t4");
+  const [mine, other] = [projectLock("p", "staging"), projectLock("p", "queue")];
+  const threads = new Threads(env, scope.key);
+  threads.activate("one");
+  await start("work", { locks: [mine], thread: "t1" });
+  await theirs.start("work", { locks: [other], thread: "t1" });
+  assert.deepEqual(ownLocks([mine, other], { env, place, thread: "t1", self: join(place, "p1") }), [mine]);
+  assert.deepEqual(ownLocks([mine, other], { env, place, thread: "t1", whole: true }), [mine]);
+  assert.deepEqual(ownLocks([mine, other], { env, place, thread: "t1" }), []);
+  assert.deepEqual(ownLocks([mine, other], { env, place, thread: "t2", whole: true }), []);
 });
 
 test("circle: commanders that wait for each other see the same one, also through the order of threads, and none without a lock that is held", (t) => {

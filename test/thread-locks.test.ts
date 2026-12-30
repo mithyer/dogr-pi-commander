@@ -490,3 +490,46 @@ test("a waiting commander with a state folder of its own is found by the others"
   const root = realpathSync(join(r.dir, "own-state", "dogr-pi-commander"));
   assert.ok(spacePlaces(env, tasksPlace(env, "other")).some((place) => place.startsWith(root)));
 });
+
+test("two agents of one thread: a new instruction to the one that has the lock does not end the waiting of the other", async (t) => {
+  const { goal, start, call, env, scope, full, sent } = await beside(t);
+  const waits = () => JSON.parse(readFileSync(join(tasksPlace(env, scope.key), "threads.json"), "utf8")).threads[0].waits?.locks;
+  const task = new TaskFolder(join(tasksPlace(env, scope.key), "p1"));
+  await goal({ summary: "one" });
+  await start("planner", "work", { thread: "t1", locks: ["staging"], newLock: "x" });
+  await until(() => task.notes().some((note) => note.kind === "took"));
+  await assert.rejects(start("planner", "work", { thread: "t1", locks: ["staging"] }), /in use by p1/);
+  assert.match(await call("agent_send", { task: "p1", instruction: "work", locks: ["staging"] }), /holds staging/);
+  assert.deepEqual(waits(), [full("staging")]);
+  await call("agent_send", { task: "p1", instruction: "report" });
+  await until(() => sent.some((line) => /staging is free now, and thread t1/.test(line)));
+});
+
+test("taken up while a taking over stands still: what is not decided is not said to be held", async (t) => {
+  const { goal, call, theirs, scope, env, full } = await beside(t);
+  await goal({ summary: "one", locks: ["staging"], newLock: "x" });
+  await goal({ thread: "t1", locks: ["staging", "queue"], newLock: "x" });
+  await call("goal_status", { state: "parked", thread: "t1" });
+  const place = realpathSync(tasksPlace(env, scope.key));
+  const { at } = JSON.parse(readFileSync(join(place, "threads.json"), "utf8")).threads[0].locks.find(({ lock }: { lock: string }) => lock === full("staging"));
+  theirs.claimLocks("t1", [full("staging")], [{ place, thread: "t1", lock: full("staging"), at }]);
+  const said = await goal({ thread: "t1" });
+  assert.match(said, /not decided yet whether t1 still holds staging.* It holds queue\./);
+  await call("goal_status", { state: "parked", thread: "t1" });
+  const named = await goal({ thread: "t1", locks: ["staging", "queue"] });
+  assert.match(named, /not decided yet whether t1 still holds staging.* t1 holds queue until/);
+});
+
+test("a no to a taking over: who waits then is found by the others, also with a state folder of its own", async (t) => {
+  const { goal, give, theirs, env, scope, r, user } = await beside(t);
+  give("staging");
+  theirs.close("parked", "t1");
+  await goal({ summary: "one" });
+  process.env.XDG_STATE_HOME = join(r.dir, "own-state");
+  mkdirSync(join(process.env.XDG_STATE_HOME, "dogr-pi-commander"), { recursive: true });
+  cpSync(tasksPlace(env, scope.key), tasksPlace(process.env, scope.key), { recursive: true });
+  user.confirm = false;
+  assert.match(await goal({ thread: "t1", locks: ["staging"], newLock: "x" }), /does not want it taken over/);
+  const root = realpathSync(join(r.dir, "own-state", "dogr-pi-commander"));
+  assert.ok(spacePlaces(env, tasksPlace(env, "other")).some((place) => place.startsWith(root)));
+});

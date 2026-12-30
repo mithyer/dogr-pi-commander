@@ -664,6 +664,27 @@ export function holdersOf(locks: string[], { env, place, self, thread, whole }: 
 }
 
 /**
+ * Finds which of some locks whoever wants them has already through an agent: the agent itself, or with `whole` any agent of the thread.
+ * It reads the own space alone, so what another commander takes at the same moment never passes for one's own.
+ *
+ * @param locks - the full names
+ * @param looker - who wants them
+ * @returns those of the locks that are its own
+ */
+// TEST:locks.test.ts[its own]
+export function ownLocks(locks: string[], { place, self, thread, whole }: Looker): string[] {
+  const mine = self && join(real(dirname(self)), basename(self));
+  const own = TaskFolder.all(real(place)).flatMap((folder) => {
+    try {
+      return folder.path === mine || (whole && thread !== undefined && threadOf(folder) === thread) ? heldBy(folder) : [];
+    } catch {
+      return [];
+    }
+  });
+  return locks.filter((lock) => own.includes(lock));
+}
+
+/**
  * Finds who holds one of some locks.
  *
  * @param locks - the full names
