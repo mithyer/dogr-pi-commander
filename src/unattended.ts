@@ -24,7 +24,7 @@ export const OURS = "commander-asks";
 export const LEAVE = "Leave them and ";
 
 /** What can happen next to changes that are not committed. */
-export const VERBS = ["start", "switch", "open it"] as const;
+export const VERBS = ["start", "switch", "open it", "send it"] as const;
 
 /**
  * Names the buttons of the question about changes that are not committed.

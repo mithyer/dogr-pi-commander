@@ -45,6 +45,7 @@ const PLACES: { call: string; buttons: [string, boolean][][] }[] = [
       [["Commit, then start", true], ["Leave them and start", true], ["Do not start", true]],
       [["Commit, then switch", true], ["Leave them and switch", true], ["Do not switch", true]],
       [["Commit, then open it", true], ["Leave them and open it", true], ["Do not open it", true]],
+      [["Commit, then send it", true], ["Leave them and send it", true], ["Do not send it", true]],
       [["Leave them and start", true], ["Do not start", true]],
     ],
   },
@@ -75,7 +76,7 @@ test("buttons: every question dgrm can ask, and what the phone may press", () =>
   }
   // The words of the buttons themselves, so that none is renamed without a look at this.
   assert.deepEqual([YES, NO, ALWAYS, SESSION, NOT_READ], ["Yes", "No", "Always allow", "Allow this session", "Do not read"]);
-  assert.deepEqual(VERBS.map((verb) => Object.values(changeButtons(verb))), PLACES[3]!.buttons.slice(0, 3).map((each) => each.map(([label]) => label)));
+  assert.deepEqual(VERBS.map((verb) => Object.values(changeButtons(verb))), PLACES[3]!.buttons.slice(0, VERBS.length).map((each) => each.map(([label]) => label)));
   // Nothing else in the program asks with buttons.
   const src = new URL("../src/", import.meta.url);
   for (const name of readdirSync(src, { recursive: true, encoding: "utf8" }).filter((each) => each.endsWith(".ts"))) {

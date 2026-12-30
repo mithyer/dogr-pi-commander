@@ -10,7 +10,7 @@ import { keepCache, prepareRequests } from "../src/cache.ts";
 import { holdsSpace } from "../src/claim.ts";
 import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, usualAgentDir } from "../src/conversation.ts";
 import { type AgentFacts, Crew, type Experienced, type News } from "../src/crew.ts";
-import { FollowUp, MAX_WAKE_MINUTES, MIN_WAKE_MINUTES, formatTime } from "../src/followup.ts";
+import { FollowUp, MAX_WAKE_MINUTES, MAX_WAKE_STREAK, MIN_WAKE_MINUTES, formatTime } from "../src/followup.ts";
 import type { Undecided } from "../src/review.ts";
 import { overlap, within } from "../src/guard.ts";
 import { RENEWED_VAR, STOP_ALL, takeOver } from "../src/launch.ts";
@@ -515,6 +515,8 @@ export default function commander(pi: ExtensionAPI): void {
   const settingsNow = (): Settings => readSettings(file, chosenPreset(process.env[PRESET_VAR]));
   /** Whether the user was told that the preset of this space is gone. */
   let toldLost = false;
+  /** Whether the user was told that wake-ups wait for a message, so that it is said once. */
+  let toldHeld = false;
 
   /** The model of the commander, for roles without one. */
   const own = (ctx: ExtensionContext): Choice[] =>
@@ -688,14 +690,15 @@ export default function commander(pi: ExtensionAPI): void {
    * @param folder - the folder
    * @param ctx - the context of the call
    * @param about - what the question is for
-   * @param verb - what happens next
+   * @param verb - what happens next. An agent that is only sent on is held up by what was made for other threads, not by what the user changed
    * @param thread - the thread of the agent that writes there next, if any: what was made for another thread is asked about
    * @returns undefined when it may go on, else why not, for the model
    */
-  // TEST:extension.test.ts[uncommitted, threads: uncommitted]
+  // TEST:extension.test.ts[uncommitted, threads: uncommitted, threads: an agent, threads: a correction]
   const settle = async ({ scope, crew }: Parts, folder: string, ctx: ExtensionContext, about: string, verb: (typeof VERBS)[number], thread?: string): Promise<string | undefined> => {
+    const find = () => uncommitted[verb === "send it" ? "openOfOthers" : "open"](folder, crew.works(folder), thread);
     for (;;) {
-      const open = uncommitted.open(folder, crew.works(folder), thread);
+      const open = find();
       if (!open) return undefined;
       const { files, inside } = open;
       const branch = (await scope.folderFacts(folder))?.branch;
@@ -720,7 +723,7 @@ export default function commander(pi: ExtensionAPI): void {
       }
       if (answer !== commit) return "the user does not want that with the changes that are not committed. Ask how to go on.";
       // Only what the user saw is committed.
-      if (uncommitted.open(folder, crew.works(folder), thread)?.tree !== open.tree) {
+      if (find()?.tree !== open.tree) {
         ctx.ui.notify("The files changed meanwhile, so nothing was committed. Please look again.", "warning");
         continue;
       }
@@ -810,9 +813,9 @@ export default function commander(pi: ExtensionAPI): void {
    * @param to - the thread of the instruction, if any
    * @param named - the parameter `thread` of the call. Without it an agent leaves its thread for none only when no thread is open, and
    *   then there is nothing to keep apart
-   * @throws Error while it works, and while a change of it waits for a decision or a check in a thread that is not over
+   * @throws Error while it works, and while a change or a question of it waits in a thread that is not over
    */
-  // TEST:extension.test.ts[threads: another thread]
+  // TEST:extension.test.ts[threads: another thread, threads: what waits]
   const mayGoTo = ({ crew, threads }: Parts, id: string, to: string | undefined, named: string | undefined): void => {
     const { agent, undecided, unchecked } = crew.report(id);
     const from = agent.thread;
@@ -820,7 +823,15 @@ export default function commander(pi: ExtensionAPI): void {
     // The instruction would become part of the run it is in.
     if (agent.state === "working") throw new Error(`${id} is working for ${from}. Wait for its report before you give it work of another thread, or take another agent.`);
     const old = threads.find(from);
-    if (!old || old.ended || !(undecided || unchecked)) return;
+    if (!old || old.ended) return;
+    // Its next report takes the place of this one, and nobody would know that something was asked.
+    if (agent.outcome === "question") throw new Error(`${id} asked something for ${from}. Answer it there first, or take another agent.`);
+    // Without a thread an instruction to a debugger counts as a check of the work it was started for.
+    const checked = to === undefined ? crew.list().find(({ task }) => task === agent.checks) : undefined;
+    if (checked && crew.undecided(checked.task)) {
+      throw new Error(`A change of ${checked.task} still waits for a check, and this would count as one. Name the thread, or take another agent.`);
+    }
+    if (!(undecided || unchecked)) return;
     const next = undecided ? `have it checked, or say with review_skip why not` : `start a debugger with checks ${id}`;
     throw new Error(`A change of ${id} for ${from} still waits: ${next}. Then it can work for another thread. Or take another agent.`);
   };
@@ -863,6 +874,11 @@ export default function commander(pi: ExtensionAPI): void {
       for (let expired; (expired = followup.dropExpiredWake()); ) ctx.ui.notify(`A scheduled wake-up expired while dgrm was closed: ${expired.reason}`, "info");
     } else {
       const due = followup.takeDueWake();
+      if (!followup.held().length) toldHeld = false;
+      else if (!toldHeld) {
+        toldHeld = true;
+        ctx.ui.notify(`${MAX_WAKE_STREAK} automatic wake-ups ran without a message from you. The next ones wait until you write.`, "info");
+      }
       if (due) {
         goalReminded = false;
         errands.push("other");
@@ -915,6 +931,7 @@ export default function commander(pi: ExtensionAPI): void {
           // A new or resumed conversation does not go on with the goals and wake-ups of the previous one. The goals are kept, because
           // their agents and branches are still there.
           if (event.reason === "new" || event.reason === "resume") parkAll(all, ctx);
+          if (threads.lost) ctx.ui.notify(`Some goals could not be read and are missing. Tell the commander what is still to do. The file: ${threads.lost}`, "warning");
           // TEST:extension.test.ts[renewed]
           // What happened while no commander ran is only shown: opening one must not start work, or cost, by itself. After the change to
           // a newer version the commander never stopped working, so it goes on with it.
@@ -1327,6 +1344,10 @@ export default function commander(pi: ExtensionAPI): void {
     description: "The path of a submodule in your folder, as space_status names it, when this is about that repository. Left out: your folder",
   };
 
+  /** Reads a parameter `thread`. Models fill in what they leave out with an empty text. */
+  // TEST:extension.test.ts[threads: an empty]
+  const namedThread = (text: string | undefined): string | undefined => text?.trim() || undefined;
+
   /** The parameter that names the thread of an instruction. */
   const thread = {
     type: "string",
@@ -1482,7 +1503,7 @@ export default function commander(pi: ExtensionAPI): void {
       if (models.length === 0) {
         throw new Error(`pi knows none of these models or has no login for them: ${wanted.map(({ model }) => model).join(", ") || "none set"}. Tell the user, who changes them with /setting in this window.`);
       }
-      const meant = parts.threads.which({ named: params.thread, role, ...(checked ? { checked } : {}) });
+      const meant = parts.threads.which({ named: namedThread(params.thread), role, ...(checked ? { checked } : {}) });
       const { folder, tree, around: project } = await placeOf(parts, params, ctx.cwd);
       crew.room(role, folder, limits, checks);
       // Said by plain code, because the model forgets who is there. Who judges a debugger's changes is always somebody new.
@@ -1812,9 +1833,10 @@ export default function commander(pi: ExtensionAPI): void {
       const { crew, scope } = parts;
       const agent = crew.report(params.task).agent;
       crew.canSend(params.task);
-      const meant = parts.threads.which({ named: params.thread, role: agent.role, present: agent.thread, working: agent.state === "working" });
-      mayGoTo(parts, params.task, meant, params.thread);
-      const ask = asking(ctx, purpose(`send ${agent.role} ${agent.task} (${agent.title}) a further instruction`, params.plan, params.saw));
+      const meant = parts.threads.which({ named: namedThread(params.thread), role: agent.role, present: agent.thread, working: agent.state === "working" });
+      mayGoTo(parts, params.task, meant, namedThread(params.thread));
+      const about = purpose(`send ${agent.role} ${agent.task} (${agent.title}) a further instruction`, params.plan, params.saw);
+      const ask = asking(ctx, about);
       if (!(await mayTouch(crew, agent, ask))) return `Not sent: the user keeps ${agent.task} for now.`;
       const refused = agent.role === "coder" ? await unchecked(crew, agent.folder, ctx, ask) : undefined;
       if (refused) return `Not sent: ${refused}`;
@@ -1823,6 +1845,9 @@ export default function commander(pi: ExtensionAPI): void {
       }
       const wentOn = await mayGoOn(crew, ask, agent.checks ?? agent.task);
       if (!wentOn) return "Not sent: the user wants to stop after these failures. Ask how to go on.";
+      // A word to an agent at work stays in its run. Any other instruction could commit what was left for another thread.
+      const held = agent.role === "planner" || agent.state === "working" ? undefined : await settle(parts, agent.folder, ctx, about, "send it", meant);
+      if (held) return `Not sent: ${held}`;
       const others = othersFor(crew, ctx, agent);
       const models = others && "models" in others ? others : undefined;
       await crew.send(params.task, params.instruction, { gist: params.gist, title: params.title?.trim() || undefined, thread: meant, others: models });
@@ -1855,8 +1880,8 @@ export default function commander(pi: ExtensionAPI): void {
       const by = crew.canReopen(params.task, limits);
       const agent = crew.report(params.task).agent;
       const { role, title } = agent;
-      const meant = parts.threads.which({ named: params.thread, role, present: agent.thread });
-      mayGoTo(parts, agent.task, meant, params.thread);
+      const meant = parts.threads.which({ named: namedThread(params.thread), role, present: agent.thread });
+      mayGoTo(parts, agent.task, meant, namedThread(params.thread));
       const { folder, tree, around: project } = await placeOf(parts, { checks: params.task }, ctx.cwd);
       const others = othersFor(crew, ctx, agent, true);
       const set = others && "models" in others ? others : undefined;
@@ -2115,11 +2140,15 @@ export default function commander(pi: ExtensionAPI): void {
       thread: { type: "string", description: "The open thread that waits, for example t1. Left out: the one wake-up of the space" },
     },
     async ({ followup, threads }, params, ctx) => {
-      const own = params.thread === undefined || params.thread === NONE ? undefined : threads.mustBeOpen(params.thread).id;
+      const named = namedThread(params.thread);
+      const own = named === undefined || named === NONE ? undefined : threads.mustBeOpen(named).id;
       if (params.cancel === true) {
         const had = followup.cancelWake(own);
         if (had) ctx.ui.notify("Cleared the scheduled wake-up.", "info");
-        return had ? "Cleared the scheduled wake-up." : "No wake-up was scheduled.";
+        if (had) return "Cleared the scheduled wake-up.";
+        // Not guessed: what another thread waits for may still matter.
+        const left = followup.scheduled.map((each) => each.thread ?? "the space");
+        return left.length ? `No wake-up of ${own ?? "the space"} was scheduled. Still scheduled: that of ${left.join(", ")}. Say which one with thread.` : "No wake-up was scheduled.";
       }
       const res = followup.schedule(params.minutes, params.reason, Date.now(), own);
       if (!res.ok) return res.refusal;
@@ -2147,7 +2176,7 @@ export default function commander(pi: ExtensionAPI): void {
     async (parts, params) => {
       const { followup, threads, crew } = parts;
       goalReminded = false;
-      const named: string | undefined = params.thread;
+      const named = namedThread(params.thread);
       /** Says what else is open, once there is more than one thread to think of. */
       const others = (id: string) => {
         const left = threads.open.filter((each) => each.id !== id);

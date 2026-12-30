@@ -129,6 +129,50 @@ export class Uncommitted {
   }
 
   /**
+   * Finds the changes that agents left for other threads, before an agent that is there already goes on. What the user changed is left
+   * out: that is asked about when an agent starts, and not again at each instruction.
+   *
+   * @param folder - a folder in the checkout
+   * @param works - the agents that worked there
+   * @param thread - the thread of the instruction, if any
+   * @returns the changes nobody accounted for, or undefined when there is nothing to ask about. Changes inside of a submodule are never
+   *   among them, because nothing tells for which thread they were made
+   */
+  // TEST:uncommitted.test.ts[others], extension.test.ts[threads: a correction]
+  openOfOthers(folder: string, works: Work[], thread?: string): OpenChanges | undefined {
+    const runs = works
+      .filter(({ task }) => task.folder === folder)
+      .flatMap(({ runs }) => runs)
+      .sort((a, b) => a.from - b.from);
+    // With one thread git is not even asked.
+    if (!runs.some((run) => !sharesThread(run, thread) && (!run.after || run.files.length > 0))) return undefined;
+    const open = this.open(folder, works, thread);
+    if (!open?.tree) return open;
+    const { tree, files, keys } = open;
+    const head = headTree(folder);
+    const committed = new Map((head ? (differences(folder, head, tree) ?? []) : []).map(({ path, before }) => [path, before]));
+    /** The contents that hold something of another thread, also when an agent of this one changed them further. */
+    const mixed = new Set<string>();
+    /** The files that another thread changed and that were not committed since: whatever is in them now was built on that. */
+    const begun = new Set<string>();
+    for (const [index, run] of runs.entries()) {
+      const other = !sharesThread(run, thread);
+      // What an agent left that died in its run shows in what the next one found.
+      const next = other ? (runs.slice(index + 1).find(({ before }) => before)?.before ?? tree) : undefined;
+      const after = run.after ?? next;
+      if (!run.before || !after || (run.after && !run.files.some((file) => committed.has(file)))) continue;
+      for (const { path, before: old, after: now } of differences(folder, run.before, after) ?? []) {
+        if (other || mixed.has(keyOf(path, old))) mixed.add(keyOf(path, now));
+        if (other && old === committed.get(path)) begun.add(path);
+      }
+    }
+    // The keys begin with those of the files, in the same order.
+    const found = files.map((path, index) => ({ path, key: keys[index]! })).filter(({ path, key }) => begun.has(path) || mixed.has(key));
+    if (!found.length) return undefined;
+    return { tree, files: found.map(({ path }) => path), inside: [], keys: found.map(({ key }) => key) };
+  }
+
+  /**
    * Remembers that these changes may stay as they are.
    *
    * @param folder - the folder they were found for

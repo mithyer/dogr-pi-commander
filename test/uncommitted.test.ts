@@ -78,6 +78,40 @@ test("submodule: the commits of an agent in it are known in the project, those o
   assert.deepEqual(files(), ["sub"], "the commit of somebody else is among them");
 });
 
+test("others: only what another thread left is found, also below a change of the user or of a run that died, until it is committed", (t) => {
+  const { folder, git, write, known } = rig(t);
+  const work = { task: { folder, startCommit: git("rev-parse", "HEAD") }, runs: [], gone: false } as unknown as Work;
+  /** Notes a run for a thread; one that died has no end. */
+  const run = (thread: string, name: string, text: string, died = false) => {
+    const before = snapshot(folder)!.tree!;
+    write(name, text);
+    const after = snapshot(folder)!.tree!;
+    work.runs.push({ before, ...(died ? { files: [] } : { after, files: changedFiles(folder, before, after)! }), from: work.runs.length, reviews: [], thread });
+  };
+  const others = (thread?: string) => known.openOfOthers(folder, [work], thread)?.files;
+  write("mine.txt", "mine");
+  run("t1", "own.txt", "one");
+  assert.equal(others("t1"), undefined);
+  assert.equal(others(), undefined);
+  assert.deepEqual(others("t2"), ["own.txt"]);
+  // The user, and the agent on top of the user.
+  write("own.txt", "one and mine");
+  assert.deepEqual(others("t2"), ["own.txt"]);
+  run("t1", "mine.txt", "mine and one");
+  assert.deepEqual(others("t2"), ["mine.txt", "own.txt"]);
+  known.agree(folder, known.openOfOthers(folder, [work], "t2")!);
+  assert.equal(others("t2"), undefined, "agreed");
+  run("t2", "own.txt", "two on one");
+  assert.equal(others("t2"), undefined, "built on what was agreed");
+
+  git("add", ".");
+  git("commit", "-qm", "x");
+  write("own.txt", "mine again");
+  assert.equal(others("t2"), undefined, "committed since, so this is the user's alone");
+  run("t1", "died.txt", "half", true);
+  assert.deepEqual(others("t2"), ["died.txt"]);
+});
+
 test("threads: what was made for another thread is asked about, the own work and work without a thread is not", (t) => {
   const { folder, git, write, known } = rig(t);
   const work = { task: { folder, startCommit: git("rev-parse", "HEAD") }, runs: [], gone: false } as unknown as Work;
