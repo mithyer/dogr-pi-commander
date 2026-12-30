@@ -686,6 +686,10 @@ a big problem, because a second debugger has to judge each one.
 | What it does not see | A debugger started without `checks`, which is there to look for a cause, and a repair that another coder made under a task of its own. The prompt forbids the first. |
 | Names of files | They are the only words of an agent in a line to the model. Only names of plain path characters are written, at most eight; the others are counted and are in `task_report`. |
 
+**Checked** on 2026-12-30 with scripted stand-ins only: who looks again, also with a parked thread, with one that is over, and with a closed
+debugger; a check that was left out in another thread; and the tag on the cards. Not tried with a real model or real agents: whether a
+commander goes to the first debugger by itself, and what it does after a refusal.
+
 ### Presets of models (asked)
 
 A **preset** is a named combination of models for each role (asked on 2026-12-28). On 2026-12-29 the owner removed the separate model
