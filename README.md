@@ -75,6 +75,10 @@ When the commander needs a decision, it opens a form: one or several questions, 
 the one it recommends. You can also answer in your own words, or press Escape and come back later with Ctrl+G; the work that needs no
 answer goes on meanwhile.
 
+The commander can keep several independent goals side by side, each as a thread (`t1`, `t2`) with agents and a timed wake-up of its own; ask it
+how they stand. Before an agent works on top of what another thread left uncommitted, you are asked. `/new`, `/resume` and `/stop` park the
+open threads and say which ones: ask the commander to go on with one when you want it back.
+
 A slash in the empty box lists the commands. They belong to the window: pi and the model never see them.
 
 | Command | What it does |

@@ -2,6 +2,7 @@
 
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
 import { ASK_USER, type Asked } from "../questions.ts";
+import { NEW, NONE } from "../threads.ts";
 import { NO, OURS, YES, duration } from "../unattended.ts";
 
 /** How urgent a line is. */
@@ -94,6 +95,14 @@ export const firstLine = (text: string) => text.split("\n", 1)[0]!;
 // TEST:talk.test.ts[steps]
 function step(name: string, args: PiRecord): string | undefined {
   const { task, title, role, branch } = args;
+  /** The thread that a step names, when it is one that is there already. */
+  const thread = args.thread && args.thread !== NEW && args.thread !== NONE ? ` ${oneLine(args.thread)}` : "";
+  const goals: Record<string, string> = {
+    done: `Marked the goal${thread} finished`,
+    parked: `Parked the goal${thread}`,
+    dropped: `Gave up the goal${thread}`,
+    active: args.summary ? `Tracking goal${thread}: ${oneLine(args.summary)}` : `Taking up the goal${thread} again`,
+  };
   const steps: Record<string, string> = {
     space_status: "Looked at the space",
     project_facts: "Looked at the project",
@@ -113,8 +122,8 @@ function step(name: string, args: PiRecord): string | undefined {
     git_push: args.tag ? `Preparing the push of the tag ${clean(args.tag)}` : "Preparing a push",
     git_pull: "Getting the news of the remote",
     tag_add: `Making the tag ${clean(args.name)}`,
-    wake_after: args.cancel ? "Cleared the scheduled wake-up" : `Scheduled a wake-up in ${clean(args.minutes)} min`,
-    goal_status: args.state === "done" ? "Marked the goal finished" : `Tracking goal: ${oneLine(args.summary)}`,
+    wake_after: args.cancel ? `Cleared the scheduled wake-up${thread && ` of${thread}`}` : `Scheduled a wake-up in ${clean(args.minutes)} min${thread && ` for${thread}`}`,
+    goal_status: goals[args.state] ?? "Looked at the goals",
   };
   // The program says itself why a check is left out, and the questions stand in the conversation once they are asked.
   if (name === "review_skip" || name === ASK_USER) return undefined;

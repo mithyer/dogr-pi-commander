@@ -475,8 +475,8 @@ kept outside the repository.
 | `git_pull` | Fetches, and moves the branch forward when that needs no merge (below) | `shell exec` with fixed commands | yes |
 | `tag_add` | Makes a tag with a message; none is ever moved | `shell exec` with a fixed command | yes |
 | `ask_user` | Opens the form with up to four questions, each with options, what speaks for and against them, and the advice (below) | none | yes |
-| `wake_after` | Schedules a one-shot automatic wake-up (1 to 120 minutes) or cancels the pending one, persisted in `followup.json` outside the repository (section 7) | the space's state folder | yes |
-| `goal_status` | Marks the current multi-step goal `active` (with a short summary) or `done`, persisted in `followup.json` outside the repository (section 7) | the space's state folder | yes |
+| `wake_after` | Schedules a one-shot automatic wake-up (1 to 120 minutes) or cancels the pending one, one for the space and one for each open thread, persisted in `followup.json` outside the repository (section 7) | the space's state folder | yes |
+| `goal_status` | Opens a thread for a multi-step goal, says what remains (`active`), parks it, or ends it (`done`, `dropped`), persisted in `threads.json` outside the repository (section 7) | the space's state folder | yes |
 
 ### Questions of the commander (asked, 2026-12-26)
 
@@ -863,19 +863,38 @@ A worktree always has a branch of its own. For work in the home folder the comma
   over uncommitted changes without asking.
 - On the current branch there is no merge to agree to. The ledger keeps the commit the goal started from, so the way back is known.
 
-### Scheduled wake-ups and active goals (asked, 2026-12-29)
+### Scheduled wake-ups and goals (asked, 2026-12-29)
 
 When an agent hits a timed wait (such as a model quota reset, a CI build or TestFlight processing) or stops midway through a multi-step
 goal, the commander should resume on its own instead of asking the user to come back later and type "continue". Rather than polling the
-model every few minutes (which wastes tokens and context), plain code handles both with two small state-only tools (`src/followup.ts`,
-persisted in `followup.json` next to the space's tasks):
+model every few minutes (which wastes tokens and context), plain code handles both with two small state-only tools (`src/followup.ts`
+and `src/threads.ts`, persisted in `followup.json` and `threads.json` next to the space's tasks):
 
 | Mechanism | Rule |
 |---|---|
-| `wake_after` | One pending wake-up per space (1 to 120 minutes; a new call replaces the previous one, `cancel: true` clears it). Checked on the existing `LOOK_EVERY` watch loop with zero model calls until due. Shown to the user in the conversation, a notice and `wake HH:MM` in the footer. |
-| Bounded unattended wakes | At most 5 automatic wake-ups may fire without a real message from the user in between (`MAX_WAKE_STREAK`); unattended form answers (`isAlone`) do not reset the streak. Reaching the cap refuses further scheduling until the user speaks. |
-| Restart and cleanup | Persisted across an update restart (`renewed = true`: a due wake fires on resume). On a cold start (`renewed = false`), an already-expired wake is dropped with a notice without waking the model; a future wake stays scheduled. `/stop`, `/new` and `/resume` clear both the wake-up and the goal. |
-| `goal_status` | Explicit `active` (with a short summary) or `done` marker, surfaced in `space_status`. Checked once on `agent_settled` (zero periodic LLM polling): if a goal is still `active` while no agent is working, no `ask_user` form is open, no `wake_after` is scheduled, and the commander is not halted, plain code sends one `[note of dgrm, not a message of the user]` reminder. Re-arms after user input, agent news, a fired wake, or a dispatch (`agent_start`/`agent_send`/`agent_reopen`). |
+| `wake_after` | One pending wake-up for the space, and with `thread` one for each open thread (1 to 120 minutes; a new call replaces the previous one of the same place, `cancel: true` clears it). All that are due in one look are told in one message. A thread that ends or is parked loses its own. Checked on the existing `LOOK_EVERY` watch loop with zero model calls until due. Shown to the user in the conversation, a notice and `wake HH:MM` in the footer, which names the next one. |
+| Bounded unattended wakes | At most 5 automatic wake-ups may fire without a real message from the user in between (`MAX_WAKE_STREAK`), and those told in one message count as one; unattended form answers (`isAlone`) do not reset the streak. Reaching the cap refuses further scheduling until the user speaks. |
+| Restart and cleanup | Persisted across an update restart (`renewed = true`: a due wake fires on resume). On a cold start (`renewed = false`), an already-expired wake is dropped with a notice without waking the model; a future wake stays scheduled. `/stop`, `/new` and `/resume` clear every wake-up and park the open threads (below). |
+| `goal_status` | Says how a goal stands: `active` (with a short summary), `parked`, `done` or `dropped`, surfaced in `space_status`. Checked once on `agent_settled` (zero periodic LLM polling): if a thread is still open while no agent is working, no `ask_user` form is open, no `wake_after` is scheduled, and the commander is not halted, plain code sends one `[note of dgrm, not a message of the user]` reminder for all open threads. Re-arms after user input, agent news, a fired wake, or a dispatch (`agent_start`/`agent_send`/`agent_reopen`). |
+
+### Threads: several goals side by side (asked, 2026-12-30; the first of five steps is built)
+
+Only one goal and one wake-up were kept per space, so a second one silently replaced the first. Now each independent goal is a **thread**: a
+record in `threads.json`, written by the commander of the space alone. It is no process and starts nothing.
+
+| Point | Rule |
+|---|---|
+| States | `open`, `parked` (nobody goes on with it now), `done`, `dropped`. A parked one can be opened again, one that ended cannot. Ids (`t1`) are never used again, also when the file is lost: then the instructions of the agents tell the highest one. Ended threads are removed after 30 days. |
+| One thread | With one open thread or none everything works as before: calls without `thread` mean the same and get the same answers, `space_status` only adds the id. `thread: "new"` opens a further one. |
+| Whose work it is | Each instruction has the thread it is for (`thread` of `Order` in `src/tasks.ts`); that of the last one is the agent's present thread. An agent can so serve one thread after another, and each run tells whose files it changed. |
+| Which thread is meant | `Threads.which`, for `agent_start`, `agent_send` and `agent_reopen`: none when none is open; for a check that of the checked task, and naming another is refused; the present thread of the agent when it is open; the only open one; else the call is refused and names the open ones. `"none"` is for a planner or a debugger. A word to an agent at work stays in the thread of its run. |
+| Another thread for an agent | Not while it works, and not while a change of it waits for a decision or a check in a thread that is open or parked. |
+| Uncommitted edits | What an agent left uncommitted for another thread, also one that ended, is put to the user before a coder or debugger starts (section 7, `sharesThread`). Commits inside of submodules count for all, or each folder around one would be asked about. Work without a thread is not told apart. A coder is not told to commit checks that a debugger added for another thread. |
+| `/new`, `/resume`, `/stop` | Open threads are parked and their wake-ups removed; the user reads which ones in one line. Agents, branches and files are still there, so the goals are kept, too. A restart and an update change nothing. |
+| News | A line names the thread and its goal when there is another one to tell it from; `details` has `thread` for every agent that belongs to one. The cards of the agents show it when the agents work for more than one. |
+| Older versions | The goal in `followup.json` becomes `t1` once. An older `dgrm` ignores `threads.json`, `wakes` and the `thread` of an instruction. |
+
+Not built yet: an order between threads and a place for each, landing a branch, and locks for devices and for names that agents share.
 
 ## 8. Safety (proposed)
 

@@ -1315,3 +1315,140 @@ test("goal_status: surfaces in space_status, reminds once when idle, stays quiet
   await settled(false);
   assert.equal(goalReminders().length, 2, "no reminder once goal is done");
 });
+
+/** Finds the files of a task of the space. */
+const taskOf = (env: Record<string, string | undefined>, key: string, id: string) => new TaskFolder(join(tasksPlace(env, key), id));
+
+test("threads: two goals and two wake-ups stay side by side, are told together, and an instruction says which one it is for", async (t) => {
+  const prevUnit = process.env[WAKE_UNIT_VAR];
+  process.env[WAKE_UNIT_VAR] = "300";
+  t.after(() => (prevUnit === undefined ? delete process.env[WAKE_UNIT_VAR] : (process.env[WAKE_UNIT_VAR] = prevUnit)));
+  const { start, call, handlers, sent, details, ctx, r, scope } = await inSpace(t, { limits: { agents: 5 } });
+  assert.equal(await call("goal_status", { state: "active", summary: "Fix the login" }), "Active goal recorded: Fix the login");
+  assert.equal(await call("goal_status", { state: "active", summary: "Write the guide", thread: "new" }), 'Active goal recorded as t2: Write the guide. Also open: t1 ("Fix the login").');
+  await assert.rejects(call("goal_status", { state: "done" }), /2 threads are open/);
+
+  // One reminder for both.
+  await handlers.get("agent_settled")!({}, ctx);
+  await handlers.get("agent_settled")!({}, ctx);
+  assert.equal(sent.filter((line) => line.includes('2 threads are still open: t1 ("Fix the login"), t2 ("Write the guide")')).length, 1);
+
+  // Both wake-ups are due at the next look.
+  await call("wake_after", { minutes: 1, reason: "CI", thread: "t1" });
+  assert.match(await call("wake_after", { minutes: 1, reason: "quota", thread: "t2" }), /^Scheduled a wake-up for t2 at/);
+  await assert.rejects(call("wake_after", { minutes: 1, reason: "x", thread: "t3" }), /There is no thread "t3"/);
+  assert.equal((await call("space_status")).match(/Scheduled wake-up for t[12]/g)?.length, 2);
+  await until(() => sent.some((line) => line.includes("wake-ups are due")));
+  const due = sent.filter((line) => line.includes("due:"));
+  assert.equal(due.length, 1);
+  assert.match(due[0]!, /2 of your scheduled wake-ups are due: thread t1 \("Fix the login"\): CI \| thread t2 \("Write the guide"\): quota/);
+  assert.equal(JSON.parse(readFileSync(join(tasksPlace(r.env, scope.key), "followup.json"), "utf8")).wakeStreak, 1);
+
+  // A start has to name its thread, a check does not.
+  await assert.rejects(start("planner", "report"), /2 threads are open/);
+  await assert.rejects(start("coder", "report", { thread: "none" }), /only reads/);
+  assert.match(await start("coder", "report", { thread: "t2" }), /^Started coder c1/);
+  assert.equal(taskOf(r.env, scope.key, "c1").orders()[0]!.thread, "t2");
+  await until(() => sent.some((line) => /coder c1 handed in a report.*It works for thread t2 \("Write the guide"\)\.$/.test(line)));
+  assert.equal(details.find((each) => each?.task === "c1").thread, "t2");
+  assert.match(await call("space_status"), /Open threads:\n\{"thread":"t1","goal":"Fix the login","standing":"idle"\}\n\{"thread":"t2","goal":"Write the guide","standing":"change to decide","agents":\["c1"\]\}/);
+  await assert.rejects(start("debugger", "report", { checks: "c1", thread: "t1" }), /c1 belongs to t2/);
+  assert.match(await start("debugger", "report", { checks: "c1" }), /^Started debugger d1/);
+  assert.equal(taskOf(r.env, scope.key, "d1").orders()[0]!.thread, "t2");
+  assert.match(await start("planner", "report", { thread: "none" }), /^Started planner p1/);
+  assert.equal(taskOf(r.env, scope.key, "p1").orders()[0]!.thread, undefined);
+
+  // Ending one leaves the other, and takes its wake-up along.
+  await call("wake_after", { minutes: 100, reason: "later", thread: "t2" });
+  assert.equal(await call("goal_status", { state: "done", thread: "t2" }), 't2 ("Write the guide") is done now. Its scheduled wake-up was cleared. Also open: t1 ("Fix the login").');
+  assert.match(await call("space_status"), /Active goal: Fix the login \(thread t1\)/);
+  assert.equal(await call("goal_status", { state: "done" }), "Marked the goal finished.");
+});
+
+test("threads: another thread for an agent, not while it works or a change waits, and at once when the old one is over", async (t) => {
+  const { start, call, r, scope } = await inSpace(t, {});
+  const c1 = () => taskOf(r.env, scope.key, "c1");
+  await start("coder", "work");
+  // An agent from before the first goal comes along without a question.
+  await call("goal_status", { state: "active", summary: "one" });
+  await call("agent_send", { task: "c1", instruction: "work" });
+  assert.equal(c1().orders().at(-1)!.thread, "t1");
+  await call("goal_status", { state: "active", summary: "two", thread: "new" });
+  await until(() => c1().notes().filter((note) => note.kind === "took").length === 2);
+  await assert.rejects(call("agent_send", { task: "c1", instruction: "work", thread: "t2" }), /c1 is working for t1/);
+  c1().note({ kind: "report", report: { outcome: "done", summary: "made up" }, at: Date.now() });
+  c1().note({ kind: "rest", why: "report", at: Date.now() });
+  await assert.rejects(call("agent_send", { task: "c1", instruction: "work", thread: "t2" }), /A change of c1 for t1 still waits: have it checked/);
+  // Without a name it stays where it is.
+  await call("agent_send", { task: "c1", instruction: "report" });
+  assert.equal(c1().orders().at(-1)!.thread, "t1");
+  await until(() => c1().notes().filter((note) => note.kind === "took").length === 3 && c1().notes().at(-1)?.kind === "rest");
+  // The old one is over: the only open one is meant.
+  await call("goal_status", { state: "done", thread: "t1" });
+  await call("agent_send", { task: "c1", instruction: "report" });
+  assert.equal(c1().orders().at(-1)!.thread, "t2");
+});
+
+test("threads: uncommitted edits of a parked thread are asked about, those of the own one are not", async (t) => {
+  const { start, call, ctx, r, scope, user, menus, texts } = await inSpace(t, {});
+  const { folder } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  const round = async (thread?: string) => {
+    const id = /^Started debugger (d\d+)/.exec(await start("debugger", "report", thread ? { thread } : {}))![1]!;
+    await call("agent_stop", { task: id, how: "end", why: "over" });
+    return id;
+  };
+  await call("goal_status", { state: "active", summary: "one" });
+  const task = taskOf(r.env, scope.key, await round());
+  const before = snapshot(folder)!.tree!;
+  writeFileSync(join(folder, "own.txt"), "one\n");
+  task.note({ kind: "before", tree: before, at: Date.now() });
+  task.note({ kind: "after", tree: snapshot(folder)!.tree!, files: ["own.txt"], at: Date.now() });
+  await round();
+  assert.equal(menus.length, 0, "the own thread");
+  await call("goal_status", { state: "parked" });
+  await call("goal_status", { state: "active", summary: "two" });
+  user.picks = ["Leave"];
+  await round();
+  assert.equal(menus.length, 1);
+  assert.match(texts.at(-1)!, /- own\.txt/);
+  await round();
+  assert.equal(menus.length, 1, "asked once");
+});
+
+test("threads: /new parks them and says so, and one survives close, reopen and restart", async (t) => {
+  const { start, call, handlers, sent, notified, ctx, r, scope } = await inSpace(t, {});
+  const c1 = () => taskOf(r.env, scope.key, "c1");
+  await call("goal_status", { state: "active", summary: "one" });
+  await call("wake_after", { minutes: 60, reason: "x", thread: "t1" });
+  await start("coder", "report");
+  await until(() => sent.some((line) => line.includes("coder c1 handed in a report")));
+  assert.ok(!sent.some((line) => line.includes("It works for thread")), "nothing to tell it from");
+  // The stand-in keeps no conversation, and only an agent with one can be opened again.
+  const session = join(r.dir, "one.jsonl");
+  writeFileSync(session, "made-up");
+  c1().note({ ...c1().notes().find((note) => note.kind === "started")!, session });
+  await call("agent_stop", { task: "c1", how: "end", why: "x" });
+  await call("agent_reopen", { task: "c1", instruction: "report", title: "" });
+  assert.equal(c1().orders().at(-1)!.thread, "t1");
+
+  // A new commander after a restart finds it open, one in another conversation finds it parked.
+  await handlers.get("session_shutdown")!({});
+  const next = load();
+  t.after(() => next.handlers.get("session_shutdown")!({}));
+  const status = async () => (await next.tools.get("space_status").execute("1", {}, undefined, undefined, ctx)).content[0].text;
+  await next.handlers.get("session_start")!({ reason: "startup" }, ctx);
+  assert.match(await status(), /Active goal: one \(thread t1\)\nScheduled wake-up for t1/);
+  notified.length = 0;
+  await next.handlers.get("session_shutdown")!({});
+  await next.handlers.get("session_start")!({ reason: "new" }, ctx);
+  assert.deepEqual(notified.filter((line) => line.startsWith("Parked")), ['Parked: t1 ("one"). The commander can take up what is parked again.']);
+  assert.match(await status(), /Parked threads[^\n]*\n\{"thread":"t1","goal":"one"\}/);
+  assert.doesNotMatch(await status(), /Scheduled wake-up|Active goal/);
+  const goal = async (params: object) => (await next.tools.get("goal_status").execute("1", params, undefined, undefined, ctx)).content[0].text;
+  assert.equal(await goal({ state: "active", thread: "t1" }), "Active goal recorded as t1: one.");
+
+  // /stop does the same and tells the model as well.
+  await next.commands.get(STOP_ALL).handler("", { ...ctx, abort: () => {}, waitForIdle: async () => {} });
+  assert.match(next.sent.at(-1)!, /These threads are parked: t1 \("one"\)/);
+});

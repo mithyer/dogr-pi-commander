@@ -77,16 +77,28 @@ function badge(exchange: Exchange): string {
 }
 
 /**
+ * Writes the name of an agent's work in one line.
+ *
+ * @param agent - the agent
+ * @param threads - whether its thread stands in front, because the agents shown work for several
+ * @returns the text
+ */
+// TEST:agents.test.ts[threads]
+const workOf = ({ title, thread }: Exchange["agent"], threads: boolean): string =>
+  `${threads && thread ? grey(`${clean(thread)} · `) : ""}${bold(clean(title).replace(/\s+/g, " "))}`;
+
+/**
  * Writes the name and the title of an agent at the left of a line, and its state at the right.
  *
  * @param exchange - the agent and what was said
  * @param width - the width of the line
  * @param style - draws the name and the title
+ * @param threads - whether its thread is named, too
  * @returns the line
  */
-export function titleLine(exchange: Exchange, width: number, style = (text: string) => text): string {
+export function titleLine(exchange: Exchange, width: number, style = (text: string) => text, threads = false): string {
   const { word, hue } = stateOf(exchange);
-  const title = truncateToWidth(`${named(exchange.agent.task)} ${bold(clean(exchange.agent.title).replace(/\s+/g, " "))}`, Math.max(1, width - word.length - 2));
+  const title = truncateToWidth(`${named(exchange.agent.task)} ${workOf(exchange.agent, threads)}`, Math.max(1, width - word.length - 2));
   const room = Math.max(1, width - visibleWidth(title) - word.length);
   return truncateToWidth(`${style(title)}${" ".repeat(room)}${ink(hue)(word)}`, width);
 }
@@ -164,13 +176,14 @@ function outcomeLines({ began, ended, counts }: Glance, atWork: boolean, width: 
  * @param exchange - the agent and what was said
  * @param width - the columns there are
  * @param height - the most lines
+ * @param threads - whether its thread is named, too
  * @returns the lines
  */
-// TEST:agents.test.ts[card]
-function face({ agent, turns }: Exchange, width: number, height: number): string[] {
+// TEST:agents.test.ts[card, threads]
+function face({ agent, turns }: Exchange, width: number, height: number, threads: boolean): string[] {
   const seen = glance(turns);
   const lines = [
-    truncateToWidth(bold(clean(agent.title).replace(/\s+/g, " ")), width, "…"),
+    truncateToWidth(workOf(agent, threads), width, "…"),
     ...outcomeLines(seen, agent.state === "working", width),
   ];
   /** Adds turns as long as there is room, with an empty line in front of them. */
@@ -253,6 +266,8 @@ export class AgentCards implements Component, Focusable {
     const live = this.#exchanges.filter(({ agent }) => agent.state !== "gone");
     const gone = this.#exchanges.filter(({ agent }) => agent.state === "gone");
     const { order } = this;
+    /** With one thread there is nothing to tell apart, and the room is better used by the title. */
+    const threads = new Set(this.#exchanges.flatMap(({ agent }) => agent.thread ?? [])).size > 1;
     if (!order.includes(this.#chosen ?? "")) this.#chosen = order[0];
     /** The chosen one stands out while the keys belong to this side. */
     const stands = (task: string) => this.focused && task === this.#chosen;
@@ -268,7 +283,7 @@ export class AgentCards implements Component, Focusable {
         const { hue } = stateOf(exchange);
         const title = `${named(task)} ${grey(`${role} · ${clean(model.slice(model.indexOf("/") + 1))}`)}`;
         const parts = { title, end: badge(exchange), heavy: stands(task) };
-        return frame(hue, filled(face(exchange, Math.max(1, size - FRAME), height), height), size, parts);
+        return frame(hue, filled(face(exchange, Math.max(1, size - FRAME), height, threads), height), size, parts);
       });
       row.forEach(({ agent: { task } }, i) => {
         const from = i * (size + GAP);
@@ -284,7 +299,7 @@ export class AgentCards implements Component, Focusable {
       for (const exchange of gone) {
         const { task } = exchange.agent;
         this.#places.push({ task, line: lines.length, height: 1, from: 0, to: inner });
-        lines.push(margin + titleLine(exchange, Math.max(1, inner - FRAME), stands(task) ? inverse : undefined));
+        lines.push(margin + titleLine(exchange, Math.max(1, inner - FRAME), stands(task) ? inverse : undefined, threads));
       }
     }
     return lines;

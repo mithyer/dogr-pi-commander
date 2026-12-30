@@ -93,6 +93,20 @@ test("steps: a push names the tag it is about", () => {
   ]);
 });
 
+test("steps: a goal names its thread when the call does", () => {
+  const talk = new Talk();
+  const goal = (args: object) => talk.apply({ type: "tool_execution_start", toolName: "goal_status", args });
+  goal({ state: "active", summary: "Next", thread: "new" });
+  goal({ state: "active", thread: "t1" });
+  goal({ state: "parked", thread: "t1" });
+  goal({ state: "dropped", thread: "t2" });
+  talk.apply({ type: "tool_execution_start", toolName: "wake_after", args: { minutes: 5, reason: "x", thread: "t2" } });
+  assert.deepEqual(talk.entries.map((entry: any) => entry.text), [
+    ...["Tracking goal: Next", "Taking up the goal t1 again", "Parked the goal t1", "Gave up the goal t2"],
+    "Scheduled a wake-up in 5 min for t2",
+  ]);
+});
+
 test("news: the user reads the facts, not what the model is told", () => {
   const talk = new Talk();
   const facts = { task: "c1", role: "coder", title: "both", state: "report", outcome: "done" };

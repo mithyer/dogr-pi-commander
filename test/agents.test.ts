@@ -202,3 +202,13 @@ test("blink: the state of an agent at work is pale every other second, no other 
     assert.ok(!one.includes("\x1b[2m"));
   }
 });
+
+test("threads: the cards name them only when the agents work for more than one", () => {
+  const cards = new AgentCards(() => {}, () => 20);
+  const shown = () => plain(cards.render(100)).join("\n");
+  cards.exchanges = [exchange("c1", "working", [], { thread: "t1" }), exchange("c2", "gone")];
+  assert.doesNotMatch(shown(), /t1/);
+  cards.exchanges = [exchange("c1", "working", [], { thread: "t1" }), exchange("c2", "gone", [], { thread: "t2" })];
+  assert.match(shown(), /t1 · title of c1/);
+  assert.match(shown(), /c2 t2 · title of c2/);
+});
