@@ -203,7 +203,7 @@ export class FollowUp {
 
   /**
    * Fires and consumes every scheduled wake-up whose time has arrived. All of them count as one in the automatic wake streak, because
-   * they are told in one message and cost one turn.
+   * they are told in one message and cost one turn. After {@link MAX_WAKE_STREAK} of them the others wait for the user, see `held`.
    *
    * @param now - current time in milliseconds; defaults to `Date.now()`
    * @returns the earliest due wake-up with the new streak count, and in `more` the others that are due; undefined when none is due yet
@@ -211,11 +211,23 @@ export class FollowUp {
   // TEST:followup.test.ts[due, threads]
   takeDueWake(now = Date.now()): (ScheduledWake & { streak: number; more?: ScheduledWake[] }) | undefined {
     const [first, ...more] = this.scheduled.filter((wake) => now >= wake.at);
-    if (!first) return undefined;
+    if (!first || this.#state.wakeStreak >= MAX_WAKE_STREAK) return undefined;
     const streak = this.#state.wakeStreak + 1;
     this.#state = { ...this.#without([first, ...more].map(({ thread }) => thread)), wakeStreak: streak };
     this.#save();
     return { ...first, streak, ...(more.length ? { more } : {}) };
+  }
+
+  /**
+   * Finds the wake-ups whose time has come but that wait for a message of the user, because too many ran without one. Each was scheduled
+   * before that, so `schedule` could not refuse it.
+   *
+   * @param now - current time in milliseconds; defaults to `Date.now()`
+   * @returns the wake-ups, the earliest first; empty when none is held back
+   */
+  // TEST:followup.test.ts[held], extension.test.ts[threads: no more]
+  held(now = Date.now()): ScheduledWake[] {
+    return this.#state.wakeStreak >= MAX_WAKE_STREAK ? this.scheduled.filter((wake) => now >= wake.at) : [];
   }
 
   /**
@@ -290,9 +302,11 @@ export class FollowUp {
   describe(now = Date.now()): string[] {
     const lines: string[] = [];
     if (this.#state.goal) lines.push(`Active goal: ${this.#state.goal.summary}`);
-    for (const { at, reason, thread } of this.scheduled) {
+    const held = this.held(now);
+    for (const wake of this.scheduled) {
+      const { at, reason, thread } = wake;
       const left = Math.max(0, Math.ceil((at - now) / this.#minuteMs));
-      lines.push(`Scheduled wake-up ${thread ? `for ${thread} ` : ""}at ${formatTime(at)} (in ${left} min): ${reason}`);
+      lines.push(`Scheduled wake-up ${thread ? `for ${thread} ` : ""}at ${formatTime(at)} (${held.includes(wake) ? "held back until the user writes" : `in ${left} min`}): ${reason}`);
     }
     return lines;
   }

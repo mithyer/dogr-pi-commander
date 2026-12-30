@@ -179,3 +179,18 @@ test("threads: each has a wake-up beside the one of the space, and those due tog
   assert.equal([kept.dropExpiredWake(minute), kept.dropExpiredWake(minute)].filter(Boolean).length, 2);
   assert.equal(kept.dropExpiredWake(minute), undefined);
 });
+
+test("held: after the last wake-up that may run alone the others wait for the user", (t) => {
+  const { env } = scratch(t);
+  const f = new FollowUp(env, "s1");
+  for (let at = 1; at <= MAX_WAKE_STREAK + 1; at++) f.schedule(at, `reason ${at}`, 0, `t${at}`);
+  for (let at = 1; at <= MAX_WAKE_STREAK; at++) assert.equal(f.takeDueWake(at * 60_000)?.streak, at);
+  const late = (MAX_WAKE_STREAK + 1) * 60_000;
+  assert.deepEqual(f.held(0), [], "its time has not come");
+  assert.equal(f.takeDueWake(late), undefined);
+  assert.equal(f.held(late).length, 1);
+  assert.match(f.describe(late)[0]!, /\(held back until the user writes\)/);
+  f.resetStreak();
+  assert.deepEqual(f.held(late), []);
+  assert.equal(f.takeDueWake(late)?.streak, 1);
+});
