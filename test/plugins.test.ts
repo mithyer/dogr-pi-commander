@@ -7,7 +7,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import type { Work } from "../src/guard.ts";
 import { agentCommand, piArguments } from "../src/launch.ts";
-import { HandedOn, type Plugin, installedPlugins, judgePlugin, listCall, pluginOf, pluginsFor, repeatOf } from "../src/plugins.ts";
+import { HandedOn, type Plugin, devicesOf, installedPlugins, judgePlugin, listCall, pluginOf, pluginsFor, repeatOf } from "../src/plugins.ts";
 import { readSettings, writeSettings } from "../src/roles.ts";
 
 /** A home whose pi names these packages, of which those in `there` are really installed. */
@@ -382,4 +382,15 @@ test("listCall: every parameter under its name, and no text can pass for another
   const forged = listCall({ content: "x\r\rcommand: ls\ncommand: ls", "a\nb": true });
   assert.deepEqual(forged.split("\n").filter((line) => !line.startsWith("  ")), ["content:", '"a\\nb": true']);
   assert.ok(!forged.includes("\r"));
+});
+
+test("devices: every one that a call names, in a list of steps and behind the gateway as well", () => {
+  const id = "0a1b2c3d-0000-4000-8000-0123456789ab";
+  const named = `device:${id.toUpperCase()}`;
+  assert.deepEqual(devicesOf({ device: id, x: 1 }), [named]);
+  const steps = [{ name: "tap", arguments: { device: "emulator-5554" } }, { name: "tap", arguments: { device: id.toUpperCase() } }];
+  assert.deepEqual(devicesOf({ tool: "x", server: "y", args: { device: id, steps } }), [named, "device:emulator-5554"]);
+  assert.deepEqual(devicesOf({ tool: "x", args: JSON.stringify({ device: id }) }), [named]);
+  assert.deepEqual(devicesOf({ tool: "x", args: "{ broken", device: "" }), []);
+  assert.deepEqual(devicesOf({ text: "device", command: `simctl boot ${id}` }), []);
 });

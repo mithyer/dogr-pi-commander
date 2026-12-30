@@ -962,6 +962,23 @@ test("other spaces: their agents are listed, and the user decides whether an age
   assert.deepEqual(asked, ["Another commander is there"]);
 });
 
+test("locks: a device of an agent of another commander is refused with its name before the user is asked, and free once that one rests", async (t) => {
+  const { start, call, ctx, r, asked } = await inSpace(t, {});
+  const scope = await openScope({ ...r.env, HC_TERMINAL_ID: "t4" });
+  const crew = new Crew(scope, { pi: r.env.DOGR_PI!, extension: "/made-up/worker.ts", prompts: "/made-up", env: r.env });
+  const common = { title: "theirs", models: [{ model: "made-up/fake" }], limits: { agents: 3, rounds: 3, minutes: 30 } };
+  await crew.start({ ...common, role: "planner", instruction: "work", folder: ctx.cwd, locks: ["device:emulator-5554"] });
+  const locks = ["device:emulator-5554"];
+  await assert.rejects(start("planner", "work", { locks }), /emulator-5554 is in use by p1 \("theirs"\) of another commander/);
+  await assert.rejects(start("planner", "work", { locks: ["device:booted"] }), /is no lock/);
+  assert.deepEqual(asked, []);
+  assert.match(await start("planner", "work", { locks: ["device:other"] }), /It holds device:other until it comes to rest\./);
+  await assert.rejects(call("agent_send", { task: "p1", instruction: "more", locks }), /in use by p1/);
+  await crew.send("p1", "report");
+  await until(() => crew.list()[0]!.state === "report");
+  assert.match(await call("agent_send", { task: "p1", instruction: "report", locks }), /^Sent to p1\. It holds device:emulator-5554 until/);
+});
+
 test("reopen: the user is asked about an agent the commander did not close, and not about one it did", async (t) => {
   const { r, scope, user, asked, call, start } = await inSpace(t, {});
   await start("coder", "report", { gist: "one" });

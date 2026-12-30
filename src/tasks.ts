@@ -7,6 +7,7 @@
 //                 again, at a time when no agent is there to write
 //   answers.jsonl written by the commander: whether a tool call that waits may run
 //   seen.json     written by the commander: how many notes it already dealt with
+//   using.json    written by the agent's worker extension: the devices it uses in its present run
 
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
@@ -66,6 +67,23 @@ export interface Task {
   terminal?: string;
   /** When the task was made, in milliseconds. */
   since: number;
+  /** The full names of what this agent has to itself while it works on its last instruction, see locks.ts. */
+  locks?: string[];
+  /**
+   * Set while the commander starts or instructs the agent: its process and when it began. Until then the locks and the folder count as
+   * taken, also when the agent was closed before; they do not once that process is gone. `holds` is that of the instruction to come.
+   */
+  claiming?: { pid: number; at: number; holds?: true };
+}
+
+/** The devices that an agent uses. */
+export interface Using {
+  /** The process of its pi: when it is gone, nothing is used any more. */
+  pid: number;
+  /** When this was written, in milliseconds, to tell that process from a later one with the same id. */
+  at: number;
+  /** Their ids; empty while the agent rests. */
+  devices: string[];
 }
 
 /** Something the commander wants from the agent. */
@@ -270,6 +288,17 @@ export function sinceOpened(notes: Note[]): Note[] {
 // TEST:crew.test.ts[user, report]
 export function lastInstruction(notes: Note[], orders: Order[]): number {
   return notes.findLastIndex((note) => note.kind === "took" && orders[note.order]?.kind === "instruction");
+}
+
+/**
+ * Tells whether an instruction was given that the agent did not take yet.
+ *
+ * @param notes - its notes
+ * @param orders - its orders
+ * @returns whether one waits
+ */
+export function waits(notes: Note[], orders: Order[]): boolean {
+  return orders.slice(nextOrder(notes)).some((order) => order.kind === "instruction");
 }
 
 /**
@@ -552,6 +581,16 @@ export class TaskFolder {
   /** @param seen - how far the commander got now */
   markSeen(seen: Seen): void {
     replaceFile(join(this.path, "seen.json"), seen);
+  }
+
+  /** @returns the devices the agent wrote down last; nothing when it never used one */
+  using(): Using | undefined {
+    return readValue<Using>(join(this.path, "using.json"));
+  }
+
+  /** @param using - the devices that the agent uses from now on */
+  use(using: Using): void {
+    replaceFile(join(this.path, "using.json"), using);
   }
 
   /** Adds one line to a log in a single write, so that a reader never sees two lines mixed. */

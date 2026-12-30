@@ -1,20 +1,19 @@
 // What a commander sees of the commanders of other spaces: the files of their tasks, which lie next to its own. It only reads them, so it
-// can neither direct their agents nor see a screen, a conversation or a report. This works without the backend, also across backends.
+// can neither direct their agents nor see a screen, a conversation or a report. This works without the backend, also across backends and with
+// other state folders.
 
-import { existsSync, mkdirSync, readFileSync, readdirSync } from "node:fs";
-import { dirname, join } from "node:path";
+import { existsSync, mkdirSync, realpathSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import type { Env } from "./backend.ts";
 import { type AgentFacts, factsOfTask } from "./crew.ts";
 import { overlap } from "./guard.ts";
+import { claimRuns, spaceName, spacePlaces } from "./locks.ts";
 import { runsOf } from "./review.ts";
 import type { SpaceScope } from "./scope.ts";
 import { TaskFolder, replaceFile, tasksPlace } from "./tasks.ts";
 
 /** The file in which a commander writes down the name of its space, next to its tasks. */
 const NAME_FILE = "space.json";
-
-/** How long a task whose pi never came up still counts, in milliseconds: a commander that died while starting one leaves it behind. */
-const COMING_UP = 5 * 60_000;
 
 /** An open task of another commander. */
 export interface Neighbor {
@@ -57,23 +56,21 @@ export function nameSpace(env: Env, key: string, name: string): void {
  */
 // TEST:neighbors.test.ts[neighbors]
 export function neighbors(env: Env, key: string): Neighbor[] {
-  const all = dirname(tasksPlace(env, key));
-  if (!existsSync(all)) return [];
-  const others = readdirSync(all, { withFileTypes: true }).filter((entry) => entry.isDirectory() && entry.name !== key);
-  return others.flatMap(({ name: other }) => {
-    const place = join(all, other);
-    let space: string | undefined;
-    try {
-      space = JSON.parse(readFileSync(join(place, NAME_FILE), "utf8")).name;
-    } catch {
-      // An older commander wrote none.
-    }
+  const own = tasksPlace(env, key);
+  const places = spacePlaces(env, own);
+  /** The own state folder, in the form in which the places are listed: it comes first. */
+  const state = existsSync(dirname(own)) ? realpathSync(dirname(own)) : dirname(own);
+  return places.flatMap((place) => {
+    const here = dirname(place) === state;
+    if (here && basename(place) === key) return [];
+    const space = spaceName(place);
+    // The same backend can be used with two state folders, so there the key of the space alone would not do.
+    const other = here ? basename(place) : place;
     return TaskFolder.all(place).flatMap((folder): Neighbor[] => {
       try {
-        // Checked first: most tasks of the past end here without reading their logs.
-        if (folder.seen().gone) return [];
+        // Checked first: most tasks of the past end here without reading their logs. One that is being opened again still counts as gone there.
+        if (folder.seen().gone && !claimRuns(folder.task())) return [];
         const notes = folder.notes();
-        if (!notes.some((note) => note.kind === "started") && Date.now() - folder.task().since > COMING_UP) return [];
         const agent = factsOfTask(folder);
         if (agent.state === "gone") return [];
         const files = [...new Set(runsOf(notes, folder.orders()).flatMap((run) => run.files))];

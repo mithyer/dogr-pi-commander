@@ -10,6 +10,7 @@ import type { Env } from "./backend.ts";
 import { codeProgram, isToolName } from "./grants.ts";
 import { type Ask, type Verdict, type Work, judge, judgeRead, judgeShell, refusedCommand, together, within } from "./guard.ts";
 import { type PluginUser, readSettings, settingsFile } from "./roles.ts";
+import { deviceLock } from "./locks.ts";
 import type { Repeat } from "./tasks.ts";
 
 /** Says what stands against one call of a tool that was tried; nothing when it may run. */
@@ -421,6 +422,34 @@ function triesOut(tool: string, input: Record<string, unknown>, work: Work): { v
     return isRecord(each.arguments ?? {}) ? step(each.name, { device, ...(each.arguments as object) }) : undefined;
   });
   return judged.every((each) => each !== undefined) ? { verdict: together(judged.map(({ verdict }) => verdict)) } : undefined;
+}
+
+/**
+ * Finds the devices that a call names, however deep they stand: a list of steps can name one for each, and the gateway takes the
+ * parameters of its tool as an object or as a text.
+ *
+ * @param input - the parameters of a tool that a plugin brought
+ * @returns the full names of their locks, each once
+ */
+// TEST:plugins.test.ts[devices]
+export function devicesOf(input: Record<string, unknown>): string[] {
+  const found = new Set<string>();
+  const look = (value: unknown): void => {
+    if (typeof value !== "object" || value === null) return;
+    for (const [name, each] of Object.entries(value)) {
+      if (name === "device" && typeof each === "string" && each) found.add(deviceLock(each));
+      look(each);
+    }
+  };
+  look(input);
+  if (typeof input.args === "string") {
+    try {
+      look(JSON.parse(input.args));
+    } catch {
+      // The gateway cannot read it either.
+    }
+  }
+  return [...found];
 }
 
 /**

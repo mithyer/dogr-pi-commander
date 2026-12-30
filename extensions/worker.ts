@@ -8,7 +8,8 @@ import { isAntigravity } from "../src/antigravity.ts";
 import { prepareRequests } from "../src/cache.ts";
 import { FROM_COMMANDER } from "../src/conversation.ts";
 import { absolute, agentTools, besideReading, judge } from "../src/guard.ts";
-import { HandedOn, installedPlugins, judgePlugin, pluginOf, repeatOf } from "../src/plugins.ts";
+import { Devices } from "../src/locks.ts";
+import { HandedOn, devicesOf, installedPlugins, judgePlugin, pluginOf, repeatOf } from "../src/plugins.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
 import type { Choice } from "../src/roles.ts";
 import { purposeIn } from "../src/purpose.ts";
@@ -47,6 +48,9 @@ const GO_ON = `${FROM_COMMANDER}\nThe model before you failed. Go on with the la
 const STILL_OWED =
   "[note of dgrm, not a message of the user] The last instruction of the commander has no report yet. If the user lets you go on with " +
   "it, finish it and then call the tool `report`. If the user only asks or wants something else, answer here without `report`.";
+
+/** Said when a device is in use: nobody waits for one inside of a run, so that two agents never wait for each other. */
+const ELSEWHERE = "Do not wait for it: go on with what needs no device.";
 
 /** What an agent can say about its own work. */
 const OUTCOME = {
@@ -156,6 +160,8 @@ export default function worker(pi: ExtensionAPI): void {
   let opened: string[] = [];
   /** The calls that throw something away and are not over yet. */
   const losing = new Set<string>();
+  /** The devices it uses, which nobody else may use until it comes to rest. */
+  const using = new Devices(folder, process.env);
   /** What ends each wait for an answer without one. Several calls can wait at once, when a script of the agent makes them. */
   const waiting = new Set<() => void>();
   /** The size of the conversation after the last run, in tokens; missing when it is not known. */
@@ -341,6 +347,8 @@ export default function worker(pi: ExtensionAPI): void {
     // Before the note of the rest: it is what wakes the commander.
     lookAfter(ran);
     changing.clear();
+    // Before the note as well: whoever is woken by it may need the device.
+    using.release();
     busy = false;
     // From here on somebody else may start in the folder. What the user begins in this pane only reads as well.
     holds = false;
@@ -441,6 +449,7 @@ export default function worker(pi: ExtensionAPI): void {
     // and its place.
     const began = event.reason === "startup" || event.reason === "new";
     const own = began || known.includes((event.reason === "fork" ? event.previousSessionFile : session) ?? "");
+    using.release();
     folder.note({ kind: "started", pid: process.pid, at: Date.now(), ...(own && session ? { session } : {}) });
     if (own) pi.setSessionName(`${task.id}: ${(named = folder.task().title)}`);
     ctx.ui.setStatus("commander", `${task.role} ${task.id} of the commander`);
@@ -461,6 +470,7 @@ export default function worker(pi: ExtensionAPI): void {
     lookAfter();
     // pi has stopped the run before it says this, so nothing is written to the conversation any more.
     folder.keepSessions();
+    using.release();
     folder.note({ kind: "ended" });
   });
 
@@ -559,18 +569,29 @@ export default function worker(pi: ExtensionAPI): void {
     const work = { ...task, planCheck: holds ? undefined : task.planCheck, state, pi: process.env.PI_CODING_AGENT_DIR };
     const plugin = pluginOf(plugins, pi.getAllTools().find(({ name }) => name === event.toolName)?.sourceInfo.path);
     const verdict = besideReading(work, (each) => (plugin ? judgePlugin(plugin, event.toolName, input, each) : judge(event.toolName, input, each)), opened);
-    if (!verdict) return undefined;
     const block = (reason: string) => {
       folder.note({ kind: "refused", tool: event.toolName, reason: oneLine(reason) });
       return { block: true, reason: `Refused: ${reason} Do not work around this. If the task needs it, report it as a question.` };
     };
-    if ("refuse" in verdict) return block(verdict.refuse);
+    if (verdict && "refuse" in verdict) return block(verdict.refuse);
+    const devices = plugin ? devicesOf(input) : [];
+    /** Takes the devices of the call, which runs right after this. In a run that the user began they are only noted. */
+    const hold = async () => {
+      const busyWith = devices.length ? await using.take(devices, by === "user") : undefined;
+      return busyWith ? block(`${busyWith} ${ELSEWHERE}`) : undefined;
+    };
+    if (!verdict) return hold();
+    // Looked at before anybody is asked, and taken only when the call runs: one that waits for an answer holds nothing.
+    const busyWith = devices.length && by !== "user" ? using.trouble(devices) : undefined;
+    if (busyWith) return block(`${busyWith} ${ELSEWHERE}`);
     if (plugin && handedOn.covers(plugin, event.parentToolCallId, event.toolName, input)) return undefined;
     // Which parameter of a plugin's tool matters is not known, so all of them are shown.
     const what = plugin ? JSON.stringify(input) : String(input.command ?? input.path ?? ".");
     if (what.length > LONGEST_CALL) return block(`${verdict.ask} The call is too long to be judged; make it shorter.`);
     /** Lets the call run that somebody allowed, unless it would throw away what could not be kept. */
-    const run = () => {
+    const run = async () => {
+      const held = await hold();
+      if (held) return held;
       try {
         if (verdict.loses) keepBefore(event.toolCallId, what, verdict.loses);
         if (plugin) handedOn.allow(plugin, event.toolCallId, event.toolName, input);
@@ -590,7 +611,7 @@ export default function worker(pi: ExtensionAPI): void {
     // What a planner may change is looked at each time, because another agent may be at work in the folder by then.
     const repeat = plugin && !verdict.writes ? repeatOf(plugin, event.toolName, input) : undefined;
     // The gateway hands the call on to its tool, and that one is of the same row.
-    if (repeat && repeats.some((each) => isDeepStrictEqual(each, repeat))) return undefined;
+    if (repeat && repeats.some((each) => isDeepStrictEqual(each, repeat))) return hold();
     const id = folder.notes().filter((note) => note.kind === "ask").length + 1;
     const more = { ...(verdict.writes ? { writes: true as const } : {}), ...(repeat ? { repeat } : {}), ...(verdict.reads ? { reads: verdict.reads } : {}) };
     const question = { id, tool: event.toolName, what, reason: verdict.ask, ...more };

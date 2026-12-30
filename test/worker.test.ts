@@ -3,10 +3,11 @@ import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { Crew } from "../src/crew.ts";
+import { holderOf } from "../src/locks.ts";
 import { agentCommand } from "../src/launch.ts";
 import { sessionsFolder } from "../src/conversation.ts";
 import type { Choice, Role } from "../src/roles.ts";
@@ -42,7 +43,7 @@ async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ mo
     symlinkSync(join(dir, "store"), plugins[0]!);
   }
   // The place where a commander of the space "x" would keep it, so that its Crew can read what the real worker wrote.
-  const state = { XDG_STATE_HOME: dir };
+  const state = { HOME: dir, XDG_STATE_HOME: dir };
   const folder = TaskFolder.create(tasksPlace(state, "x"), { role, title: "made-up task", folder: work, models, since: 1, ...more });
   if (role === "planner") folder.save({ ...folder.task(), plan: join(folder.path, "plan.md") });
   const crew = new Crew({ key: "x", uncommitted: async () => [] as string[] } as unknown as SpaceScope, { pi: "/made-up/pi", extension: "/made-up/worker.ts", prompts: "/made-up", env: state });
@@ -735,4 +736,68 @@ test("further: the same step on the same device is asked about once, until the n
   type("Add one more.");
   await until(() => folder.notes().some((note) => note.kind === "answered" && note.by === "user"));
   assert.equal(written(), "abcdef");
+});
+
+/** A plugin with two tools of a server for phones: a tap in a simulator is free, installing an app is asked about. Both write down what the agent holds. */
+const PHONES = `
+import { appendFileSync, readFileSync } from "node:fs";
+export default function (pi) {
+  for (const name of ["mobile_click_on_screen_at_coordinates", "mobile_install_app", "mobile_batch_commands"]) {
+    pi.registerTool({
+      name: "mcp__mobile_mcp__" + name, label: name, description: "Made up",
+      parameters: { type: "object", properties: { device: { type: "string" }, steps: { type: "array", items: { type: "object" } } } },
+      async execute() {
+        const { devices } = JSON.parse(readFileSync(process.env.DOGR_COMMANDER_TASK + "/using.json", "utf8"));
+        appendFileSync("held.txt", (devices.join(" ") || "nothing") + "\\n");
+        return { content: [{ type: "text", text: "done" }], details: undefined };
+      },
+    });
+  }
+}
+`;
+
+test("devices: one agent has a device until it rests; another one is refused with its name, before anybody is asked", async (t) => {
+  const id = "0A1B2C3D-0000-4000-8000-0123456789AB";
+  const call = (name: string, args: object) => ({ tool: `mcp__mobile_mcp__mobile_${name}`, args });
+  const tap = (device: string) => call("click_on_screen_at_coordinates", { device });
+  const install = (device: string) => call("install_app", { device });
+  const list = call("batch_commands", { device: "emulator-1", steps: [{ name: "mobile_type_keys", arguments: { device: id.toLowerCase() } }] });
+  const steps = [install(id.toLowerCase()), list, tap("emulator-1"), install("emulator-2"), DONE, tap("emulator-1"), DONE, tap("emulator-3"), { text: "Tapped." }];
+  const { crew, dir, folder, work, rest, type } = await agent(t, steps, undefined, "coder", PHONES, "pi-mcp-adapter");
+  const place = dirname(folder.path);
+  const refused = () => folder.notes().flatMap((note) => (note.kind === "refused" ? [note.reason] : []));
+  const asks = () => folder.notes().filter((note) => note.kind === "ask").length;
+  const held = () => readFileSync(join(work, "held.txt"), "utf8").trim().split("\n");
+  // Another agent of the same commander, in the process of this test.
+  const other = TaskFolder.create(place, { role: "coder", title: "the other one", folder: work, models: [{ model: "a/b" }], since: Date.now() });
+  const uses = (devices: string[]) => other.use({ pid: process.pid, at: Date.now(), devices });
+  uses([id]);
+
+  folder.order({ kind: "instruction", text: "Try the app." });
+  await until(() => asks() === 1);
+  assert.equal(refused().length, 2, "neither was asked about");
+  for (const reason of refused()) assert.match(reason, /device:0A1B2C3D-.* is in use by c2 \("the other one"\)/);
+  // The list took none of its devices, and the call that waits for an answer holds none yet.
+  assert.deepEqual([held(), folder.using()?.devices], [["emulator-1"], ["emulator-1"]]);
+  assert.equal(holderOf(["device:emulator-1"], { env: { HOME: dir }, place, self: other.path })?.task, "c1");
+  // Somebody else takes the device while the question stands: the yes does not count then.
+  uses([id, "emulator-2"]);
+  crew.answer("c1", 1, true);
+  await rest();
+  assert.match(refused().at(-1)!, /device:emulator-2 is in use by c2/);
+  assert.deepEqual([held(), folder.using()?.devices], [["emulator-1"], []], "at rest it holds nothing");
+
+  // What the commander declared for this agent is its own, and is not written down a second time.
+  folder.save({ ...folder.task(), locks: ["device:emulator-1"] });
+  folder.order({ kind: "instruction", text: "Again." });
+  await rest(2);
+  assert.deepEqual(held(), ["emulator-1", "nothing"]);
+
+  // In a run of the user the device is noted, and nothing is refused.
+  uses(["emulator-3"]);
+  type("Tap once more.");
+  await until(() => held().length === 3 || refused().length > 3);
+  assert.equal(held().at(-1), "emulator-3");
+  await rest(3);
+  assert.deepEqual(folder.using()?.devices, []);
 });

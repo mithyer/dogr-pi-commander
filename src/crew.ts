@@ -1,18 +1,19 @@
 // The agents of one commander: starts them, gives them orders, and finds out what became of them. Plain code, no model.
 
-import { spawnSync } from "node:child_process";
 import { existsSync, readFileSync } from "node:fs";
-import { join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { type Bridge, bridgeFor } from "./antigravity.ts";
 import type { Env } from "./backend.ts";
 import { overlap, within } from "./guard.ts";
 import { agentCommand } from "./launch.ts";
+import { COMING_UP, claim, claimRuns, describeHolder, holderOf, isGone, locksCount, noteRoot, onInstruction } from "./locks.ts";
 import { pluginsFor } from "./plugins.ts";
+import { processRuns } from "./processes.ts";
 import { type Unchecked, type Work, commandFor, runsOf, sharesThread, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
 import type { Choice, Limits, Role } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
-import { type Note, type Order, type Report, type Rest, type Kept, type Task, TaskFolder, isFailure, lastInstruction, nextOrder, tasksPlace, type Question, openQuestions, sinceOpened } from "./tasks.ts";
+import { type Note, type Order, type Report, type Rest, type Kept, type Task, TaskFolder, isFailure, lastInstruction, tasksPlace, type Question, openQuestions, sinceOpened, waits } from "./tasks.ts";
 import { type CacheState, cacheOf, neededSoon } from "./warm.ts";
 
 /** How long an agent may take to come up, in milliseconds. */
@@ -20,9 +21,6 @@ const START_LIMIT = 30_000;
 
 /** How long an agent may take to close itself before its program is ended, in milliseconds. */
 const END_LIMIT = 6_000;
-
-/** How long an agent that is opened again may give no sign before it counts as gone: its commander was closed in the middle of it. */
-const REOPEN_LIMIT = 2 * START_LIMIT;
 
 /** Stands before the first instruction of an agent that was opened again. */
 const REOPENED =
@@ -196,55 +194,21 @@ function changesNow(folder: TaskFolder): boolean {
   return openQuestions(notes).some(({ id, writes }) => writes && allowed.includes(id));
 }
 
-/** How much later than a note a process may seem to have started and still be its writer, in milliseconds: the clock may move. */
-const START_SLACK = 60_000;
+export { processRuns };
 
-/** How long the start of a process is trusted before it is asked for again, in milliseconds. */
-const START_KEEP = 30_000;
-
-/** The starts of processes as `ps` last told them, by process id, so that looking every second does not start a program each time. */
-const starts = new Map<number, { asked: number; started: number | undefined }>();
-
-/**
- * Tells when a process started.
- *
- * @param pid - its id
- * @returns the time, or nothing when `ps` cannot say
- */
-function startOf(pid: number): number | undefined {
-  const known = starts.get(pid);
-  if (known && Date.now() - known.asked < START_KEEP) return known.started;
-  // The age of the process, as `[[days-]hours:]minutes:seconds`; macOS and Linux write it the same way.
-  const text = spawnSync("ps", ["-o", "etime=", "-p", String(pid)], { encoding: "utf8", timeout: 5_000 }).stdout?.trim();
-  const found = text ? /^(?:(\d+)-)?([\d:]+)$/.exec(text) : null;
-  const age = found && found[2]!.split(":").reduce((sum, part) => sum * 60 + Number(part), 0) + Number(found[1] ?? 0) * 86_400;
-  const started = typeof age === "number" ? Date.now() - age * 1000 : undefined;
-  starts.set(pid, { asked: Date.now(), started });
-  return started;
-}
-
-/**
- * Tells whether a process of this computer still runs.
- *
- * @param pid - its id
- * @param since - a time at which it ran, to tell it from a later process that got the same id; left out when the id alone has to do
- * @returns true when it does
- */
-// TEST:crew.test.ts[process id]
-export function processRuns(pid: number, since?: number): boolean {
-  try {
-    process.kill(pid, 0);
-  } catch (error) {
-    // The process is there, but it belongs to another user.
-    if ((error as NodeJS.ErrnoException).code !== "EPERM") return false;
-  }
-  if (since === undefined) return true;
-  const started = startOf(pid);
-  return started === undefined || started <= since + START_SLACK;
+/** What an instruction needs for itself. */
+export interface Needs {
+  /** The full names of the locks that the agent holds while it works on this instruction, see locks.ts. */
+  locks?: string[];
+  /**
+   * Looks for agents of other commanders that change the folder and beside which the user did not allow to work. It is asked again once the
+   * claim is written, because the other commander may have begun meanwhile. Not asked for an agent that only reads.
+   */
+  others?: () => Promise<string | undefined>;
 }
 
 /** What the commander asks for when it starts an agent. */
-export interface StartWanted {
+export interface StartWanted extends Needs {
   /** The role of the agent. */
   role: Role;
   /** A short name of the task. */
@@ -276,7 +240,7 @@ export interface StartWanted {
 }
 
 /** What the commander asks for when it opens a closed agent again. */
-export interface ReopenWanted {
+export interface ReopenWanted extends Needs {
   /** The first instruction. */
   instruction: string;
   /** The same in one sentence, for the user. */
@@ -421,8 +385,10 @@ export class Crew {
     // Before the task is written: should git not answer, there is no half started agent.
     const instruction = around ? `${wanted.instruction}\n\n${aroundText(around)}` : wanted.instruction;
     const brief = await this.#brief({ role, folder, reviewer, readOnly, ...(planCheck ? { planCheck } : {}), ...(author ? { checks: author.id } : {}) }, instruction, wanted.thread, wanted.plan);
-    const closed = await this.#makeRoom(limits, checks);
-    const kept = TaskFolder.create(this.#place, {
+    const spare = this.#leaves(limits, checks);
+    const plan = holdsIn(wanted.plan);
+    const writes = !onlyReads({ role, ...(planCheck ? { planCheck } : {}), ...plan });
+    const task = {
       ...{ role, title, folder, models, since: Date.now() },
       ...(set ? { set } : {}),
       ...(bridge ? { bridge: true as const } : {}),
@@ -432,14 +398,65 @@ export class Crew {
       ...(readOnly ? { readOnly } : {}),
       ...(planCheck ? { planCheck } : {}),
       ...(git?.commit ? { startCommit: git.commit } : {}),
+      ...(wanted.locks?.length ? { locks: wanted.locks } : {}),
+    };
+    let made: TaskFolder | undefined;
+    noteRoot(this.#parts.env, this.#place);
+    await claim({
+      look: () => this.#inTheWay(wanted.locks ?? [], writes ? { folder, others: wanted.others } : undefined, made),
+      take: () => void (made = TaskFolder.create(this.#place, { ...task, claiming: claimNow(plan) })),
+      giveBack: () => {
+        made!.remove();
+        made = undefined;
+      },
     });
+    const kept = made!;
     const { id } = kept.task();
     this.#starting.add(id);
     try {
-      return { ...(await this.#bringUp(kept, wanted, brief, plugins, bridge)), ...(closed ? { closed } : {}) };
+      try {
+        await this.#close(spare);
+      } catch (error) {
+        kept.remove();
+        throw error;
+      }
+      return { ...(await this.#bringUp(kept, wanted, brief, plugins, bridge)), ...(spare ? { closed: spare } : {}) };
     } finally {
+      unclaim(kept);
       this.#starting.delete(id);
     }
+  }
+
+  /**
+   * Says what is in the way of an instruction: somebody who holds one of its locks, or who changes the folder.
+   *
+   * @param locks - the full names of the locks
+   * @param writing - the folder, when the agent changes files there, and how to look for other commanders
+   * @param self - the task that wants this
+   * @returns what the model is told, or nothing
+   * @throws Error when an agent of this commander is changing the folder
+   */
+  // TEST:locks.test.ts[declared, folder]
+  async #inTheWay(locks: string[], writing?: { folder: string } & Pick<Needs, "others">, self?: TaskFolder): Promise<string | undefined> {
+    if (writing) this.oneWriter(writing.folder, self && basename(self.path));
+    const holder = holderOf(locks, { env: this.#parts.env, place: this.#place, ...(self ? { self: self.path } : {}) });
+    return holder ? describeHolder(holder) : writing?.others?.();
+  }
+
+  /**
+   * Makes sure that locks are free, so that nobody is asked anything about an instruction that cannot be given.
+   *
+   * @param locks - the full names
+   * @param id - the task whose agent gets the instruction, when it is there already. While it works it keeps what it has
+   * @throws Error that names the holder
+   */
+  // TEST:extension.test.ts[locks]
+  unlocked(locks: string[], id?: string): void {
+    const folder = id === undefined ? undefined : this.#find(id);
+    const task = folder?.task();
+    const has = folder && task && onInstruction(folder.notes(), folder.orders()) && locksCount(folder, task) ? (task.locks ?? []) : [];
+    const holder = holderOf(locks.filter((lock) => !has.includes(lock)), { env: this.#parts.env, place: this.#place, ...(folder ? { self: folder.path } : {}) });
+    if (holder) throw new Error(describeHolder(holder));
   }
 
   /**
@@ -488,21 +505,40 @@ export class Crew {
     this.canReopen(id, wanted.limits);
     const kept = this.#find(id);
     if (holdsIn(wanted.plan)) this.oneWriter(kept.task().folder, id);
-    const { terminal: _, bridge: __, began: ___, madeRoom: ____, ...before } = kept.task();
-    const task = { ...before, title: wanted.title ?? before.title };
+    const closedAs = kept.task();
+    const { terminal: _, bridge: __, began: ___, madeRoom: ____, locks: _____, claiming: ______, ...before } = closedAs;
+    const task = { ...before, title: wanted.title ?? before.title, ...(wanted.locks?.length ? { locks: wanted.locks } : {}) };
     // Everything that can fail comes before the first change.
     const bridge = bridgeFor(wanted.models, this.#parts.env);
     const plugins = pluginsFor("agents", this.#parts.env).map((plugin) => plugin.folder);
     const brief = await this.#brief(task, `${REOPENED}\n\n${wanted.instruction}`, wanted.thread, wanted.plan);
-    const closed = await this.#makeRoom(wanted.limits, task.checks);
+    const spare = this.#leaves(wanted.limits, task.checks);
+    const plan = holdsIn(wanted.plan);
+    const writes = !onlyReads({ role: task.role, ...(task.planCheck ? { planCheck: true } : {}), ...plan });
+    const claiming = claimNow(plan);
+    noteRoot(this.#parts.env, this.#place);
+    // The files say that the agent is gone until it is opened, so the claim is what others see.
+    await claim({
+      look: () => this.#inTheWay(wanted.locks ?? [], writes ? { folder: task.folder, others: wanted.others } : undefined, kept),
+      take: () => kept.save({ ...closedAs, locks: wanted.locks ?? [], claiming }),
+      giveBack: () => kept.save(closedAs),
+    });
     this.#starting.add(id);
     try {
-      const session = kept.bringBackSession();
-      kept.save({ ...task, models: wanted.models, ...(wanted.set ? { set: wanted.set } : {}), ...(bridge ? { bridge: true as const } : {}) });
+      let session: string;
+      try {
+        await this.#close(spare);
+        session = kept.bringBackSession();
+      } catch (error) {
+        kept.save(closedAs);
+        throw error;
+      }
+      kept.save({ ...task, claiming, models: wanted.models, ...(wanted.set ? { set: wanted.set } : {}), ...(bridge ? { bridge: true as const } : {}) });
       kept.note({ kind: "reopened", orders: kept.orders().length, at: Date.now() });
       kept.markSeen({ notes: kept.notes().length, gone: false });
-      return { ...(await this.#bringUp(kept, { ...task, ...wanted }, brief, plugins, bridge, session)), ...(closed ? { closed } : {}) };
+      return { ...(await this.#bringUp(kept, { ...task, ...wanted }, brief, plugins, bridge, session)), ...(spare ? { closed: spare } : {}) };
     } finally {
+      unclaim(kept);
       this.#starting.delete(id);
     }
   }
@@ -621,21 +657,33 @@ export class Crew {
   }
 
   /**
-   * Closes an agent when the limit is reached. Its conversation is kept, so it can be opened again.
+   * Finds the agent that has to be closed for a further one. It is chosen before the new one is written down, which would count as open.
    *
    * @param limits - the limits of the user
    * @param checks - the id of a task whose agent has to stay
-   * @returns the id of the closed one, or nothing when there was room
+   * @returns its id, or nothing when there is room
    */
   // TEST:crew.test.ts[limit]
-  async #makeRoom(limits: Limits, checks?: string): Promise<string | undefined> {
+  #leaves(limits: Limits, checks?: string): string | undefined {
     if (this.list().filter((agent) => agent.state !== "gone").length < limits.agents) return undefined;
-    const spare = this.#spare(checks);
-    if (!spare) return undefined;
-    await this.end(spare.task);
-    const kept = this.#find(spare.task);
-    if (this.undecided(spare.task)) kept.save({ ...kept.task(), madeRoom: true });
-    return spare.task;
+    return this.#spare(checks)?.task;
+  }
+
+  /**
+   * Closes an agent to make room. Its conversation is kept, so it can be opened again.
+   *
+   * @param id - the id of its task; nothing when there is room
+   * @throws Error when it began to work since it was chosen
+   */
+  // TEST:crew.test.ts[limit], locks.test.ts[nothing is left]
+  async #close(id: string | undefined): Promise<void> {
+    if (id === undefined) return;
+    const { state, userTyped } = factsOfTask(this.#find(id));
+    if (state === "gone") return;
+    if (state !== "report" || userTyped) throw new Error(`${id} was to be closed to make room, but it is in use again. Try once more.`);
+    await this.end(id);
+    const kept = this.#find(id);
+    if (this.undecided(id)) kept.save({ ...kept.task(), madeRoom: true });
   }
 
   /**
@@ -760,21 +808,45 @@ export class Crew {
    * @param instruction - the text
    * @param more - what goes with it: `gist` says the same in one sentence for the user, `title` is a new name for its task when this is
    *   another piece of work, `thread` the thread it belongs to, `plan` how a check of a plan may work, and `others` has the models it uses from this instruction on and what the user set for them, when that is
-   *   not what it has
+   *   not what it has. `needs` are its locks and how to look for other commanders. An agent at work keeps the locks it has and gets these as well
    */
   // TEST:crew.test.ts[news, one writer, review], extension.test.ts[reuse, presets]
-  async send(id: string, instruction: string, more: { gist?: string; title?: string; thread?: string; plan?: PlanMode; others?: { models: Choice[]; set: Choice[] } } = {}): Promise<void> {
-    const { gist, title, thread, plan, others } = more;
+  async send(id: string, instruction: string, more: { gist?: string; title?: string; thread?: string; plan?: PlanMode; others?: { models: Choice[]; set: Choice[] }; needs?: Needs } = {}): Promise<void> {
+    const { gist, title, thread, plan, others, needs } = more;
     this.canSend(id);
     const folder = this.#here(id);
     if (holdsIn(plan)) this.oneWriter(folder.task().folder, id);
-    if (title) folder.save({ ...folder.task(), title });
     const brief = await this.#brief(folder.task(), instruction, thread, plan);
-    if (others) {
-      const task = folder.task();
-      folder.save({ ...task, ...others, began: task.began ?? task.models[0]!.model });
+    const before = folder.task();
+    const { role, planCheck, locks: had = [], folder: place } = before;
+    const holds = holdsIn(plan);
+    const writes = !onlyReads({ role, ...(planCheck ? { planCheck } : {}), ...holds });
+    /** Whether it is in a run of the commander, into which this is steered. */
+    const inRun = () => onInstruction(folder.notes(), folder.orders());
+    const joined = inRun();
+    const kept = locksCount(folder, before) ? had : [];
+    const locks = [...new Set([...kept, ...(needs?.locks ?? [])])];
+    noteRoot(this.#parts.env, this.#place);
+    await claim({
+      look: () => {
+        // It may come to rest before the claim is written. Then what it had could be somebody else's by now, the folder as well.
+        const steered = joined && inRun();
+        const wanted = steered ? locks.filter((lock) => !kept.includes(lock)) : locks;
+        return this.#inTheWay(wanted, writes && !steered ? { folder: place, others: needs?.others } : undefined, folder);
+      },
+      take: () => folder.save({ ...before, locks, claiming: claimNow(holds) }),
+      giveBack: () => folder.save(before),
+    });
+    try {
+      const { claiming } = folder.task();
+      const now = { ...before, ...(title ? { title } : {}), ...(others ? { ...others, began: before.began ?? before.models[0]!.model } : {}) };
+      folder.save({ ...now, locks, ...(claiming ? { claiming } : {}) });
+      folder.order({ kind: "instruction", at: Date.now(), ...brief, ...(gist ? { gist } : {}), ...(thread ? { thread } : {}), ...(others ? { models: others.models } : {}) });
+    } catch (error) {
+      folder.save(before);
+      throw error;
     }
-    folder.order({ kind: "instruction", at: Date.now(), ...brief, ...(gist ? { gist } : {}), ...(thread ? { thread } : {}), ...(others ? { models: others.models } : {}) });
+    unclaim(folder);
   }
 
   /**
@@ -959,6 +1031,9 @@ export class Crew {
       folder.markSeen({ ...seen, late: taken.order });
       return [{ agent, late: minutes }];
     }
+    // Its commander died while it started the agent. Its pi may still come up, and one that was told to be gone never comes back.
+    const { claiming } = folder.task();
+    if (gone && !seen.gone && claiming && Date.now() - claiming.at < COMING_UP && !sinceOpened(notes).length) return [];
     if (fresh.length === 0 && !gone) return [];
     folder.markSeen({ ...seen, notes: notes.length, gone });
     if (gone) keepSessionsOf(folder);
@@ -1275,14 +1350,12 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
   // Whether it is there is told only by what was noted since it was last opened.
   const now = sinceOpened(notes);
   const nowAt = (kind: Note["kind"]) => now.findLastIndex((note) => note.kind === kind);
-  const { pid, at } = (now[nowAt("started")] as Extract<Note, { kind: "started" }> | undefined) ?? {};
-  const reopened = last("reopened");
-  // Without a process id the agent is still coming up; `start` and `reopen` watch over that.
-  const never = pid === undefined && reopened !== undefined && Date.now() - reopened.at > REOPEN_LIMIT;
-  const gone = folder.seen().gone || never || nowAt("ended") > nowAt("started") || (pid !== undefined && !processRuns(pid, at));
+  // An instruction that is about to be given counts as work: whoever looks must not begin beside it.
+  const claimed = claimRuns(task);
+  const gone = isGone(folder, task, notes);
   // An instruction that was taken after the last rest means that the run is about to begin.
   const justTook = lastInstruction(notes, orders) > lastAt("rest");
-  const working = waits(notes, orders) || !rest || lastAt("busy") > lastAt("rest") || justTook;
+  const working = claimed || waits(notes, orders) || !rest || lastAt("busy") > lastAt("rest") || justTook;
   const state = gone ? "gone" : working ? "working" : rest.why;
   const report = last("report")?.report;
   const asks = openQuestions(notes);
@@ -1299,7 +1372,7 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
     ...(task.plan ? { plan: task.plan } : {}),
     ...(task.checks ? { checks: task.checks } : {}),
     ...(task.reviewer ? { reviewer: true } : {}),
-    ...(task.planCheck ? { planCheck: true, ...(working && !gone && holdsFolder(notes, orders) ? { holds: true } : {}) } : {}),
+    ...(task.planCheck ? { planCheck: true, ...(working && !gone && (claimed && task.claiming?.holds ? true : holdsFolder(notes, orders)) ? { holds: true } : {}) } : {}),
     ...(task.startCommit ? { startCommit: task.startCommit } : {}),
     state,
     ...(state === "report" && report ? { outcome: report.outcome } : {}),
@@ -1331,7 +1404,18 @@ function keepSessionsOf(folder: TaskFolder): void {
 // TEST:extension.test.ts[plan check]
 function holdsFolder(notes: Note[], orders: Order[]): boolean {
   if (!orders.findLast((order) => order.kind === "instruction")?.holds) return false;
-  return waits(notes, orders) || lastInstruction(notes, orders) > notes.findLastIndex((note) => note.kind === "rest");
+  return onInstruction(notes, orders);
+}
+
+/** The mark of this process on a task for which it claims something. */
+const claimNow = (plan: { holds: true } | undefined): NonNullable<Task["claiming"]> => ({ pid: process.pid, at: Date.now(), ...plan });
+
+/** Takes the mark away once the instruction is written: from then on the agent itself holds what it needs. */
+function unclaim(folder: TaskFolder): void {
+  // A start that failed early left no task.
+  if (!existsSync(join(folder.path, "task.json"))) return;
+  const { claiming: _, ...task } = folder.task();
+  folder.save(task);
 }
 
 /** The part of an order that says that the folder is held. */
@@ -1342,8 +1426,3 @@ const modeText = (plan: PlanMode | undefined): string =>
   holdsIn(plan)
     ? "Tests and builds may run: nobody else writes in this folder until you are done. Tries belong below /tmp."
     : `Only what reads runs here this time, no tests and no builds${plan && "because" in plan ? `: ${plan.because}` : ""}. Say in the report what could not be tried.`;
-
-/** Tells whether an instruction was given that the agent did not take yet. */
-function waits(notes: Note[], orders: Order[]): boolean {
-  return orders.slice(nextOrder(notes)).some((order) => order.kind === "instruction");
-}

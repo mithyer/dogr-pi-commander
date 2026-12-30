@@ -14,6 +14,7 @@ import { FollowUp, MAX_WAKE_MINUTES, MAX_WAKE_STREAK, MIN_WAKE_MINUTES, formatTi
 import type { Undecided } from "../src/review.ts";
 import { overlap, within } from "../src/guard.ts";
 import { RENEWED_VAR, STOP_ALL, takeOver } from "../src/launch.ts";
+import { readLocks } from "../src/locks.ts";
 import { type Near, around, nameSpace } from "../src/neighbors.ts";
 import { ANY, type Allowed, grantText } from "../src/grants.ts";
 import { HandedOn, installedPlugins, judgePlugin, listCall, pluginOf } from "../src/plugins.ts";
@@ -759,6 +760,23 @@ export default function commander(pi: ExtensionAPI): void {
     for (const other of others) beside.add(other.key);
     return true;
   };
+
+  /**
+   * Makes the look for commanders that began to change a folder after the user was asked about it. The crew calls it once its own claim is
+   * written, so of two commanders that start at the same moment at most one goes on.
+   *
+   * @returns the look, which says who is there, or nothing when nobody new is
+   */
+  // TEST:locks.test.ts[folder]
+  const othersIn = (scope: SpaceScope, folder: string) => async (): Promise<string | undefined> => {
+    const other = (await writersThere(scope, folder)).find(({ key }) => !beside.has(key));
+    if (!other) return undefined;
+    const space = other.space ? `the space ${JSON.stringify(oneLine(other.space))}` : "another space";
+    return `${other.agent.role} ${other.agent.task} of ${space} began in ${other.agent.folder} at this moment. Call this again: the user is asked then.`;
+  };
+
+  /** Tells the commander what an agent has to itself now. */
+  const lockLine = (locks: string[]): string[] => (locks.length ? [`It holds ${locks.join(", ")} until it comes to rest.`] : []);
 
   /** The files shared by two threads that the model was told of. Only in memory: a new commander says it once more. */
   const toldShared = new Set<string>();
@@ -1673,6 +1691,16 @@ export default function commander(pi: ExtensionAPI): void {
     },
   };
 
+  /** The parameter with what an agent needs for itself during an instruction. */
+  const locks = {
+    type: "array",
+    items: { type: "string" },
+    description:
+      'Devices that this agent alone may use while it works on this instruction, as "device:" and the id, for example device:emulator-5554. ' +
+      "Needed when it uses one with shell commands (xcodebuild, simctl, adb), which nobody can see. Calls of a tool with a device take it " +
+      "by themselves. It is refused while another agent on this computer, also of another commander, has the device",
+  };
+
   tool(
     "agent_start",
     "Starts an agent in a new tab, in your folder, in a submodule of it or in a worktree, and gives it its first instruction. It works on its own afterwards; " +
@@ -1716,10 +1744,12 @@ export default function commander(pi: ExtensionAPI): void {
           "example, it has nothing to do with what they know, their cache is gone and only part of it is related, or both have to work at the same time",
       },
       thread,
+      locks,
     },
     async (parts, params, ctx) => {
       const { scope, crew } = parts;
       const { title, instruction, checks } = params;
+      const needed = readLocks(params.locks);
       const role: Role = params.role;
       const settings = settingsNow();
       const { limits } = settings;
@@ -1743,6 +1773,7 @@ export default function commander(pi: ExtensionAPI): void {
       /** Whether it can change files, so that it matters who else is there. */
       const writes = !onlyReads({ role, ...(planCheck ? { planCheck } : {}), ...(plan && "holds" in plan ? plan : {}) });
       crew.room(role, folder, limits, checks, !writes);
+      crew.unlocked(needed);
       // Said by plain code, because the model forgets who is there. Who judges a debugger's changes is always somebody new.
       const free = checked?.role === "debugger" || params.fresh?.trim() ? [] : crew.free(role, folder, limits, checks);
       if (free.length) {
@@ -1811,6 +1842,8 @@ export default function commander(pi: ExtensionAPI): void {
         ...(git ? { git } : {}),
         ...(meant ? { thread: meant } : {}),
         ...(plan ? { plan } : {}),
+        locks: needed,
+        others: othersIn(scope, folder),
       });
       await claimPlace(parts, meant, agent);
       wentOn();
@@ -1821,13 +1854,14 @@ export default function commander(pi: ExtensionAPI): void {
         `Started ${role} ${agent.task} in terminal ${agent.terminal} with ${agent.model}, in ${tree ? "the worktree " : project ? "the submodule " : ""}${folder}, ${where}.`,
         ...(agent.closed ? [`${agent.closed} was closed for it, because the limit of agents was reached. agent_reopen brings it back.`] : []),
         ...(agent.plan ? [`Its plan file: ${agent.plan}`] : []),
+        ...lockLine(needed),
         ...modeLine(plan),
         ...(skipped.length ? [`Left out, because pi does not know them or has no login: ${skipped.join(", ")}. Tell the user.`] : []),
         ...(checked?.model === agent.model ? ["It uses the same model as the author, because no other one is set. Tell the user."] : []),
         "End your turn now; you are woken when it needs you.",
       ].join("\n");
     },
-    ["checks", "worktree", "submodule", "here", "model", "fresh", "thread"],
+    ["checks", "worktree", "submodule", "here", "model", "fresh", "thread", "locks"],
   );
 
   /** The parameter of a tool that has no card. It stands above whatever the user is asked. */
@@ -2376,11 +2410,14 @@ export default function commander(pi: ExtensionAPI): void {
       instruction: { type: "string", description: "The text. The agent remembers its earlier work" },
       title: { type: "string", description: "A new short name for its tab, only when this is another piece of work than before" },
       thread,
+      locks,
     },
     async (parts, params, ctx) => {
       const { crew, scope } = parts;
+      const needed = readLocks(params.locks);
       const agent = crew.report(params.task).agent;
       crew.canSend(params.task);
+      crew.unlocked(needed, params.task);
       const meant = parts.threads.which({ named: namedThread(params.thread), role: agent.role, present: agent.thread, working: agent.state === "working" });
       mayGoTo(parts, params.task, meant, namedThread(params.thread));
       // A word to an agent at work starts nothing, unless its run belonged to no thread and now becomes one of this thread.
@@ -2403,17 +2440,17 @@ export default function commander(pi: ExtensionAPI): void {
       if (held) return `Not sent: ${held}`;
       const others = othersFor(crew, ctx, agent);
       const models = others && "models" in others ? others : undefined;
-      await crew.send(params.task, params.instruction, { gist: params.gist, title: params.title?.trim() || undefined, thread: meant, plan, others: models });
+      await crew.send(params.task, params.instruction, { gist: params.gist, title: params.title?.trim() || undefined, thread: meant, plan, others: models, needs: { locks: needed, others: othersIn(scope, agent.folder) } });
       if (joins) await claimPlace(parts, meant, agent);
       toAnswer.delete(params.task);
       waitingUser.delete(params.task);
       wentOn();
       goalReminded = false;
       const goes = models ? ` The user set other models meanwhile: from this instruction on it uses ${models.models[0]!.model}.` : "";
-      const reads = modeLine(plan).map((line) => ` ${line}`).join("");
+      const reads = [...lockLine(needed), ...modeLine(plan)].map((line) => ` ${line}`).join("");
       return `Sent to ${params.task}.${others && "stays" in others ? ` ${others.stays}` : goes}${reads} End your turn now; you are woken when it needs you.`;
     },
-    ["title", "thread"],
+    ["title", "thread", "locks"],
   );
 
   tool(
@@ -2427,12 +2464,15 @@ export default function commander(pi: ExtensionAPI): void {
       instruction: { type: "string", description: "What it does now. It is told that it was closed and has to look at what changed" },
       title: { type: "string", description: "A new short name for its tab, only when this is another piece of work than before" },
       thread,
+      locks,
     },
     async (parts, params, ctx) => {
       const { scope, crew } = parts;
       const { limits } = settingsNow();
+      const needed = readLocks(params.locks);
       // What cannot happen is refused first; only then is the user asked anything.
       const by = crew.canReopen(params.task, limits);
+      crew.unlocked(needed);
       const agent = crew.report(params.task).agent;
       const { role, title } = agent;
       const meant = parts.threads.which({ named: namedThread(params.thread), role, present: agent.thread });
@@ -2473,6 +2513,8 @@ export default function commander(pi: ExtensionAPI): void {
         ...(params.title ? { title: params.title } : {}),
         ...(meant ? { thread: meant } : {}),
         ...(plan ? { plan } : {}),
+        locks: needed,
+        others: othersIn(scope, folder),
       });
       await claimPlace(parts, meant, now);
       wentOn();
@@ -2481,11 +2523,12 @@ export default function commander(pi: ExtensionAPI): void {
       return [
         `Opened ${role} ${now.task} again in terminal ${now.terminal} with ${now.model}, in ${folder}${git ? `, on branch ${git.branch ?? "(none)"}` : ""}.`,
         ...(now.closed ? [`${now.closed} was closed for it, because the limit of agents was reached.`] : []),
+        ...lockLine(needed),
         ...modeLine(plan),
         "End your turn now; you are woken when it needs you.",
       ].join("\n");
     },
-    ["thread"],
+    ["thread", "locks"],
   );
 
   tool(

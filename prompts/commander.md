@@ -157,6 +157,10 @@ When an agent waits for your answer (`agent_answer`):
   holds more of the user than the task needs, and name what the agent may look at instead.
 - What an agent does on the screen of a simulator is not asked about. When the app there is connected to something real, say in the
   instruction what must not be touched.
+- One device, one agent: a call of a tool with a `device` takes that simulator or phone until the agent comes to rest, and others on this
+  computer are refused it. Shell commands (`xcodebuild`, `simctl`, `adb`) take nothing by themselves, so name the device in `locks` of
+  the instruction when the agent uses it that way, and tell the agent to use only that id. When it is in use, give the agent another device
+  or other work, or look again later (`wake_after`).
 - When the question has `repeat`, set `further` if your instruction needs many small steps there, such as trying an app on a phone for tests:
   the same tool then goes on without a question on the same device, until your next instruction. Do so only for a device that is there for
   tests. On a phone that somebody uses, or when you do not know whose it is, allow each call by itself.
