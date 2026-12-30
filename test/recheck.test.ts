@@ -62,6 +62,9 @@ test("repair: waits until somebody looks at it", () => {
   assert.equal(repairOf([found], [repaired], [said("d2", "done", 15)]), "waiting", "that was before the repair");
   assert.equal(repairOf([found], [repaired], [said("d2", "done", 30)]), "passed");
   assert.equal(repairOf([found], [repaired], [said("d2", "rejected", 30)]), undefined);
+  const later = [repaired, said("c1", "done", 40)];
+  assert.equal(repairOf([found], later, [said("d2", "rejected", 50)]), "waiting", "that was about later work");
+  assert.equal(repairOf([found], later, [said("d2", "done", 30), said("d2", "rejected", 50)]), "passed");
   assert.equal(repairOf([found, said("d1", "done", 30)], [repaired], []), undefined, "it looked again");
   assert.equal(repairOf([found, said("d1", "rejected", 30)], [repaired], []), undefined);
   assert.equal(repairOf([{ ...found, thread: "t1" }], [{ ...repaired, thread: "t2" }], []), undefined, "another matter");

@@ -286,4 +286,9 @@ test("state: a finding that was repaired does not look as if it were still there
   const lines = plain(cards.render(36));
   assert.match(lines.join("\n"), /d1.* not re-checked/);
   assert.ok(lines.every((line) => visibleWidth(line) <= 36));
+  // The floating window keeps its cross.
+  for (const width of [36, 38, 40, 60]) {
+    const top = plain(new AgentWindow(debuggerOf("report", "waiting"), () => 20, {} as any).render(width))[0]!;
+    assert.match(top, /not re-checked.*✕/, String(width));
+  }
 });

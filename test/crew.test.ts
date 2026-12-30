@@ -942,5 +942,8 @@ test("finder: only the debugger that found problems may look again, also closed,
     // Its conversation is lost.
     rmSync(task(checker).lastSession()!.now);
     assert.match(crew.finder(author)!.cannot!, /conversation .* is not there any more/);
+    // The files of the work were removed after a while.
+    task(author).remove();
+    assert.equal(crew.finder(author), undefined);
   }
 });

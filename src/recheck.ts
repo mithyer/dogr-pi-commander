@@ -39,12 +39,30 @@ export function saidBy(by: string, notes: Note[], orders: Order[]): Said[] {
   });
 }
 
+/**
+ * Lists when the commander left a check of a coder's work out, each with the thread that the coder was in then.
+ *
+ * @param author - the task of the coder
+ * @param orders - its orders
+ * @returns the times with their threads, the oldest first
+ */
+// TEST:recheck.test.ts[finding]
+export function skipsOf({ skipped, skips }: Pick<Task, "skipped" | "skips">, orders: Order[]): { at: number; thread?: string }[] {
+  // An older version writes only the last time.
+  const times = [...new Set([...(skips ?? []), ...(skipped === undefined ? [] : [skipped])])];
+  return times.map((at) => {
+    const thread = orders.findLast((order) => order.kind === "instruction" && (order.at ?? 0) <= at)?.thread;
+    return { at, ...(thread ? { thread } : {}) };
+  });
+}
+
 /** Tells whether a report judges the work. One that failed or asks something does not. */
 const judges = ({ outcome }: Said): boolean => outcome === "done" || outcome === "rejected";
 
 /**
  * Finds the rejection that still stands for some work, so that only the debugger that wrote it may look again. It is over once a debugger
- * passed the work, or when the commander left the second check out and gave the author something further to do.
+ * passed the work, or when the commander left the second check out and gave the author something further to do, both in the thread of the
+ * rejection.
  *
  * @param author - when the commander last left the check of the author's work out, if it did
  * @param orders - the orders of the author
@@ -53,12 +71,12 @@ const judges = ({ outcome }: Said): boolean => outcome === "done" || outcome ===
  * @returns the rejection, or nothing
  */
 // TEST:recheck.test.ts[finding]
-export function findingOf(author: Pick<Task, "skipped">, orders: Order[], checks: Said[], threads: string[]): Said | undefined {
-  const { skipped } = author;
+export function findingOf(author: Pick<Task, "skipped" | "skips">, orders: Order[], checks: Said[], threads: string[]): Said | undefined {
   for (const thread of threads.length ? threads : [undefined]) {
     const last = checks.filter((each) => judges(each) && sharesThread(each, thread)).sort((a, b) => a.at - b.at).at(-1);
     if (last?.outcome !== "rejected") continue;
-    const wentOn = skipped !== undefined && skipped > last.at && orders.some(({ kind, at = 0 }) => kind === "instruction" && at > skipped);
+    const skip = skipsOf(author, orders).find((each) => each.at > last.at && sharesThread(each, last.thread));
+    const wentOn = skip && orders.some(({ kind, at = 0, thread: its }) => kind === "instruction" && at > skip.at && sharesThread({ thread: its }, last.thread));
     if (!wentOn) return last;
   }
   return undefined;
@@ -108,14 +126,16 @@ export function keepsFailing(notes: Note[], orders: Order[], gone: boolean): boo
  * @param author - the reports of the one whose work it checks
  * @param others - the reports of the other debuggers of that work
  * @returns `waiting` when the author reported the repair as done and nobody looked at it, `passed` when another debugger passed it since,
- *   or nothing when it is not repaired, when another one found something, or when the debugger's last report is no rejection
+ *   or nothing when it is not repaired, when another one rejected this very repair, or when the debugger's last report is no rejection.
+ *   What another one says of later work changes nothing
  */
 // TEST:recheck.test.ts[repair]
 export function repairOf(own: Said[], author: Said[], others: Said[]): "waiting" | "passed" | undefined {
   const found = own.at(-1);
   if (found?.outcome !== "rejected") return undefined;
-  const repaired = author.find(({ outcome, asked, thread }) => outcome === "done" && asked > found.at && sharesThread({ thread }, found.thread));
+  const [repaired, further] = author.filter(({ outcome, asked, thread }) => outcome === "done" && asked > found.at && sharesThread({ thread }, found.thread));
   if (!repaired) return undefined;
-  const later = others.filter((each) => judges(each) && each.at > repaired.at && sharesThread(each, found.thread)).sort((a, b) => a.at - b.at).at(-1);
-  return !later ? "waiting" : later.outcome === "done" ? "passed" : undefined;
+  const later = others.filter((each) => judges(each) && each.at > repaired.at && sharesThread(each, found.thread));
+  if (later.some(({ outcome }) => outcome === "done")) return "passed";
+  return later.some(({ at }) => !further || at < further.at) ? undefined : "waiting";
 }

@@ -100,6 +100,8 @@ export interface Meant {
   present?: string;
   /** Whether that agent is at work, so that the instruction becomes part of its run. */
   working?: boolean;
+  /** The thread in which this agent found problems whose repair only it may check, see `Crew.finder`. */
+  finding?: string;
 }
 
 /** Reads the number of an id such as `t12`; 0 when it is none. */
@@ -535,7 +537,7 @@ export class Threads {
    * @throws Error when the thread that was named does not fit, or when several are open and none was named
    */
   // TEST:threads.test.ts[which], extension.test.ts[threads]
-  which({ named, role, checked, present, working }: Meant): string | undefined {
+  which({ named, role, checked, present, working, finding }: Meant): string | undefined {
     const { open } = this;
     if (checked && named !== undefined && (named === NONE ? undefined : named) !== checked.thread) {
       throw new Error(`${checked.task} belongs to ${checked.thread ?? "no thread"}, and its check does as well. Leave out thread.`);
@@ -546,6 +548,8 @@ export class Threads {
     }
     // Work is checked in its own thread, also when that is over by now.
     if (checked) return open.length ? checked.thread : undefined;
+    // So is a repair by the one who found the problems. Only a thread that is named takes it elsewhere.
+    if (finding && (named === undefined ? present : named) === finding) return finding;
     if (named !== undefined) {
       const thread = this.#known(named);
       if (thread.state === "parked") throw new Error(`${named} is parked. Open it first: goal_status, state "active", thread "${named}".`);

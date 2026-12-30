@@ -59,6 +59,8 @@ export interface Task {
   reviewer?: boolean;
   /** When the commander last said that what this coder had changed needs no check, in milliseconds. */
   skipped?: number;
+  /** Every time that happened, the oldest first: each one is about the thread the coder was in then. Missing in older tasks. */
+  skips?: number[];
   /** The changes of this debugger that the user let through unchecked, by their keys, see `Unchecked`. */
   accepted?: string[];
   /** The commit that was checked out when the task began, when the folder is in a git repository. */

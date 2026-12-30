@@ -699,6 +699,22 @@ export default function commander(pi: ExtensionAPI): void {
   const kept = new Set<string>();
 
   /**
+   * Finds the thread in which an agent found problems whose repair only it may check: that check belongs there, also when the thread is
+   * parked or over.
+   *
+   * @param crew - the agents
+   * @param agent - the agent
+   * @param named - the parameter `thread` of the call, if any
+   * @returns the thread, when it is the one that was named or else the present one of the agent; nothing otherwise
+   */
+  // TEST:extension.test.ts[finder]
+  const findingIn = (crew: Crew, { task, role, checks, thread }: AgentFacts, named: string | undefined): string | undefined => {
+    const home = named ?? thread;
+    const found = role === "debugger" && checks && home ? crew.finder(checks, home) : undefined;
+    return found?.agent.task === task && found.thread === home ? home : undefined;
+  };
+
+  /**
    * Holds the repair of what a debugger found for that debugger, whatever the model decided.
    *
    * @param crew - the agents
@@ -727,7 +743,9 @@ export default function commander(pi: ExtensionAPI): void {
       (kept.has(task) ? `The user did not let you use ${task}.` : state === "gone" && !runs() ? `pi has no login any more for the models of ${task}.` : undefined);
     const rule = `${task} found problems in the work of ${id}, and only the one who found them looks at the repair.`;
     if (cannot) return "task" in by || by.reason?.trim() ? undefined : `${rule} ${cannot} So a new one may do it: call agent_start again and say in fresh why.`;
-    const way = state === "gone" ? `Open ${task} again with agent_reopen` : state === "working" ? `${task} is working: wait for its report, or tell it with agent_send` : `Ask ${task} with agent_send`;
+    // It went on to another thread meanwhile, and would check there.
+    const where = found.thread && found.thread !== agent.thread ? ` and thread "${found.thread}"` : "";
+    const way = state === "gone" ? `Open ${task} again with agent_reopen${where}` : state === "working" ? `${task} is working: wait for its report, or tell it with agent_send` : `Ask ${task} with agent_send${where}`;
     const skip = agentOf(crew, id)?.role === "coder" ? " When the repair is small, leave the second check out (review_skip)." : "";
     return `${rule} ${way}.${skip}${other ? "" : ` A reason in fresh changes nothing as long as ${task} can do it.`}`;
   };
@@ -2968,7 +2986,7 @@ export default function commander(pi: ExtensionAPI): void {
       const { crew, scope } = parts;
       const agent = crew.report(params.task).agent;
       crew.canSend(params.task);
-      const meant = parts.threads.which({ named: namedThread(params.thread), role: agent.role, present: agent.thread, working: agent.state === "working" });
+      const meant = parts.threads.which({ named: namedThread(params.thread), role: agent.role, present: agent.thread, working: agent.state === "working", finding: findingIn(crew, agent, namedThread(params.thread)) });
       mayGoTo(parts, params.task, meant, namedThread(params.thread));
       const bound = agent.role === "debugger" && agent.checks ? onlyFinder(crew, ctx, agent.checks, meant, agent) : undefined;
       if (bound) return `Not sent: ${bound}`;
@@ -3036,7 +3054,7 @@ export default function commander(pi: ExtensionAPI): void {
       const by = crew.canReopen(params.task, limits);
       const agent = crew.report(params.task).agent;
       const { role, title } = agent;
-      const meant = parts.threads.which({ named: namedThread(params.thread), role, present: agent.thread });
+      const meant = parts.threads.which({ named: namedThread(params.thread), role, present: agent.thread, finding: findingIn(crew, agent, namedThread(params.thread)) });
       mayGoTo(parts, agent.task, meant, namedThread(params.thread));
       const { folder, tree, around: project } = await placeOf(parts, { checks: params.task }, ctx.cwd);
       await mayWrite(parts, meant, agent);
@@ -3066,7 +3084,8 @@ export default function commander(pi: ExtensionAPI): void {
       if (reasons.length) {
         const go = await ask("Open an agent again", `${reasons.join(" ")} Open ${agent.task} again?`);
         if (!go) {
-          kept.add(agent.task);
+          // A no because of the user's own agents in the folder passes, and says nothing about this one.
+          if (by === "user") kept.add(agent.task);
           return `Not opened: the user does not want ${agent.task} back now. Ask how to go on.`;
         }
       }

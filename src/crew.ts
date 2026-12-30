@@ -10,7 +10,7 @@ import { agentCommand } from "./launch.ts";
 import { COMING_UP, type ReleaseNames, Taken, claim, claimRuns, describeHolder, holderOf, isGone, locksCount, noteRoot, onInstruction } from "./locks.ts";
 import { pluginsFor } from "./plugins.ts";
 import { processRuns } from "./processes.ts";
-import { type Said, findingOf, keepsFailing, saidBy } from "./recheck.ts";
+import { type Said, findingOf, keepsFailing, saidBy, skipsOf } from "./recheck.ts";
 import { type Unchecked, type Work, commandFor, runsOf, sharesThread, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
 import type { Choice, Limits, Role } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
@@ -361,7 +361,8 @@ export class Crew {
     const folder = this.#find(id);
     const found = this.undecided(id);
     if (!found) throw new Error(`Nothing to decide about ${id}: it is no coder with a finished change that waits.`);
-    folder.save({ ...folder.task(), skipped: Date.now() });
+    const [task, now] = [folder.task(), Date.now()];
+    folder.save({ ...task, skipped: now, skips: [...skipsOf(task, folder.orders()).map(({ at }) => at), now] });
     return found;
   }
 
@@ -732,14 +733,15 @@ export class Crew {
    *
    * @param id - the id of the task whose work is to be checked
    * @param thread - the thread the check is for, if any. That of the author counts as well, so that naming another one changes nothing
-   * @returns the debugger, and in `cannot` why it cannot do it at all, if so; nothing when any debugger may check this work, which is
-   *   always so for the change of a debugger: that is judged by somebody else
+   * @returns the debugger, in `thread` the thread in which it found them, if any, and in `cannot` why it cannot do it at all, if so;
+   *   nothing when any debugger may check this work. That is always so for the change of a debugger, which is judged by somebody else,
+   *   and for work whose files were removed
    */
   // TEST:crew.test.ts[finder]
-  finder(id: string, thread?: string): { agent: AgentFacts; cannot?: string } | undefined {
-    const author = this.#find(id);
-    const task = author.task();
-    if (task.role === "debugger") return undefined;
+  finder(id: string, thread?: string): { agent: AgentFacts; thread?: string; cannot?: string } | undefined {
+    const author = TaskFolder.all(this.#place).find((each) => each.task().id === id);
+    const task = author?.task();
+    if (!author || !task || task.role === "debugger") return undefined;
     const orders = author.orders();
     const checks = TaskFolder.all(this.#place).flatMap((folder): Said[] => {
       const { id: by, role, checks } = folder.task();
@@ -752,7 +754,7 @@ export class Crew {
     const agent = factsOfTask(folder);
     const gone = agent.state === "gone";
     const cannot = (gone ? lostOf(folder) : undefined) ?? (keepsFailing(folder.notes(), folder.orders(), gone) ? `${found.by} failed several times in a row.` : undefined);
-    return { agent, ...(cannot ? { cannot } : {}) };
+    return { agent, ...(found.thread ? { thread: found.thread } : {}), ...(cannot ? { cannot } : {}) };
   }
 
   /**
@@ -1289,7 +1291,7 @@ export class Crew {
     }
     const change = undecidedOf(author, finished, decided);
     // After a decision to leave the check out the coder went on to something else.
-    const repairs = said?.outcome === "rejected" && said.at > (task.skipped ?? 0);
+    const repairs = said?.outcome === "rejected" && !skipsOf(task, given).some((skip) => skip.at >= said!.at && sharesThread(skip, given.at(-1)?.thread));
     return change && repairs ? { ...change, rejectedBy: said!.by } : change;
   }
 

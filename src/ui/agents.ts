@@ -441,7 +441,7 @@ export class AgentWindow implements Component, Focusable {
     const { hue } = stateOf(this.#exchange);
     return frame(hue, filled(lines.slice(top, top + room), room), width, {
       title: `${named(agent.task)} ${bold(clean(agent.title).replace(/\s+/g, " "))}`,
-      end: `${badge(this.#exchange)} ${CROSS}`,
+      end: `${badge(this.#exchange, width - visibleWidth(CROSS) - 1)} ${CROSS}`,
       foot: grey("Esc closes · ↑↓ scroll · ←→ other agents"),
       footEnd: grey(this.place),
       thumb: (line) => this.#scroll.thumb(line),
