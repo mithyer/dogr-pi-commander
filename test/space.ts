@@ -72,6 +72,8 @@ export async function inSpace(t: TestContext, settings: { roles?: Record<string,
   const before = { ...process.env };
   // The tests may themselves run in a terminal of the other backend, so the backend is named.
   Object.assign(process.env, r.env, handOver(scope.home, "made-up"), { DOGR_COMMANDER_CONFIG: file, DOGR_COMMANDER_BACKEND: backend });
+  // Else the tasks of the test would lie in the real state folder of whoever has set this.
+  delete process.env.XDG_STATE_HOME;
   // Registered at once, so that a test whose setting up fails does not leave the variables to the next one.
   t.after(() => {
     for (const name of Object.keys(process.env)) if (!(name in before)) delete process.env[name];

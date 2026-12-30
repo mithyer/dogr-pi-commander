@@ -426,7 +426,9 @@ test("others: a commit of somebody else during the run of a debugger is no chang
   const wait: Answer = { tool: "bash", args: { command: "sleep 3" } };
   // The debugger itself may not commit, but a script of the project that it runs can.
   const { folder, work, rest } = await agent(t, [wait, DONE, { tool: "bash", args: { command: "./made.sh" } }, DONE], undefined, "debugger");
-  const git = (...words: string[]) => execFileSync("git", words, { cwd: work, encoding: "utf8" });
+  // The tests may run inside of an agent, whose mark would make these commits look like its own.
+  const { GIT_REFLOG_ACTION: _, ...env } = process.env;
+  const git = (...words: string[]) => execFileSync("git", words, { cwd: work, env, encoding: "utf8" });
   git("init", "--quiet");
   git("config", "user.name", "made-up");
   git("config", "user.email", "made-up@example.invalid");
