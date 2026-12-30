@@ -826,7 +826,7 @@ related: an agent rests with 130,000 to 190,000 tokens, and every further call r
 - **A check finds room.** For a debugger with `checks` an agent that is done may be closed although its change still waits for a decision, because
   that is made from its files. Otherwise undecided coders could take every place and nobody could check them. The checked agent itself stays.
   `space_status` goes on naming the closed one until its change is checked or skipped (`madeRoom` in `src/tasks.ts`), and its thread stands
-  at "change to decide".
+  at "change to decide". With a dropped thread nothing has to be decided, so it is not named any more.
 - **Who checks a plan may run tests when the folder is free** (asked, 2026-12-30). It has no tool to edit files (`planCheck` in `src/tasks.ts`).
   With each instruction plain code decides how it works (`planMode` in `extensions/commander.ts`), also when it is sent on or opened again:
   - **The folder is free:** nobody writes there, no other open thread has it as its place, and fewer than the allowed number of threads

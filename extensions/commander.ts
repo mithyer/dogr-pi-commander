@@ -1602,7 +1602,9 @@ export default function commander(pi: ExtensionAPI): void {
         if (!branches.has(agent.folder)) branches.set(agent.folder, (await scope.folderFacts(agent.folder).catch(() => undefined))?.branch);
       }
       // Their panes are gone, but the decision about their changes is not.
-      const closed = crew.closedUndecided().map(({ task, title, thread, folder }) => JSON.stringify({ task, goal: oneLine(title), ...(thread ? { thread } : {}), folder }));
+      // Nobody goes on with what a dropped thread left, so nothing has to be decided about it.
+      const waiting = crew.closedUndecided().filter((agent) => threads.find(agent.thread)?.state !== "dropped");
+      const closed = waiting.map(({ task, title, thread, folder }) => JSON.stringify({ task, goal: oneLine(title), ...(thread ? { thread } : {}), folder }));
       const tracking = [...describeThreads(standings(parts), threads.parked), ...followup.describe()];
       return [
         ...[describe(name, panes, crew.list().map((agent) => crew.experienced(agent))), ""],

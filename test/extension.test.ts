@@ -1751,6 +1751,8 @@ test("threads: closing an undecided coder to make room for a check does not hide
   const status = await call("space_status");
   assert.match(status, new RegExp(`"thread":"${thread}"[^\\n]*?"standing":"change to decide"`), `${thread} still waits for a decision about ${closed}`);
   assert.match(status, new RegExp(`"${closed}"`), `space_status still names the closed coder ${closed} whose change waits`);
+  await call("goal_status", { state: "dropped", thread });
+  assert.doesNotMatch(await call("space_status"), /Closed to make room/, "nobody goes on with what a dropped thread left");
 });
 
 test("threads: sending a debugger of one thread to another that still waits is refused", async (t) => {
