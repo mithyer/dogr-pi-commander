@@ -251,3 +251,31 @@ test("which: each line of the rule", (t) => {
   assert.equal(which({ present: "t2" }), undefined);
   assert.equal(which({ role: "debugger", checked: c1 }), undefined);
 });
+
+test("locks: a claim that is taken back leaves what was there, a parked thread keeps its locks and waits for nothing, and the end gives all back", (t) => {
+  const { open, file } = scratch(t);
+  const threads = open();
+  threads.activate("one");
+  threads.claimLocks("t1", ["p:x"], [], 5);
+  threads.keepLocks("t1", ["p:x"]);
+  threads.claimLocks("t1", ["p:y"], [{ place: "/made-up", thread: "t9", lock: "p:y", at: 1 }]);
+  // A commander that comes after one that died while it claimed has only what was certain.
+  assert.deepEqual(open().find("t1")?.locks, [{ lock: "p:x", at: 5 }]);
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).over.length, 1);
+  threads.unclaimLocks("t1");
+  assert.deepEqual(threads.find("t1")?.locks, [{ lock: "p:x", at: 5 }]);
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).over, undefined);
+
+  assert.equal(threads.wait("t1", ["p:z"], ["left"]), true);
+  const { since } = threads.find("t1")!.waits!;
+  threads.wait("t1", ["p:z"]);
+  assert.deepEqual(open().find("t1")?.waits, { locks: ["p:z"], since });
+  threads.activate(undefined, "t1", 0, undefined, true);
+  assert.equal(threads.find("t1")?.goal, "one");
+  threads.close("parked", "t1");
+  assert.deepEqual([threads.find("t1")?.locks?.length, threads.find("t1")?.waits], [1, undefined]);
+  assert.equal(threads.wait("t1", ["p:z"]), false);
+  threads.close("dropped", "t1");
+  assert.equal(threads.find("t1")?.locks, undefined);
+  assert.equal(JSON.parse(readFileSync(file, "utf8")).commander.pid, process.pid);
+});

@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Countdown, FAILURES, LANDING, LANDING_PASSED, LEAVE, NOT_READ, YES, agreesAt, clock, duration } from "../src/unattended.ts";
+import { Countdown, FAILURES, LANDING, LANDING_PASSED, LEAVE, NOT_READ, TAKING_OVER, YES, agreesAt, clock, duration } from "../src/unattended.ts";
 
 test("agreesAt: the button that goes on, and never one that allows more than this once", () => {
   assert.equal(agreesAt("made-up", [YES, "No"]), 0);
@@ -19,6 +19,8 @@ test("agreesAt: the button that goes on, and never one that allows more than thi
   // And only the user lets a branch land that no debugger passed exactly as it is.
   assert.equal(agreesAt(LANDING, [YES, "No"]), undefined);
   assert.equal(agreesAt(LANDING_PASSED, [YES, "No"]), 0);
+  // Something half done may stand behind a lock.
+  assert.equal(agreesAt(TAKING_OVER, [YES, "No"]), undefined);
 });
 
 test("times: seconds and minutes as they are read", () => {

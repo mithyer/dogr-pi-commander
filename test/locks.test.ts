@@ -9,11 +9,12 @@ import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Env } from "../src/backend.ts";
 import { Crew } from "../src/crew.ts";
-import { Devices, deviceLock, holderOf, noteRoot, readLocks, spacePlaces } from "../src/locks.ts";
+import { Devices, addLock, circleOf, deviceLock, holderOf, holdersOf, knownLocks, noteRoot, projectLock, projectOf, readLocks, releaseLock, spacePlaces, waitersFor } from "../src/locks.ts";
 import { neighbors } from "../src/neighbors.ts";
 import { openScope } from "../src/scope.ts";
 import { type Task, TaskFolder, tasksPlace } from "../src/tasks.ts";
-import { type Rig, crewRig, until } from "./fixture.ts";
+import { Threads } from "../src/threads.ts";
+import { type Rig, crewRig, repository, submodule, until } from "./fixture.ts";
 
 /** A made-up device. */
 const PHONE = "device:emulator-5554";
@@ -51,6 +52,16 @@ function locker(t: TestContext, dir: string, folder: TaskFolder, rounds: number)
   return { child, said: () => text.trim(), ended: new Promise((done) => child.on("close", done)) };
 }
 
+/** Runs the stand-in for a commander whose thread takes a lock, and collects what it says. */
+function threadLocker(t: TestContext, dir: string, key: string, lock: string, rounds: number): ReturnType<typeof locker> {
+  const script = fileURLToPath(new URL("fake-thread.mjs", import.meta.url));
+  const child = spawn(process.execPath, [script, key, lock, String(rounds), join(dir, "inside")], { env: { PATH: process.env.PATH, HOME: dir } });
+  let text = "";
+  for (const stream of [child.stdout, child.stderr]) stream.on("data", (part) => (text += part));
+  t.after(() => child.kill("SIGKILL"));
+  return { child, said: () => text.trim(), ended: new Promise((done) => child.on("close", done)) };
+}
+
 /** Opens the space of a terminal of a rig, with a crew whose agents are the stand-in. */
 async function commanderIn(r: Rig, terminal: string, more: Env = {}) {
   const env = { ...r.env, HC_TERMINAL_ID: terminal, ...more };
@@ -63,13 +74,14 @@ async function commanderIn(r: Rig, terminal: string, more: Env = {}) {
   return { env, scope, crew, place, start, rested };
 }
 
-test("names: a simulator has one name in small and in capital letters, and only one device with an id can be named", () => {
+test("names: a simulator has one name in small and in capital letters, and what is neither a device, a release nor a plain name is refused", () => {
   const id = "0a1b2c3d-0000-4000-8000-0123456789ab";
   assert.equal(deviceLock(id), deviceLock(id.toUpperCase()));
   assert.notEqual(deviceLock("emulator-a"), deviceLock("emulator-A"));
   assert.deepEqual(readLocks([`device:${id}`, `device:${id.toUpperCase()}`, PHONE]), [`device:${id.toUpperCase()}`, PHONE]);
   assert.deepEqual(readLocks(undefined), []);
-  for (const wrong of ["device:", "device:booted", "device:ALL", "device:iPhone 18 Pro", "release", 3, null]) assert.throws(() => readLocks([wrong]), /is no lock/);
+  assert.deepEqual(readLocks(["release", "release:lib/", "staging", "", "none"]), ["release", "release:lib", "staging"]);
+  for (const wrong of ["device", "device:", "device:booted", "device:ALL", "device:iPhone 18 Pro", "release:", "Staging", "a b", "a".repeat(41), 3, null]) assert.throws(() => readLocks([wrong]), /is no lock/);
   assert.throws(() => readLocks(PHONE), /is a list/);
 });
 
@@ -78,6 +90,126 @@ test("two processes: in 500 rounds never both have the device, and both go on", 
   const both = ["one", "two"].map((key) => locker(t, dir, working({ HOME: dir }, key), 250));
   assert.deepEqual(await Promise.all(both.map(({ ended }) => ended)), [0, 0], both.map(({ said }) => said()).join("\n"));
   assert.deepEqual(both.map(({ said }) => said()), ["250", "250"]);
+});
+
+test("threads of two processes: in 200 rounds never both have the lock, both go on, and an agent sees it as well", { timeout: 110_000 }, async (t) => {
+  const dir = home(t);
+  const lock = "made-up:staging";
+  const both = ["one", "two"].map((key) => threadLocker(t, dir, key, lock, 100));
+  assert.deepEqual(await Promise.all(both.map(({ ended }) => ended)), [0, 0], both.map(({ said }) => said()).join("\n"));
+  assert.deepEqual(both.map(({ said }) => said()), ["100", "100"]);
+
+  // It stays when its commander is gone, and then it can be taken over.
+  const holder = threadLocker(t, dir, "three", lock, 0);
+  await until(() => holder.said() === "has it");
+  const env = { HOME: dir };
+  const look = () => holderOf([lock], { env, place: tasksPlace(env, "two") });
+  assert.deepEqual([look()?.task, look()?.space, look()?.claim?.left], ["t1", "another space", undefined]);
+  holder.child.kill("SIGKILL");
+  await holder.ended;
+  assert.equal(look()?.claim?.left, "closed");
+  // While an agent of it works nobody takes it over.
+  const folder = TaskFolder.create(tasksPlace(env, "three"), { role: "coder", title: "made-up", folder: "/made-up", models: [{ model: "a/b" }], since: Date.now() });
+  folder.order({ kind: "instruction", text: "work", thread: "t1" });
+  folder.note({ kind: "started", pid: process.pid, at: Date.now() });
+  folder.note({ kind: "took", order: 0, at: Date.now() });
+  assert.deepEqual([look()?.claim !== undefined, look()?.claim?.left], [true, undefined]);
+});
+
+test("same name: two processes that add one leave one file, and a file that is still empty counts as a name", async (t) => {
+  const env = { HOME: home(t) };
+  const script = `import { addLock } from ${JSON.stringify(new URL("../src/locks.ts", import.meta.url).href)};
+    for (let i = 0; i < 50; i++) addLock(process.env, "p", "n" + i, process.argv[1], "s");`;
+  const writers = ["one", "two"].map((text) => spawn(process.execPath, ["--input-type=module", "-e", script, text], { env: { ...env, PATH: process.env.PATH }, stdio: "inherit" }));
+  assert.deepEqual(await Promise.all(writers.map((child) => new Promise((done) => child.on("close", done)))), [0, 0]);
+  const known = knownLocks(env, "p");
+  assert.equal(known.length, 50);
+  assert.ok(known.every(({ protects }) => protects === "one" || protects === "two"));
+  addLock(env, "p", "n0", "three", "s");
+  assert.deepEqual(knownLocks(env, "p"), known, "what is there stays");
+  writeFileSync(join(env.HOME, ".local/state/dogr-pi-commander/projects/p/locks/empty.json"), "");
+  assert.deepEqual(knownLocks(env, "p")[0], { name: "empty" });
+  assert.deepEqual(knownLocks(env, "q"), []);
+  assert.deepEqual(spacePlaces(env, tasksPlace(env, "s")), [], "the names are no space");
+});
+
+test("projects: a repository, its submodules, nested ones and their worktrees share the names, and each repository has its own release", async (t) => {
+  const r = crewRig(t);
+  const project = repository(r.dir);
+  const lib = submodule(project, "lib");
+  // One in the submodule, too.
+  const from = join(r.dir, "deep");
+  mkdirSync(from);
+  lib.git("-c", "protocol.file.allow=always", "submodule", "--quiet", "add", repository(from).folder, "deep");
+  const tree = join(r.dir, "tree");
+  lib.git("worktree", "add", "--quiet", "-b", "other", tree);
+  const apart = join(r.dir, "apart");
+  mkdirSync(apart);
+  const { scope } = await commanderIn(r, "t1");
+  const data = async (folder: string) => (await scope.repository(folder))!.data;
+  const [top, inside, nested, worktree, other] = await Promise.all([project.folder, lib.folder, join(lib.folder, "deep"), tree, repository(apart).folder].map(data));
+  assert.equal(new Set([top, inside, nested, worktree].map((each) => projectOf(each!))).size, 1);
+  assert.notEqual(projectOf(other!), projectOf(top!));
+  assert.equal(releaseLock(worktree!), releaseLock(inside!));
+  assert.equal(new Set([top, inside, nested, other].map((each) => releaseLock(each!))).size, 4);
+});
+
+test("thread: what it holds keeps out everybody else, its own agents only from each other", async (t) => {
+  const r = crewRig(t);
+  const { crew, env, scope, place, start } = await commanderIn(r, "t1");
+  const theirs = await commanderIn(r, "t4");
+  const lock = projectLock("p", "staging");
+  const threads = new Threads(env, scope.key);
+  threads.activate("one");
+  threads.activate("two", "new");
+  threads.claimLocks("t1", [lock], []);
+  await assert.rejects(theirs.start("work", { locks: [lock] }), /staging is held by thread t1 \("one"\) of another commander/, "a claim counts");
+  threads.keepLocks("t1", [lock]);
+  await assert.rejects(start("work", { locks: [lock] }), /staging is held by thread t1 \("one"\) until that thread gives it back/);
+  await assert.rejects(start("work", { locks: [lock], thread: "t2" }), /held by thread t1/);
+  await start("work", { locks: [lock], thread: "t1" });
+  await assert.rejects(start("work", { locks: [lock], thread: "t1" }), /staging is in use by p1/);
+  // The thread itself is not held up by its own agent.
+  assert.equal(holderOf([lock], { env, place, thread: "t1", whole: true }), undefined);
+  assert.equal(holdersOf([lock], { env, place, thread: "t2", whole: true }).length, 2);
+  assert.deepEqual(crew.list().map(({ task }) => task), ["p1"]);
+  // Parked it keeps it. Over it does not.
+  threads.close("parked", "t1");
+  assert.equal(holderOf([lock], { env, place, thread: "t2", whole: true })?.task, "p1");
+  assert.equal(holdersOf([lock], { env, place, thread: "t2", whole: true })[1]?.claim?.left, undefined, "an agent of it still works");
+  threads.close("dropped", "t1");
+  assert.equal(holdersOf([lock], { env, place, thread: "t2", whole: true }).length, 1);
+});
+
+test("circle: commanders that wait for each other see the same one, also through the order of threads, and none without a lock that is held", (t) => {
+  const env = { HOME: home(t) };
+  const [one, two] = [new Threads(env, "one"), new Threads(env, "two")];
+  const look = (key: string, thread: string) => circleOf({ env, place: tasksPlace(env, key), thread });
+  one.activate("a");
+  two.activate("b");
+  one.claimLocks("t1", ["p:x"], []);
+  one.keepLocks("t1", ["p:x"]);
+  two.claimLocks("t1", ["p:y"], []);
+  two.keepLocks("t1", ["p:y"]);
+  one.wait("t1", ["p:y"]);
+  assert.equal(look("one", "t1"), undefined);
+  assert.deepEqual(waitersFor(["p:y"], { env, place: tasksPlace(env, "two"), thread: "t1" }), ['t1 of another commander (space "another space")']);
+  two.wait("t1", ["p:x"]);
+  const [mine, theirs] = [look("one", "t1"), look("two", "t1")];
+  assert.equal(mine?.way, 't1 waits for y of t1 of another commander (space "another space"), which waits for x of t1');
+  // Each sees itself as the own one, so exactly one of them is told to give way.
+  assert.equal([mine, theirs].filter((each) => each?.gives === "t1").length, 1);
+  one.keepLocks("t1", []);
+  assert.equal(look("two", "t1"), undefined);
+
+  // The thread that has the lock comes after the one that waits for it.
+  const three = new Threads(env, "three");
+  three.activate("first");
+  three.activate("second", "new", Date.now(), ["t1"]);
+  three.claimLocks("t2", ["p:z"], []);
+  three.keepLocks("t2", ["p:z"]);
+  three.wait("t1", ["p:z"]);
+  assert.equal(look("three", "t1")?.way, "t1 waits for z of t2, which comes after t1");
 });
 
 test("killed: a device is free as soon as the process that had it is gone", async (t) => {

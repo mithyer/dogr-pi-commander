@@ -48,8 +48,12 @@ export const LANDING = "Landing";
 /** The title of the same questions when a debugger passed exactly the commits that would land. */
 export const LANDING_PASSED = "Landing, passed by a debugger";
 
+/** The title of the question whether a thread takes a lock over from one that nobody goes on with. It always waits for the user: something
+ * half done may stand behind the lock. */
+export const TAKING_OVER = "Taking over a lock";
+
 /** The questions that are never answered without the user, by their titles. */
-const ALWAYS_WAIT: readonly string[] = [FAILURES, LANDING];
+const ALWAYS_WAIT: readonly string[] = [FAILURES, LANDING, TAKING_OVER];
 
 /** How the message begins with which the window answers the form in place of the user. */
 const ALONE = "[note of dgrm, not a message of the user] The user did not answer this form";
@@ -70,8 +74,8 @@ export interface Wait {
  *
  * @param title - the title of the question
  * @param labels - what stands on the buttons
- * @returns the number of the button, or undefined when the question waits for the user: those about failures and about a landing that no
- *   debugger passed, and one with no button that is known to agree, as in a question of a plugin
+ * @returns the number of the button, or undefined when the question waits for the user: those about failures, about a landing that
+ *   no debugger passed and about taking over a lock, and one with no button that is known to agree, as in a question of a plugin
  */
 // TEST:unattended.test.ts[agreesAt]
 export function agreesAt(title: string, labels: string[]): number | undefined {

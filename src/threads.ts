@@ -2,11 +2,12 @@
 // thread is a line in a ledger. It is no process and starts nothing. Which thread an agent works for stands in its instructions
 // (`Order.thread`), and wake-ups stay in `followup.json`.
 
-import { copyFileSync, existsSync, mkdirSync, readFileSync } from "node:fs";
+import { copyFileSync, existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { dirname, join } from "node:path";
 import type { Env } from "./backend.ts";
 import { type FollowUp, checkedLine, storedLine } from "./followup.ts";
 import { overlap } from "./guard.ts";
+import { type Mark, type Over, THREADS_FILE, type ThreadLock, type Told, type Waiting, locksIn, oversIn, stillClaimed, waitingIn } from "./locks.ts";
 import type { Role } from "./roles.ts";
 import { TaskFolder, replaceFile, tasksPlace } from "./tasks.ts";
 
@@ -67,6 +68,10 @@ export interface Thread {
   places?: Place[];
   /** The folder with the git data for each folder it ever wrote in, kept when that is removed: it tells when files of two threads are the same. */
   repositories?: Record<string, string>;
+  /** What it has to itself, also while it is parked, see locks.ts. Commanders of other spaces read this. */
+  locks?: ThreadLock[];
+  /** The locks that it was refused and waits for; only while it is open. */
+  waits?: Waiting;
 }
 
 /** What `threads.json` holds. */
@@ -77,6 +82,10 @@ interface StoredThreads {
   threads: Thread[];
   /** The branches that the commander made. */
   bases?: MadeBranch[];
+  /** The process of the commander that wrote this. While it runs, nobody takes over the locks of an open thread. */
+  commander?: Mark;
+  /** The locks that threads took over, for as long as the old claim is written down somewhere. */
+  over?: Over[];
 }
 
 /** What tells for which thread an instruction is, see {@link Threads.which}. */
@@ -105,6 +114,12 @@ const numberOf = (id: unknown): number => Number(/^t([1-9]\d{0,8})$/.exec(typeof
 // TEST:threads.test.ts[which]
 export const nameThreads = (threads: Pick<Thread, "id" | "goal">[]): string => threads.map(({ id, goal }) => `${id} (${JSON.stringify(goal)})`).join(", ");
 
+/** Leaves out an empty list of locks. */
+const plain = ({ locks, ...thread }: Thread): Thread => ({ ...thread, ...(locks?.length ? { locks } : {}) });
+
+/** Takes from a thread what it has only while it is open; one that is over keeps no locks either. */
+const put = ({ waits: _, locks, ...thread }: Thread, over: boolean): Thread => ({ ...thread, ...(locks && !over ? { locks } : {}) });
+
 /** The threads of one space, kept in `threads.json` next to its tasks. Only the commander of the space writes it. */
 // TEST:threads.test.ts, extension.test.ts[threads]
 export class Threads {
@@ -114,6 +129,8 @@ export class Threads {
   readonly #place: string;
   /** What the file holds. */
   #state: StoredThreads;
+  /** This process, which tells others whether the commander is there. */
+  readonly #commander: Mark = { pid: process.pid, at: Date.now() };
   /** Where a copy of the file is that could not be read whole, see `lost`. */
   #lost: string | undefined;
 
@@ -123,7 +140,7 @@ export class Threads {
    */
   constructor(env: Env, key: string) {
     this.#place = tasksPlace(env, key);
-    this.#file = join(this.#place, "threads.json");
+    this.#file = join(this.#place, THREADS_FILE);
     this.#state = this.#load();
   }
 
@@ -165,6 +182,102 @@ export class Threads {
     if (goal && !existsSync(this.#file)) this.#add(goal.summary, goal.at);
     followup.clearGoal();
     followup.keepWakes(this.open.map(({ id }) => id));
+    // At once: until then others take this commander for closed, and its locks can be taken over.
+    if (this.#state.threads.some(({ locks }) => locks)) this.#save(this.#state);
+  }
+
+  /**
+   * Writes down that a thread claims locks. They count for everybody from now on, but it has them only after {@link keepLocks}.
+   *
+   * @param id - the thread
+   * @param locks - the full names of those it does not have yet
+   * @param over - the claims of other threads that this takes over
+   * @param now - the present time in milliseconds
+   */
+  // TEST:threads.test.ts[locks], thread-locks.test.ts[a thread]
+  claimLocks(id: string, locks: string[], over: Omit<Over, "by" | "claiming">[], now = Date.now()): void {
+    const claiming = { pid: process.pid, at: now };
+    const thread = this.#known(id);
+    const claimed = locks.map((lock) => ({ lock, at: now, claiming }));
+    this.#change({ ...thread, locks: [...(thread.locks ?? []), ...claimed] }, [...(this.#state.over ?? []), ...over.map((each) => ({ ...each, by: id, claiming }))]);
+  }
+
+  /**
+   * Takes back what {@link claimLocks} wrote. What the thread had before stays.
+   *
+   * @param id - the thread
+   */
+  // TEST:threads.test.ts[locks]
+  unclaimLocks(id: string): void {
+    const thread = this.#known(id);
+    this.#change({ ...thread, locks: (thread.locks ?? []).filter(({ claiming }) => !claiming) }, (this.#state.over ?? []).filter(({ claiming }) => !claiming));
+  }
+
+  /**
+   * Gives a thread the locks that it claimed, and gives back those that it does not want any more.
+   *
+   * @param id - the thread
+   * @param locks - the full names of all that it has from now on
+   */
+  // TEST:threads.test.ts[locks], thread-locks.test.ts[a thread, taking over]
+  keepLocks(id: string, locks: string[]): void {
+    this.#known(id);
+    const over = (this.#state.over ?? []).map(({ claiming: _, ...each }) => each);
+    // Within this space the old claim is removed here. Any other one is removed by its own commander.
+    const own = existsSync(this.#place) ? realpathSync(this.#place) : this.#place;
+    const stays = (of: string, held: ThreadLock) => !over.some((each) => each.place === own && each.thread === of && each.lock === held.lock && each.at === held.at);
+    const threads = this.#state.threads.map((each) => {
+      if (!each.locks) return each;
+      const left = each.id === id ? each.locks.filter(({ lock }) => locks.includes(lock)).map(({ lock, at }) => ({ lock, at })) : each.locks;
+      return plain({ ...each, locks: left.filter((held) => stays(each.id, held)) });
+    });
+    this.#save({ ...this.#state, threads, over: over.filter(({ place }) => place !== own) });
+  }
+
+  /**
+   * Removes a lock that somebody else took over.
+   *
+   * @param id - the thread that had it
+   * @param lock - the full name
+   * @param at - since when it had it, so that a later claim of the same lock stays
+   * @returns whether it was still written down
+   */
+  // TEST:thread-locks.test.ts[taking over]
+  loseLock(id: string, lock: string, at: number): boolean {
+    const thread = this.find(id);
+    if (!thread?.locks?.some((held) => held.lock === lock && held.at === at)) return false;
+    this.#change({ ...thread, locks: thread.locks.filter((held) => held.lock !== lock || held.at !== at) });
+    return true;
+  }
+
+  /** Forgets what was taken over once the old claim is gone. */
+  // TEST:thread-locks.test.ts[taking over]
+  forgetOver(): void {
+    const { over = [] } = this.#state;
+    const left = over.filter((each) => each.claiming || stillClaimed(each));
+    if (left.length < over.length) this.#save({ ...this.#state, over: left });
+  }
+
+  /**
+   * Remembers which locks a thread waits for, in place of what it waited for before.
+   *
+   * @param id - the thread; nothing happens unless it is open
+   * @param locks - the full names; none when it does not wait any more
+   * @param told - what it was told about them and still holds
+   * @returns whether it waits now
+   */
+  // TEST:threads.test.ts[locks], thread-locks.test.ts[a thread]
+  wait(id: string | undefined, locks: string[], told: Told[] = []): boolean {
+    const thread = this.find(id);
+    if (thread?.state !== "open") return false;
+    const { waits: before, ...rest } = thread;
+    if (!locks.length) {
+      if (before) this.#change(rest);
+      return false;
+    }
+    const same = before?.locks.length === locks.length && locks.every((lock) => before.locks.includes(lock));
+    this.#change({ ...rest, waits: { locks, since: same ? before.since : Date.now(), ...(told.length ? { told } : {}) } });
+    return true;
   }
 
   /**
@@ -174,19 +287,21 @@ export class Threads {
    * @param named - `new`, or the id of the thread. Left out, it is the only open one, or a new one when none is open
    * @param now - the present time in milliseconds
    * @param after - the threads that have to be over before this one writes; `none` alone for none any more. Left out, nothing changes
+   * @param more - whether the call says something else about the thread, so that the goal may be left out
    * @returns the thread
    * @throws Error when the goal is empty or too long, when it is not clear which thread is meant or that one is over, when threads would
    *   wait for each other, and when another open thread has the place of a parked one
    */
   // TEST:threads.test.ts[states, order, places]
-  activate(goal: unknown, named?: string, now = Date.now(), after?: string[]): Thread {
+  activate(goal: unknown, named?: string, now = Date.now(), after?: string[], more = false): Thread {
     const thread = named === NEW ? undefined : this.#meant(named);
     const order = after && { after: this.#order(after, thread?.id) };
     if (!thread) return this.#add(checkedLine(goal, "summary"), now, order);
     if (thread.ended) throw new Error(`${thread.id} is ${thread.state}. Open a new thread with thread "${NEW}".`);
     // It keeps its goal when nothing new is said about it. Models fill in what they leave out with an empty text.
-    const silent = goal === undefined || (order !== undefined && typeof goal === "string" && !goal.trim());
-    const text = silent && (thread.state === "parked" || order) ? thread.goal : checkedLine(goal, "summary");
+    const changes = order !== undefined || more;
+    const silent = goal === undefined || (changes && typeof goal === "string" && !goal.trim());
+    const text = silent && (thread.state === "parked" || changes) ? thread.goal : checkedLine(goal, "summary");
     if (thread.state === "parked") for (const { folder } of thread.places ?? []) this.#mustBeFree(thread.id, folder);
     return this.#change({ ...thread, ...order, goal: text, state: "open" });
   }
@@ -314,7 +429,7 @@ export class Threads {
     const thread = this.#meant(named);
     if (!thread) return undefined;
     if (thread.ended) throw new Error(`${thread.id} is ${thread.state} already.`);
-    return this.#change({ ...thread, state, ...(state === "parked" ? {} : { ended: now }) });
+    return this.#change({ ...put(thread, state !== "parked"), state, ...(state === "parked" ? {} : { ended: now }) });
   }
 
   /**
@@ -343,7 +458,7 @@ export class Threads {
   // TEST:threads.test.ts[landed]
   land(id: string, now = Date.now()): Thread {
     const thread = this.toLand(id);
-    return this.#change({ ...thread, state: "landed", ended: thread.ended ?? now });
+    return this.#change({ ...put(thread, true), state: "landed", ended: thread.ended ?? now });
   }
 
   /**
@@ -377,7 +492,7 @@ export class Threads {
   // TEST:threads.test.ts[states], extension.test.ts[threads: /new]
   parkAll(): Thread[] {
     const { open } = this;
-    for (const thread of open) this.#change({ ...thread, state: "parked" });
+    for (const thread of open) this.#change({ ...put(thread, false), state: "parked" });
     return open;
   }
 
@@ -510,9 +625,10 @@ export class Threads {
     return thread;
   }
 
-  /** Puts a thread in the place of the one with its id. */
-  #change(thread: Thread): Thread {
-    this.#save({ ...this.#state, threads: this.#state.threads.map((each) => (each.id === thread.id ? thread : each)) });
+  /** Puts a thread in the place of the one with its id; `over` replaces what was taken over. */
+  #change(changed: Thread, over = this.#state.over): Thread {
+    const thread = plain(changed);
+    this.#save({ ...this.#state, threads: this.#state.threads.map((each) => (each.id === thread.id ? thread : each)), ...(over ? { over } : {}) });
     return thread;
   }
 
@@ -536,7 +652,10 @@ export class Threads {
       const known = Object.entries(each.repositories ?? {}).filter(([, data]) => typeof data === "string");
       const repositories = known.length ? { repositories: Object.fromEntries(known) } : {};
       const more = { ...(after.length ? { after } : {}), ...(places.length ? { places } : {}), ...repositories };
-      if (state === "open" || state === "parked") return [{ id, goal, state, since, ...more }];
+      // A claim that was not finished belongs to a commander that is gone.
+      const locks = locksIn(each.locks).filter(({ claiming }) => !claiming);
+      const waits = state === "open" ? waitingIn(each.waits) : undefined;
+      if (state === "open" || state === "parked") return [{ id, goal, state, since, ...more, ...(locks.length ? { locks } : {}), ...(waits ? { waits } : {}) }];
       if (state === "done" || state === "dropped" || state === "landed") return [{ id, goal, state, since, ended: typeof each.ended === "number" ? each.ended : since, ...more }];
       return [];
     });
@@ -551,7 +670,8 @@ export class Threads {
       }
     }
     const last = Number.isSafeInteger(raw?.last) ? raw!.last! : this.#lastUsed();
-    return { last: Math.max(0, last, ...threads.map(({ id }) => numberOf(id))), threads, ...(bases.length ? { bases } : {}) };
+    const over = oversIn(raw?.over).filter(({ claiming }) => !claiming);
+    return { last: Math.max(0, last, ...threads.map(({ id }) => numberOf(id))), threads, ...(bases.length ? { bases } : {}), ...(over.length ? { over } : {}) };
   }
 
   /** Finds the highest number in the instructions of the agents. Only they know the ids once the file is lost. */
@@ -563,7 +683,9 @@ export class Threads {
   /** Writes the file and remembers what it holds. */
   #save(state: StoredThreads): void {
     mkdirSync(dirname(this.#file), { recursive: true, mode: 0o700 });
-    replaceFile(this.#file, state);
-    this.#state = state;
+    const { over, ...rest } = state;
+    const next = { ...rest, commander: this.#commander, ...(over?.length ? { over } : {}) };
+    replaceFile(this.#file, next);
+    this.#state = next;
   }
 }

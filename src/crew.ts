@@ -7,7 +7,7 @@ import { type Bridge, bridgeFor } from "./antigravity.ts";
 import type { Env } from "./backend.ts";
 import { overlap, within } from "./guard.ts";
 import { agentCommand } from "./launch.ts";
-import { COMING_UP, claim, claimRuns, describeHolder, holderOf, isGone, locksCount, noteRoot, onInstruction } from "./locks.ts";
+import { COMING_UP, Taken, claim, claimRuns, describeHolder, holderOf, isGone, locksCount, noteRoot, onInstruction } from "./locks.ts";
 import { pluginsFor } from "./plugins.ts";
 import { processRuns } from "./processes.ts";
 import { type Unchecked, type Work, commandFor, runsOf, sharesThread, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
@@ -403,7 +403,7 @@ export class Crew {
     let made: TaskFolder | undefined;
     noteRoot(this.#parts.env, this.#place);
     await claim({
-      look: () => this.#inTheWay(wanted.locks ?? [], writes ? { folder, others: wanted.others } : undefined, made),
+      look: () => this.#inTheWay(wanted.locks ?? [], wanted.thread, writes ? { folder, others: wanted.others } : undefined, made),
       take: () => void (made = TaskFolder.create(this.#place, { ...task, claiming: claimNow(plan) })),
       giveBack: () => {
         made!.remove();
@@ -431,15 +431,16 @@ export class Crew {
    * Says what is in the way of an instruction: somebody who holds one of its locks, or who changes the folder.
    *
    * @param locks - the full names of the locks
+   * @param thread - the thread of the instruction, if any. What that holds itself is not in the way
    * @param writing - the folder, when the agent changes files there, and how to look for other commanders
    * @param self - the task that wants this
    * @returns what the model is told, or nothing
    * @throws Error when an agent of this commander is changing the folder
    */
   // TEST:locks.test.ts[declared, folder]
-  async #inTheWay(locks: string[], writing?: { folder: string } & Pick<Needs, "others">, self?: TaskFolder): Promise<string | undefined> {
+  async #inTheWay(locks: string[], thread: string | undefined, writing?: { folder: string } & Pick<Needs, "others">, self?: TaskFolder): Promise<string | undefined> {
     if (writing) this.oneWriter(writing.folder, self && basename(self.path));
-    const holder = holderOf(locks, { env: this.#parts.env, place: this.#place, ...(self ? { self: self.path } : {}) });
+    const holder = holderOf(locks, { env: this.#parts.env, place: this.#place, thread, ...(self ? { self: self.path } : {}) });
     return holder ? describeHolder(holder) : writing?.others?.();
   }
 
@@ -448,15 +449,16 @@ export class Crew {
    *
    * @param locks - the full names
    * @param id - the task whose agent gets the instruction, when it is there already. While it works it keeps what it has
-   * @throws Error that names the holder
+   * @param thread - the thread of the instruction, if any. What that holds itself is not in the way
+   * @throws Taken that names the holder
    */
   // TEST:extension.test.ts[locks]
-  unlocked(locks: string[], id?: string): void {
+  unlocked(locks: string[], id?: string, thread?: string): void {
     const folder = id === undefined ? undefined : this.#find(id);
     const task = folder?.task();
     const has = folder && task && onInstruction(folder.notes(), folder.orders()) && locksCount(folder, task) ? (task.locks ?? []) : [];
-    const holder = holderOf(locks.filter((lock) => !has.includes(lock)), { env: this.#parts.env, place: this.#place, ...(folder ? { self: folder.path } : {}) });
-    if (holder) throw new Error(describeHolder(holder));
+    const holder = holderOf(locks.filter((lock) => !has.includes(lock)), { env: this.#parts.env, place: this.#place, thread, ...(folder ? { self: folder.path } : {}) });
+    if (holder) throw new Taken(describeHolder(holder));
   }
 
   /**
@@ -519,7 +521,7 @@ export class Crew {
     noteRoot(this.#parts.env, this.#place);
     // The files say that the agent is gone until it is opened, so the claim is what others see.
     await claim({
-      look: () => this.#inTheWay(wanted.locks ?? [], writes ? { folder: task.folder, others: wanted.others } : undefined, kept),
+      look: () => this.#inTheWay(wanted.locks ?? [], wanted.thread, writes ? { folder: task.folder, others: wanted.others } : undefined, kept),
       take: () => kept.save({ ...closedAs, locks: wanted.locks ?? [], claiming }),
       giveBack: () => kept.save(closedAs),
     });
@@ -840,7 +842,7 @@ export class Crew {
         const steered = joined && inRun();
         if (!written) locks = needed();
         const wanted = steered ? locks.filter((lock) => !had.includes(lock)) : locks;
-        return this.#inTheWay(wanted, writes && !steered ? { folder: place, others: needs?.others } : undefined, folder);
+        return this.#inTheWay(wanted, thread, writes && !steered ? { folder: place, others: needs?.others } : undefined, folder);
       },
       take: () => {
         locks = needed();
@@ -1047,7 +1049,8 @@ export class Crew {
       folder.markSeen({ ...seen, late: taken.order });
       return [{ agent, late: minutes }];
     }
-    // Its commander died while it started the agent. Its pi may still come up, and one that was told to be gone never comes back.
+    // Its commander died before it wrote the instruction, so no pi was started: with one the agent does not count as gone yet. It is told
+    // only after a minute, because what is marked as gone never comes back.
     const { claiming } = folder.task();
     if (gone && !seen.gone && claiming && Date.now() - claiming.at < COMING_UP && !sinceOpened(notes).length) return [];
     if (fresh.length === 0 && !gone) return [];

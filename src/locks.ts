@@ -1,11 +1,12 @@
-// What only one agent of this computer may use at a time, such as a simulator. Plain code, no model.
+// What only one agent or one thread of this computer may use at a time, such as a simulator, a release or a server for tests. Plain code,
+// no model.
 //
-// There is no list of holders. A lock is derived from the files of the agents of all commanders: it is held while its agent works, so
-// nothing has to be given back after a crash. Whoever wants one writes that down first and looks at the others once more afterwards.
+// There is no list of holders. A lock is derived from the files of all commanders. That of an agent is held while the agent works, so
+// nothing has to be given back after a crash. That of a thread stands in `threads.json` and is held while it is open or parked. Whoever wants one writes that down first and looks at the others once more afterwards.
 // Two that want the same at the same moment both write before they look, so at least one of them sees the other.
 
 import { createHash } from "node:crypto";
-import { mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
@@ -16,6 +17,18 @@ import { oneLine } from "./world.ts";
 
 /** What the name of a device begins with. */
 const DEVICE = "device:";
+
+/** The lock of a release (version, tag) of a repository. With `:` and a path behind it, it is that of a submodule. */
+const RELEASE = "release";
+
+/** Says in place of a name that nothing is locked. */
+export const NO_LOCK = "none";
+
+/** What a name of the project looks like. */
+const NAME = /^[a-z0-9-]{1,40}$/;
+
+/** Names that mean something else in a call. */
+const RESERVED = new Set(["device", RELEASE, NO_LOCK]);
 
 /** The id of a simulator, which programs write in small and in capital letters. */
 const UUID = /^[0-9a-f]{8}(-[0-9a-f]{4}){3}-[0-9a-f]{12}$/i;
@@ -35,19 +48,74 @@ export const COMING_UP = 60_000;
 /** The folder below the usual state folder in which the other state folders are listed. */
 const ROOTS = "roots";
 
+/** The folder below the usual state folder with the names of locks, by project. */
+const PROJECTS = "projects";
+
+/** The file in which a commander keeps its threads, next to its tasks. */
+export const THREADS_FILE = "threads.json";
+
 /** Says that something is held by somebody else. */
 export class Taken extends Error {}
+
+/** A process, and a time at which it ran. */
+export interface Mark {
+  /** Its id. */
+  pid: number;
+  /** The time in milliseconds, which tells it from a later process with the same id. */
+  at: number;
+}
+
+/** A lock of a thread, in `threads.json`. */
+export interface ThreadLock {
+  /** The full name. */
+  lock: string;
+  /** Since when, in milliseconds. With it this claim is told from a later one of the same thread. */
+  at: number;
+  /** Set until it is known that nobody else claimed it at the same moment. It counts only while that process runs. */
+  claiming?: Mark;
+}
+
+/** What a waiting thread was told already: that whoever has the lock left it behind, or that threads wait for each other. */
+export type Told = "left" | "circle";
+
+/** What a thread waits for, after it was refused. */
+export interface Waiting {
+  /** The full names of the locks. */
+  locks: string[];
+  /** Since when, in milliseconds. */
+  since: number;
+  /** What holds about it now and was said. Whoever was told something has to act and does not only wait. */
+  told?: Told[];
+}
+
+/** A lock that a thread took over from another one. It makes that claim void for everybody, so nobody writes into files of others. */
+export interface Over {
+  /** The folder of the space that had it. */
+  place: string;
+  /** The thread that had it. */
+  thread: string;
+  /** The full name of the lock. */
+  lock: string;
+  /** Since when it had it, see {@link ThreadLock.at}. */
+  at: number;
+  /** The thread that has it now. */
+  by: string;
+  /** As in {@link ThreadLock}. */
+  claiming?: Mark;
+}
 
 /** Who holds a lock. */
 export interface Holder {
   /** The full name of the lock. */
   lock: string;
-  /** The id of its task. */
+  /** The id of its task, or of its thread. */
   task: string;
-  /** The name of its task. */
+  /** The name of its task, or the goal of its thread. */
   title: string;
   /** The name of its space, or a text that says that it is another one; missing when it is the own space. */
   space?: string;
+  /** Set when a thread holds it: its claim, and `left` when nobody goes on with that thread now, so that the user can let it be taken over. */
+  claim?: { place: string; at: number; left?: "parked" | "closed" };
 }
 
 /** From where somebody looks at the locks. */
@@ -58,7 +126,14 @@ export interface Looker {
   place: string;
   /** The path of the own task, whose locks are not in the way. */
   self?: string;
+  /** The thread of the own space for which this is. What it holds itself is not in the way. */
+  thread?: string | undefined;
+  /** Whether the thread itself wants the lock, so that its agents are not in the way either. */
+  whole?: boolean;
 }
+
+/** Shortens a text to a name for a file or a lock. */
+const hash = (text: string): string => createHash("sha256").update(text).digest("hex").slice(0, 16);
 
 /**
  * Makes the full name of the lock of a device.
@@ -70,22 +145,145 @@ export interface Looker {
 export const deviceLock = (id: string): string => DEVICE + (UUID.test(id) ? id.toUpperCase() : id);
 
 /**
- * Reads the locks that the commander declares for an instruction.
+ * Reads the names of the locks in a call.
  *
  * @param names - what stands in the call
- * @returns the full names, each once
- * @throws Error when one is no device with an id
+ * @returns the names, each once: `device:` with an id, `release`, `release:` with the path of a submodule, or a name of the project
+ * @throws Error when one cannot be a lock
  */
 // TEST:locks.test.ts[names]
 export function readLocks(names: unknown): string[] {
   if (names === undefined || names === null) return [];
   if (!Array.isArray(names)) throw new Error('locks is a list, for example ["device:emulator-5554"].');
-  const found = names.map((name) => {
-    const id = typeof name === "string" && name.startsWith(DEVICE) ? name.slice(DEVICE.length) : "";
+  const found = names.flatMap((name) => {
+    // Models fill in what they leave out with an empty text.
+    if (name === "" || name === NO_LOCK) return [];
+    const text = typeof name === "string" ? name : "";
+    const id = text.startsWith(DEVICE) ? text.slice(DEVICE.length) : "";
     if (/^\S{1,200}$/.test(id) && !NO_DEVICE.has(id.toLowerCase())) return deviceLock(id);
-    throw new Error(`${JSON.stringify(name)?.slice(0, 80)} is no lock. Only devices can be locked: "device:" and the id of one device, not its name, "booted" or "all".`);
+    if (text === RELEASE || isNamed(text)) return text;
+    if (/^release:\P{C}{1,500}$/u.test(text)) return text.replace(/\/+$/, "");
+    throw new Error(
+      `${JSON.stringify(name)?.slice(0, 80)} is no lock. A lock is "device:" and the id of one device (not its name, "booted" or "all"), "${RELEASE}", ` +
+        `"${RELEASE}:" and the path of a submodule, or a name of the project from small letters, digits and "-", at most 40.`,
+    );
   });
   return [...new Set(found)];
+}
+
+/**
+ * Tells whether a name is one that a project gives, which has to be known before it is used.
+ *
+ * @param name - the name in a call
+ */
+export const isNamed = (name: string): boolean => NAME.test(name) && !RESERVED.has(name);
+
+/**
+ * Tells of which repository a lock is the release.
+ *
+ * @param name - the name in a call
+ * @returns the path of a submodule; empty for the repository where the work is, and nothing when the lock is no release
+ */
+export const releaseOf = (name: string): string | undefined =>
+  name === RELEASE ? "" : name.startsWith(`${RELEASE}:`) ? name.slice(RELEASE.length + 1) : undefined;
+
+/**
+ * Makes the full name of the lock of a release. Each repository has its own, which all of its checkouts share.
+ *
+ * @param data - the folder with the git data that they share
+ * @returns the name
+ */
+// TEST:locks.test.ts[projects]
+export const releaseLock = (data: string): string => `${RELEASE}:${hash(real(data))}`;
+
+/**
+ * Makes the full name of a lock of a project.
+ *
+ * @param project - the project, see {@link projectOf}
+ * @param name - the name in the call
+ * @returns the full name
+ */
+export const projectLock = (project: string, name: string): string => `${project}:${name}`;
+
+/**
+ * Finds the project that a repository belongs to: the outermost one, so that commanders in it, in its submodules and in worktrees of them
+ * share the names of locks.
+ *
+ * @param data - the folder with the git data that all checkouts of the repository share, or the folder itself without git
+ * @returns the key of the project. A submodule with its git data beside its files is a project of its own
+ */
+// TEST:locks.test.ts[projects]
+export const projectOf = (data: string): string => hash(real(/^(.*?\/\.git)\/modules\//.exec(data)?.[1] ?? data));
+
+/** Writes a full name as a call has it. To which project or repository it belongs is clear from who asks. */
+const shown = (lock: string): string => (lock.startsWith(DEVICE) ? lock : lock.startsWith(`${RELEASE}:`) ? RELEASE : lock.slice(lock.indexOf(":") + 1));
+
+/**
+ * Writes locks for a text.
+ *
+ * @param locks - the full names
+ * @returns the names as a call has them
+ */
+export const showLocks = (locks: string[]): string => locks.map(shown).join(", ");
+
+/** A name for a lock that a project uses. */
+export interface KnownLock {
+  /** The name. */
+  name: string;
+  /** What it protects; missing when that cannot be read. */
+  protects?: string;
+}
+
+/** The folder with the names of a project. It is the same for all state folders. */
+const namesOf = (env: Env, project: string): string => join(usualState(env), PROJECTS, project, "locks");
+
+/**
+ * Lists the names of locks that a project uses.
+ *
+ * @param env - the environment
+ * @param project - the project, see {@link projectOf}
+ * @returns the names in the order of the alphabet
+ */
+// TEST:locks.test.ts[same name]
+export function knownLocks(env: Env, project: string): KnownLock[] {
+  const place = namesOf(env, project);
+  let files: string[] = [];
+  try {
+    files = readdirSync(place).sort();
+  } catch {
+    // Nobody named one yet.
+  }
+  return files.flatMap((file) => {
+    const name = file.replace(/\.json$/, "");
+    if (name === file || !isNamed(name)) return [];
+    try {
+      const { protects } = JSON.parse(readFileSync(join(place, file), "utf8"));
+      return [{ name, ...(typeof protects === "string" ? { protects: oneLine(protects) } : {}) }];
+    } catch {
+      // Somebody is writing it, or died while doing so. The name counts all the same.
+      return [{ name }];
+    }
+  });
+}
+
+/**
+ * Adds a name to those of a project. One that is there already stays as it is, also when two commanders add it at the same moment.
+ *
+ * @param env - the environment
+ * @param project - the project, see {@link projectOf}
+ * @param name - the name
+ * @param protects - what it protects, for other commanders
+ * @param by - who adds it: the key of the space
+ */
+// TEST:locks.test.ts[same name]
+export function addLock(env: Env, project: string, name: string, protects: string, by: string): void {
+  const place = namesOf(env, project);
+  mkdirSync(place, { recursive: true, mode: 0o700 });
+  try {
+    writeFileSync(join(place, `${name}.json`), JSON.stringify({ protects, by, at: Date.now() }), { mode: 0o600, flag: "wx" });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+  }
 }
 
 /** Gives a path its real form, so that one folder has one name; a path that is not there stays as it is. */
@@ -112,7 +310,7 @@ export function noteRoot(env: Env, place: string): void {
   const path = real(dirname(place));
   const usual = usualState(env);
   if (path === real(usual)) return;
-  const file = join(usual, ROOTS, `${createHash("sha256").update(path).digest("hex").slice(0, 16)}.json`);
+  const file = join(usual, ROOTS, `${hash(path)}.json`);
   if (rootIn(file) === path) return;
   try {
     mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
@@ -156,7 +354,7 @@ export function spacePlaces(env: Env, place: string): string[] {
   const states = new Set([dirname(place), usual, ...noted].map(real));
   return [...states].flatMap((state) => {
     try {
-      return readdirSync(state, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() && entry.name !== ROOTS ? [join(state, entry.name)] : []));
+      return readdirSync(state, { withFileTypes: true }).flatMap((entry) => (entry.isDirectory() && entry.name !== ROOTS && entry.name !== PROJECTS ? [join(state, entry.name)] : []));
     } catch {
       // It was a scratch folder that is gone by now, or nobody has worked there yet.
       return [];
@@ -256,34 +454,289 @@ function heldBy(folder: TaskFolder): string[] {
   return [...declared, ...used];
 }
 
+/** Tells whether a claim counts: it does not when the process that was still making it is gone. */
+const counts = ({ claiming }: { claiming?: Mark }): boolean => claiming === undefined || processRuns(claiming.pid, claiming.at);
+
+/** Reads a mark, or nothing when it is none. */
+const markIn = (value: any): Mark | undefined => (typeof value?.pid === "number" && typeof value.at === "number" ? { pid: value.pid, at: value.at } : undefined);
+
+/** Keeps the texts of a list. */
+const texts = (value: unknown): string[] => (Array.isArray(value) ? value.filter((each) => typeof each === "string") : []);
+
 /**
- * Finds who holds one of some locks, among the agents of all commanders of this computer.
+ * Reads the locks of a thread from a file.
+ *
+ * @param value - what stands there
+ * @returns the locks that can be read
+ */
+export const locksIn = (value: unknown): ThreadLock[] =>
+  (Array.isArray(value) ? value : []).flatMap((each): ThreadLock[] => {
+    const claiming = markIn(each?.claiming);
+    return typeof each?.lock === "string" && typeof each.at === "number" ? [{ lock: each.lock, at: each.at, ...(claiming ? { claiming } : {}) }] : [];
+  });
+
+/**
+ * Reads from a file what a thread waits for.
+ *
+ * @param value - what stands there
+ * @returns it, or nothing when the thread waits for no lock
+ */
+export function waitingIn(value: any): Waiting | undefined {
+  const locks = texts(value?.locks);
+  if (!locks.length || typeof value.since !== "number") return undefined;
+  const told = texts(value.told).filter((each): each is Told => each === "left" || each === "circle");
+  return { locks, since: value.since, ...(told.length ? { told } : {}) };
+}
+
+/**
+ * Reads from a file which locks were taken over.
+ *
+ * @param value - what stands there
+ * @returns those that can be read
+ */
+export const oversIn = (value: unknown): Over[] =>
+  (Array.isArray(value) ? value : []).flatMap((each): Over[] => {
+    if (typeof each?.at !== "number" || texts([each.place, each.thread, each.lock, each.by]).length < 4) return [];
+    const claiming = markIn(each.claiming);
+    return [{ place: each.place, thread: each.thread, lock: each.lock, at: each.at, by: each.by, ...(claiming ? { claiming } : {}) }];
+  });
+
+/** A thread that is not over, as commanders of all spaces read it. */
+interface SeenThread {
+  /** Its id. */
+  id: string;
+  /** Its goal. */
+  goal: string;
+  /** Whether nobody goes on with it now. */
+  parked: boolean;
+  /** Its locks. */
+  locks: ThreadLock[];
+  /** The threads that have to be over before it writes. */
+  after: string[];
+  /** What it waits for. */
+  waiting?: Waiting;
+}
+
+/** What the file with the threads of a space says about locks. */
+interface Ledger {
+  /** The folder of the space, in its real form. */
+  place: string;
+  /** Its threads that are not over. */
+  threads: SeenThread[];
+  /** What they took over. */
+  over: Over[];
+  /** The process of the commander that wrote it last. */
+  commander?: Mark;
+}
+
+/** Reads the file with the threads of a space; nothing when there is none or it cannot be read. */
+function ledgerIn(place: string): Ledger | undefined {
+  try {
+    const raw = JSON.parse(readFileSync(join(place, THREADS_FILE), "utf8"));
+    const threads = (Array.isArray(raw.threads) ? raw.threads : []).flatMap((each: any): SeenThread[] => {
+      if (typeof each?.id !== "string" || (each.state !== "open" && each.state !== "parked")) return [];
+      const waiting = waitingIn(each.waits);
+      const goal = typeof each.goal === "string" ? each.goal : "";
+      return [{ id: each.id, goal, parked: each.state === "parked", locks: locksIn(each.locks), after: texts(each.after), ...(waiting ? { waiting } : {}) }];
+    });
+    const commander = markIn(raw.commander);
+    return { place, threads, over: oversIn(raw.over), ...(commander ? { commander } : {}) };
+  } catch {
+    return undefined;
+  }
+}
+
+/** Reads the threads of all spaces of this computer. */
+const ledgersOf = (env: Env, place: string): Ledger[] => spacePlaces(env, place).flatMap((each) => ledgerIn(each) ?? []);
+
+/** Lists the locks of the threads of a space that count. One that was taken over does not; while that is only being claimed it still does. */
+const heldIn = (all: Ledger[], { place, threads }: Ledger): { by: SeenThread; held: ThreadLock }[] =>
+  threads.flatMap((by) =>
+    by.locks.flatMap((held) => {
+      const taken = all.some(({ over }) => over.some((each) => !each.claiming && each.place === place && each.thread === by.id && each.lock === held.lock && each.at === held.at));
+      return counts(held) && !taken ? [{ by, held }] : [];
+    }),
+  );
+
+/** Finds the thread of the last instruction of a task. */
+const threadOf = (folder: TaskFolder): string | undefined => folder.orders().findLast((order) => order.kind === "instruction")?.thread;
+
+/** Tells whether an agent of a thread works, or is about to. One that cannot be read counts, because nobody knows. */
+const worksFor = (place: string, thread: string): boolean =>
+  TaskFolder.all(place).some((folder) => {
+    try {
+      const task = folder.task();
+      const notes = folder.notes();
+      if (threadOf(folder) !== thread || isGone(folder, task, notes)) return false;
+      const last = (kind: Note["kind"]) => notes.findLastIndex((note) => note.kind === kind);
+      return claimRuns(task) || onInstruction(notes, folder.orders()) || last("busy") > last("rest");
+    } catch {
+      return true;
+    }
+  });
+
+/** Says why nobody goes on with a thread: it is parked or its commander is closed, and none of its agents works. */
+function leftAs({ place, commander }: Ledger, { id, parked }: SeenThread): "parked" | "closed" | undefined {
+  const left = parked ? "parked" : commander && processRuns(commander.pid, commander.at) ? undefined : "closed";
+  return left && !worksFor(place, id) ? left : undefined;
+}
+
+/**
+ * Finds everybody who holds one of some locks, among the agents and the threads of all commanders of this computer.
  *
  * @param locks - the full names
  * @param looker - who looks
- * @returns the first one found, or nothing when all of them are free. A task that cannot be read is left out: a broken file of
- *   somebody else must not stop this one
+ * @returns the holders. A task that cannot be read is left out: a broken file of somebody else must not stop this one
  */
 // TEST:locks.test.ts
-export function holderOf(locks: string[], { env, place, self }: Looker): Holder | undefined {
-  if (!locks.length) return undefined;
+export function holdersOf(locks: string[], { env, place, self, thread, whole }: Looker): Holder[] {
+  if (!locks.length) return [];
   const own = real(place);
   const mine = self && join(real(dirname(self)), basename(self));
-  for (const each of spacePlaces(env, place)) {
-    for (const folder of TaskFolder.all(each)) {
-      if (folder.path === mine) continue;
+  const spaceOf = (each: string) => (each === own ? {} : { space: spaceName(each) ?? "another space" });
+  const agents = spacePlaces(env, place).flatMap((each) =>
+    TaskFolder.all(each).flatMap((folder): Holder[] => {
+      if (folder.path === mine) return [];
       try {
         const held = heldBy(folder);
-        const lock = locks.find((name) => held.includes(name));
-        if (!lock) continue;
+        const found = locks.filter((lock) => held.includes(lock));
+        if (!found.length || (whole && thread !== undefined && each === own && threadOf(folder) === thread)) return [];
         const { id, title } = folder.task();
-        return { lock, task: id, title, ...(each === own ? {} : { space: spaceName(each) ?? "another space" }) };
+        return found.map((lock) => ({ lock, task: id, title, ...spaceOf(each) }));
       } catch {
-        continue;
+        return [];
       }
+    }),
+  );
+  // A thread never holds a device, and an agent looks for one before each step on it.
+  if (locks.every((lock) => lock.startsWith(DEVICE))) return agents;
+  const all = ledgersOf(env, place);
+  const threads = all.flatMap((ledger) =>
+    heldIn(all, ledger).flatMap(({ by, held: { lock, at, claiming } }): Holder[] => {
+      if (!locks.includes(lock) || (ledger.place === own && by.id === thread)) return [];
+      const left = claiming ? undefined : leftAs(ledger, by);
+      return [{ lock, task: by.id, title: by.goal, ...spaceOf(ledger.place), claim: { place: ledger.place, at, ...(left ? { left } : {}) } }];
+    }),
+  );
+  return [...agents, ...threads];
+}
+
+/**
+ * Finds who holds one of some locks.
+ *
+ * @param locks - the full names
+ * @param looker - who looks
+ * @returns the first one found, or nothing when all of them are free
+ */
+// TEST:locks.test.ts
+export const holderOf = (locks: string[], looker: Looker): Holder | undefined => holdersOf(locks, looker)[0];
+
+/** Names the space of somebody behind the name; empty for the own one. */
+const whose = (space: string | undefined): string => (space === undefined ? "" : ` of another commander (space ${JSON.stringify(oneLine(space))})`);
+
+/** Names a thread of any space, as seen from the space `own`. */
+const nameIn = (own: string, { place }: Ledger, id: string): string => `${id}${whose(place === own ? undefined : (spaceName(place) ?? "another space"))}`;
+
+/**
+ * Names the other threads that wait for one of some locks. There is no queue: whoever asks first once it is free gets it.
+ *
+ * @param locks - the full names
+ * @param looker - who looks; its thread is left out
+ * @returns the threads, those of other spaces with these
+ */
+// TEST:locks.test.ts[circle]
+export function waitersFor(locks: string[], { env, place, thread }: Looker): string[] {
+  const own = real(place);
+  return ledgersOf(env, place).flatMap((ledger) =>
+    ledger.threads
+      .filter(({ id, waiting }) => waiting?.locks.some((lock) => locks.includes(lock)) && !(ledger.place === own && id === thread))
+      .map(({ id }) => nameIn(own, ledger, id)),
+  );
+}
+
+/** One step from a thread to one that it waits for. */
+interface Step {
+  /** The space of the other thread. */
+  ledger: Ledger;
+  /** The other thread. */
+  thread: SeenThread;
+  /** Why it is waited for, in words. */
+  why: string;
+}
+
+/**
+ * Finds out whether a thread waits for a lock that comes free only when the thread itself goes on. Agents are never part of that: they come
+ * to rest without waiting for anybody. The order of threads (`after`) counts as well.
+ *
+ * @param looker - the own space and the thread
+ * @returns the way around the circle, and which thread should give way: the one that began to wait last, so that all commanders in it are
+ *   told the same. Nothing when there is no circle
+ */
+// TEST:locks.test.ts[circle]
+export function circleOf({ env, place, thread }: Looker): { way: string; gives: string } | undefined {
+  const own = real(place);
+  const all = ledgersOf(env, place);
+  const ledger = all.find((each) => each.place === own);
+  const start = ledger?.threads.find(({ id }) => id === thread);
+  if (!ledger || !start) return undefined;
+  const claims = all.flatMap((each) => heldIn(all, each).map(({ by, held }) => ({ ledger: each, thread: by, lock: held.lock })));
+  /** Finds the threads that one waits for. */
+  const next = (from: Omit<Step, "why">): Step[] => [
+    ...claims
+      .filter((claim) => claim.thread !== from.thread && from.thread.waiting?.locks.includes(claim.lock))
+      .map((claim) => ({ ledger: claim.ledger, thread: claim.thread, why: `waits for ${shown(claim.lock)} of` })),
+    ...from.ledger.threads.filter(({ id }) => from.thread.after.includes(id)).map((other) => ({ ledger: from.ledger, thread: other, why: "comes after" })),
+  ];
+  const seen = new Set<SeenThread>();
+  const search = (from: Omit<Step, "why">, way: Step[]): Step[] | undefined => {
+    for (const step of next(from)) {
+      if (step.thread === start) return [...way, step];
+      if (seen.has(step.thread)) continue;
+      seen.add(step.thread);
+      const found = search(step, [...way, step]);
+      if (found) return found;
     }
-  }
-  return undefined;
+    return undefined;
+  };
+  const steps = search({ ledger, thread: start }, []);
+  if (!steps) return undefined;
+  // Two that began at the same moment are told apart by their place, or each side would name another one.
+  const waiting = steps.flatMap((step) => (step.thread.waiting ? [{ ...step, since: step.thread.waiting.since, key: `${step.ledger.place}/${step.thread.id}` }] : []));
+  const last = waiting.sort((a, b) => b.since - a.since || (a.key < b.key ? -1 : 1))[0];
+  if (!last) return undefined;
+  const way = steps.map((step, at) => `${at ? ", which" : start.id} ${step.why} ${nameIn(own, step.ledger, step.thread.id)}`).join("");
+  return { way, gives: nameIn(own, last.ledger, last.thread.id) };
+}
+
+/**
+ * Lists what threads took over from those of a space, or are about to.
+ *
+ * @param env - the environment
+ * @param place - the folder of the space
+ * @returns the entries, each with the name of the space that has the lock now when it is another one; `claiming` is set while that is not
+ *   decided yet
+ */
+// TEST:thread-locks.test.ts[taking over]
+export function takenFrom(env: Env, place: string): (Over & { space?: string })[] {
+  const own = real(place);
+  return ledgersOf(env, place).flatMap((ledger) =>
+    ledger.over
+      .filter((each) => each.place === own && counts(each))
+      .map((each) => ({ ...each, ...(ledger.place === own ? {} : { space: spaceName(ledger.place) ?? "another space" }) })),
+  );
+}
+
+/**
+ * Tells whether the claim that a lock was taken over from is still written down. Until it is gone the entry about it has to stay.
+ *
+ * @param over - the entry
+ * @returns false only when the claim is certainly gone
+ */
+// TEST:thread-locks.test.ts[taking over]
+export function stillClaimed({ place, thread, lock, at }: Over): boolean {
+  if (!existsSync(join(place, THREADS_FILE))) return false;
+  const ledger = ledgerIn(place);
+  return !ledger || ledger.threads.some((each) => each.id === thread && each.locks.some((held) => held.lock === lock && held.at === at));
 }
 
 /**
@@ -292,9 +745,11 @@ export function holderOf(locks: string[], { env, place, self }: Looker): Holder 
  * @param holder - the holder
  * @returns one sentence
  */
-export function describeHolder({ lock, task, title, space }: Holder): string {
-  const where = space === undefined ? "" : ` of another commander (space ${JSON.stringify(oneLine(space))})`;
-  return `${lock} is in use by ${task} (${JSON.stringify(oneLine(title))})${where} until that agent comes to rest.`;
+export function describeHolder({ lock, task, title, space, claim }: Holder): string {
+  const who = `${task} (${JSON.stringify(oneLine(title))})${whose(space)}`;
+  if (!claim) return `${shown(lock)} is in use by ${who} until that agent comes to rest.`;
+  const how = claim.left === "parked" ? ", which is parked" : claim.left ? ", whose commander is closed" : " until that thread gives it back or is over";
+  return `${shown(lock)} is held by thread ${who}${how}.`;
 }
 
 /** What somebody does to claim something. */
