@@ -75,8 +75,9 @@ When the commander needs a decision, it opens a form: one or several questions, 
 the one it recommends. You can also answer in your own words, or press Escape and come back later with Ctrl+G; the work that needs no
 answer goes on meanwhile.
 
-The commander can keep several independent goals side by side, each as a thread (`t1`, `t2`) with agents and a timed wake-up of its own; ask it
-how they stand. A goal that needs the result of another one waits for it, and two that are open never change files in the same folder: the
+The commander can keep several independent goals side by side, each as a thread (`t1`, `t2`) with agents and a timed wake-up of its own. Just
+tell it the next goal while the first one goes on, and say so when one has to wait for the other; ask it how they stand, or to park or drop
+one. A goal that an older version of `dgrm` had open becomes the first thread. A goal that needs the result of another one waits for it, and two that are open never change files in the same folder: the
 second one gets a worktree or another submodule, or its turn. At most three goals have a coder or debugger at work at once;
 `"threads": { "writing": 4 }` in the settings file changes that, together with the limit of agents. Before an agent works on top of what another thread left uncommitted, you are asked. `/new`, `/resume` and `/stop` park the
 open threads and say which ones: ask the commander to go on with one when you want it back.
@@ -129,7 +130,7 @@ once take all three places, so their checks wait until one of them is done; with
 The coder commits on the branch that is checked out, or on a new one the commander agreed on with you. Tasks that change files at the
 same time get a worktree each, except the first: a folder `~/.dogr/worktrees/<repository>/<branch>` with a branch of its own. The
 commander asks before such a branch goes into the one it started from, and removes the folder afterwards; the branch stays. You see its
-commits and what a debugger said. Your branch only moves forward to exactly those commits: when it went on meanwhile, the coder first brings
+commits and what a debugger said, and decide; nothing is pushed by that. Your branch only moves forward to exactly those commits: when it went on meanwhile, the coder first brings
 that into its own branch and the checks run again.
 
 A task that changes only a submodule of your folder is done by an agent in that submodule. It follows the rules of that repository, may
@@ -261,7 +262,7 @@ Every question waits until you answer it. If you want the work to go on while yo
 
 | Switch | What happens after the time |
 |---|---|
-| Confirmations | The answer is the one that lets the work go on: "Yes", but never "Always allow". This covers the questions of the program, **also a push** and a commit. Changes that are not committed are left as they are |
+| Confirmations | The answer is the one that lets the work go on: "Yes", but never "Always allow". This covers the questions of the program, **also a push**, a commit, and bringing a finished branch into its base when a debugger passed exactly these commits. Changes that are not committed are left as they are |
 | Questions in the form | The form is sent with what you filled in and otherwise with what the commander recommends. Where it recommends nothing, it decides itself, but may not take that for a permission |
 
 The time of the confirmations goes down to **at once**: then they are not shown at all, and nobody can stop a push any more. The form always
