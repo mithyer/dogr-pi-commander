@@ -114,6 +114,26 @@ const numberOf = (id: unknown): number => Number(/^t([1-9]\d{0,8})$/.exec(typeof
 // TEST:threads.test.ts[which]
 export const nameThreads = (threads: Pick<Thread, "id" | "goal">[]): string => threads.map(({ id, goal }) => `${id} (${JSON.stringify(goal)})`).join(", ");
 
+/**
+ * Reads the goals of all threads of a space, also of those that ended, for the window. Nothing is written.
+ *
+ * @param place - the folder with the tasks of the space, see `tasksPlace`
+ * @returns the goal for each id; what cannot be read is left out
+ */
+// TEST:exchange.test.ts[reader: an agent has the goal]
+export function goalsIn(place: string): Map<string, string> {
+  try {
+    const { threads } = JSON.parse(readFileSync(join(place, THREADS_FILE), "utf8"));
+    return new Map((Array.isArray(threads) ? threads : []).flatMap((each): [string, string][] => {
+      const goal = storedLine(each?.goal);
+      return numberOf(each?.id) && goal ? [[each.id, goal]] : [];
+    }));
+  } catch {
+    // Missing or broken. The agents are shown all the same.
+    return new Map();
+  }
+}
+
 /** Leaves out an empty list of locks. */
 const plain = ({ locks, ...thread }: Thread): Thread => ({ ...thread, ...(locks?.length ? { locks } : {}) });
 

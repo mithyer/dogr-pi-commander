@@ -207,12 +207,66 @@ test("blink: the state of an agent at work is pale every other second, no other 
   }
 });
 
-test("threads: the cards name them only when the agents work for more than one", () => {
-  const cards = new AgentCards(() => {}, () => 20);
-  const shown = () => plain(cards.render(100)).join("\n");
-  cards.exchanges = [exchange("c1", "working", [], { thread: "t1" }), exchange("c2", "gone")];
-  assert.doesNotMatch(shown(), /t1/);
-  cards.exchanges = [exchange("c1", "working", [], { thread: "t1" }), exchange("c2", "gone", [], { thread: "t2" })];
-  assert.match(shown(), /t1 · title of c1/);
-  assert.match(shown(), /c2 t2 · title of c2/);
+/** Makes an agent of a thread. */
+const of = (thread: string | undefined, goal: string | undefined, ...rest: Parameters<typeof exchange>): Exchange => {
+  const [task, state, turns, more] = rest;
+  return { ...exchange(task, state, turns, { ...more, ...(thread ? { thread } : {}) }), ...(goal ? { goal } : {}) };
+};
+
+test("threads: each has an area with a line above it, and one area alone has none", () => {
+  const opened: string[] = [];
+  const cards = new AgentCards((task) => opened.push(task), () => 11);
+  const lines = (width = 100) => plain(cards.render(width));
+  /** What the lines between the areas say. */
+  const heads = (width?: number) => lines(width).filter((line) => line.startsWith("──"));
+  for (const thread of ["t1", undefined]) {
+    cards.exchanges = [of(thread, undefined, "c1", "working"), of(thread, undefined, "c2", "gone")];
+    assert.deepEqual(heads(), []);
+    assert.match(lines()[0]!, /^╭/);
+  }
+  cards.exchanges = [
+    of("t2", "Second goal", "c3", "working"),
+    of(undefined, undefined, "p1", "report", [REPORT]),
+    of("t1", `First\n${"目标 ".repeat(60)}`, "c2", "report", [REPORT]),
+    of("t2", "Second goal", "d1", "report", [REPORT]),
+    of("t2", "Second goal", "c1", "gone"),
+    // Its thread ended so long ago that its goal is forgotten.
+    of("t0", undefined, "c0", "gone"),
+  ];
+  // The most urgent agent brings its thread to the top, and threads with closed agents only come last.
+  assert.deepEqual(heads().map((line) => line.replace(/─+$/, "").trimEnd()).map((line) => line.slice(0, 20)), [
+    "── t2 · Second goal", "── No thread", "── t1 · First 目标 目标 ", "── t0",
+  ]);
+  assert.deepEqual(cards.order, ["c3", "d1", "c1", "p1", "c2", "c0"]);
+  const drawn = lines();
+  assert.match(drawn[1]!, /^╭─ c3 .*╮ ╭─ d1 .*╮$/);
+  assert.doesNotMatch(drawn.join("\n"), /t2 · title/, "the line says it once for all");
+  assert.deepEqual(drawn.slice(10, 14).map((line) => line.trim().replace(/ {2,}/g, " ")), ["", "Closed", "c1 title of c1 closed", ""]);
+  assert.match(drawn[14]!, /^── No thread ─+$/);
+  for (const width of [10, 30, 50, 100]) for (const line of cards.render(width)) assert.ok(visibleWidth(line) <= width, `${width}`);
+  assert.match(heads(30)[2]!, /^── t1 · First .*… ─+$/, "a long goal is cut");
+
+  // A click opens the card under it, and the line between the areas is no card.
+  lines();
+  const click = (x: number, y: number) => cards.handleMouse({ type: "click", button: "left", x, y } as any);
+  assert.equal(click(5, 0), undefined);
+  assert.equal(click(5, 14), undefined);
+  for (const [x, y] of [[60, 3], [5, 12], [5, 15], [5, drawn.findIndex((line) => line.includes("title of c0"))]] as const) click(x, y);
+  assert.deepEqual(opened, ["d1", "c1", "p1", "c0"]);
+});
+
+test("threads: the keys go from area to area and show the line above the first card", () => {
+  const cards = new AgentCards(() => {}, () => 11);
+  cards.exchanges = [of("t1", "One", "c1", "working"), of("t2", "Two", "c2", "report"), of("t2", "Two", "c3", "report")];
+  cards.focused = true;
+  cards.view.updateLayout(cards.render(50).length, 11, () => {});
+  const look = (key: string) => {
+    cards.handleInput(key);
+    return cards.view.scrollTop;
+  };
+  // An area begins at line 0, the next one at 11; each card is nine lines high.
+  assert.equal(look("\x1b[B"), 10);
+  assert.equal(look("\x1b[B"), 20);
+  assert.equal(look("\x1b[A"), 11, "the line of t2 is seen again");
+  assert.equal(look("\x1b[A"), 0);
 });

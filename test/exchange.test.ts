@@ -109,6 +109,34 @@ test("reader: the newest comes first among equals, also with more than nine of a
   assert.deepEqual(new ExchangeReader(place).read()?.map(({ agent }) => Number(agent.title)), [11, 10, 9, 8, 7, 6, 5, 4, 3, 2, 1]);
 });
 
+test("reader: an agent has the goal of its thread, also when that ended or changes", (t) => {
+  const place = mkdtempSync(join(tmpdir(), "dgrm-exchange-"));
+  t.after(() => rmSync(place, { recursive: true, force: true }));
+  const make = (title: string, thread?: string) => {
+    const folder = TaskFolder.create(place, { role: "coder", title, folder: "/made-up", models: [{ model: "a/b" }], since: 1 });
+    folder.order({ ...order("Do it."), ...(thread ? { thread } : {}) } as Order);
+    return folder;
+  };
+  make("open", "t1");
+  make("closed", "t2").markSeen({ notes: 0, gone: true });
+  make("forgotten", "t3");
+  make("none");
+  const threads = (goal: string) =>
+    writeFileSync(join(place, "threads.json"), JSON.stringify({ last: 3, threads: [{ id: "t1", goal, state: "open", since: 1 }, { id: "t2", goal: "Two", state: "dropped", since: 1, ended: 2 }] }));
+  const reader = new ExchangeReader(place);
+  const goals = () => {
+    const found = reader.read();
+    return found && Object.fromEntries(found.map(({ agent, goal }) => [agent.title, goal]));
+  };
+  threads("One");
+  assert.deepEqual(goals(), { open: "One", closed: "Two", forgotten: undefined, none: undefined });
+  assert.equal(goals(), undefined);
+  threads("One, nearly done");
+  assert.equal(goals()?.open, "One, nearly done");
+  writeFileSync(join(place, "threads.json"), "{");
+  assert.deepEqual(goals(), { open: undefined, closed: undefined, forgotten: undefined, none: undefined }, "the agents are there without it");
+});
+
 test("reader: urgent agents come first, a broken task is left out, and nothing is said twice", (t) => {
   const place = mkdtempSync(join(tmpdir(), "dgrm-exchange-"));
   t.after(() => rmSync(place, { recursive: true, force: true }));

@@ -2,6 +2,7 @@
 
 import { type AgentFacts, factsOfTask } from "../crew.ts";
 import { type Note, type Order, type Report, TaskFolder } from "../tasks.ts";
+import { goalsIn } from "../threads.ts";
 import { clean, oneLine, outcomeWord } from "./talk.ts";
 
 /** One thing that went from one to the other, or that happened between them. */
@@ -32,6 +33,8 @@ export interface Exchange {
   agent: AgentFacts;
   /** From the oldest to the newest. */
   turns: Turn[];
+  /** The goal of the thread it works for; missing without a thread and when the goal is not known any more. */
+  goal?: string;
 }
 
 /** What happened when an agent came to rest without a report. */
@@ -256,9 +259,15 @@ export class ExchangeReader {
     });
     // The folders come with the oldest first, and sorting keeps the order of equals.
     found.reverse().sort((a, b) => rank(a.agent) - rank(b.agent));
-    const now = JSON.stringify(found);
+    // A goal can change while nothing is said, also that of an agent that is gone.
+    const goals = goalsIn(this.#place);
+    const told = found.map((exchange): Exchange => {
+      const goal = goals.get(exchange.agent.thread ?? "");
+      return goal ? { ...exchange, goal } : exchange;
+    });
+    const now = JSON.stringify(told);
     if (now === this.#last) return undefined;
     this.#last = now;
-    return found;
+    return told;
   }
 }

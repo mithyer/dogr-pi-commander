@@ -17,7 +17,7 @@ import { BAR, type Hue, SEAT_HUES, bold, ink, inverse, pale } from "./colors.ts"
 import { type Exchange, type Glance, type Turn, glance } from "./exchange.ts";
 import { CROSS, FRAME, frame, onCross, pill, thumbStyle } from "./frame.ts";
 import { Scroll } from "./scroll.ts";
-import { clean } from "./talk.ts";
+import { clean, oneLine } from "./talk.ts";
 import { STATES, markdown, marked, named, wrapped } from "./text.ts";
 
 /** The least width of a card. With room for two there are two beside each other. */
@@ -76,16 +76,8 @@ function badge(exchange: Exchange): string {
   return pill(hue, word, works(exchange) && !bright() ? pale : ink);
 }
 
-/**
- * Writes the name of an agent's work in one line.
- *
- * @param agent - the agent
- * @param threads - whether its thread stands in front, because the agents shown work for several
- * @returns the text
- */
-// TEST:agents.test.ts[threads]
-const workOf = ({ title, thread }: Exchange["agent"], threads: boolean): string =>
-  `${threads && thread ? grey(`${clean(thread)} · `) : ""}${bold(clean(title).replace(/\s+/g, " "))}`;
+/** Writes the name of an agent's work in one line. */
+const workOf = ({ title }: Exchange["agent"]): string => bold(clean(title).replace(/\s+/g, " "));
 
 /**
  * Writes the name and the title of an agent at the left of a line, and its state at the right.
@@ -93,12 +85,11 @@ const workOf = ({ title, thread }: Exchange["agent"], threads: boolean): string 
  * @param exchange - the agent and what was said
  * @param width - the width of the line
  * @param style - draws the name and the title
- * @param threads - whether its thread is named, too
  * @returns the line
  */
-export function titleLine(exchange: Exchange, width: number, style = (text: string) => text, threads = false): string {
+export function titleLine(exchange: Exchange, width: number, style = (text: string) => text): string {
   const { word, hue } = stateOf(exchange);
-  const title = truncateToWidth(`${named(exchange.agent.task)} ${workOf(exchange.agent, threads)}`, Math.max(1, width - word.length - 2));
+  const title = truncateToWidth(`${named(exchange.agent.task)} ${workOf(exchange.agent)}`, Math.max(1, width - word.length - 2));
   const room = Math.max(1, width - visibleWidth(title) - word.length);
   return truncateToWidth(`${style(title)}${" ".repeat(room)}${ink(hue)(word)}`, width);
 }
@@ -176,14 +167,13 @@ function outcomeLines({ began, ended, counts }: Glance, atWork: boolean, width: 
  * @param exchange - the agent and what was said
  * @param width - the columns there are
  * @param height - the most lines
- * @param threads - whether its thread is named, too
  * @returns the lines
  */
-// TEST:agents.test.ts[card, threads]
-function face({ agent, turns }: Exchange, width: number, height: number, threads: boolean): string[] {
+// TEST:agents.test.ts[card]
+function face({ agent, turns }: Exchange, width: number, height: number): string[] {
   const seen = glance(turns);
   const lines = [
-    truncateToWidth(workOf(agent, threads), width, "…"),
+    truncateToWidth(workOf(agent), width, "…"),
     ...outcomeLines(seen, agent.state === "working", width),
   ];
   if (seen.round.length && height - lines.length >= 2) lines.push("");
@@ -202,8 +192,48 @@ function face({ agent, turns }: Exchange, width: number, height: number, threads
   return [...lines, ...said].slice(0, height);
 }
 
-/** The cards of all agents. */
-// TEST:agents.test.ts[cards]
+/** The agents that work for one thread, or for none. */
+interface Area {
+  /** The id of the thread; missing for the agents without one. */
+  thread?: string;
+  /** What the thread is about, if that is known. */
+  goal?: string;
+  /** Those that are there, in the order of their cards. */
+  live: Exchange[];
+  /** Those that are closed. */
+  gone: Exchange[];
+}
+
+/**
+ * Puts the agents of each thread together.
+ *
+ * @param exchanges - the agents, the most urgent first
+ * @returns the areas in the order of their first agent, so the thread with the most urgent one comes first, and those with nothing but
+ *   closed agents come last
+ */
+// TEST:agents.test.ts[threads]
+function areasOf(exchanges: Exchange[]): Area[] {
+  const areas = new Map<string | undefined, Area>();
+  for (const exchange of exchanges) {
+    const { thread, state } = exchange.agent;
+    let area = areas.get(thread);
+    if (!area) areas.set(thread, (area = { ...(thread ? { thread } : {}), ...(exchange.goal ? { goal: exchange.goal } : {}), live: [], gone: [] }));
+    (state === "gone" ? area.gone : area.live).push(exchange);
+  }
+  return [...areas.values()];
+}
+
+/** Draws the line above an area: which thread it is and, as far as there is room, its goal. */
+// TEST:agents.test.ts[threads]
+function areaLine({ thread, goal }: Area, width: number): string {
+  const name = thread ? `${bold(oneLine(thread))}${goal ? grey(` · ${oneLine(goal)}`) : ""}` : grey("No thread");
+  // A piece of the line stays visible behind a long goal.
+  const start = `${grey("──")} ${truncateToWidth(name, Math.max(1, width - 6), "…")} `;
+  return truncateToWidth(start + grey("─".repeat(Math.max(0, width - visibleWidth(start)))), width, "");
+}
+
+/** The cards of all agents, those of each thread in an area of their own. */
+// TEST:agents.test.ts[cards, threads]
 export class AgentCards implements Component, Focusable {
   /** Whether the keys belong to the cards. */
   focused = false;
@@ -216,8 +246,8 @@ export class AgentCards implements Component, Focusable {
   #exchanges: Exchange[] = [];
   /** The task of the card that Enter opens. */
   #chosen?: string;
-  /** Where each card was drawn, in the order of the keys. */
-  #places: { task: string; line: number; height: number; from: number; to: number }[] = [];
+  /** Where each card was drawn, in the order of the keys. `top` is the line to be seen with it: that above its area for the first ones. */
+  #places: { task: string; line: number; height: number; from: number; to: number; top: number }[] = [];
   /** What was drawn last and for what. The cards are drawn with every key of the user, but seldom change. */
   #drawn?: { of: string; lines: string[] };
 
@@ -251,10 +281,9 @@ export class AgentCards implements Component, Focusable {
     this.#drawn = undefined;
   }
 
-  /** The tasks as they are shown: those at work and at rest, then the closed ones. */
+  /** The tasks as they are shown: area by area, in each one those at work and at rest, then the closed ones. */
   get order(): string[] {
-    const gone = (exchange: Exchange) => exchange.agent.state === "gone";
-    return [...this.#exchanges.filter((each) => !gone(each)), ...this.#exchanges.filter(gone)].map(({ agent }) => agent.task);
+    return areasOf(this.#exchanges).flatMap(({ live, gone }) => [...live, ...gone].map(({ agent }) => agent.task));
   }
 
   /** Makes another card the one that Enter opens. */
@@ -266,46 +295,54 @@ export class AgentCards implements Component, Focusable {
   #draw(width: number, height: number): string[] {
     // The scroll bar covers the last column.
     const inner = Math.max(1, width - 1);
-    const live = this.#exchanges.filter(({ agent }) => agent.state !== "gone");
-    const gone = this.#exchanges.filter(({ agent }) => agent.state === "gone");
+    const areas = areasOf(this.#exchanges);
     const { order } = this;
-    /** With one thread there is nothing to tell apart, and the room is better used by the title. */
-    const threads = new Set(this.#exchanges.flatMap(({ agent }) => agent.thread ?? [])).size > 1;
     if (!order.includes(this.#chosen ?? "")) this.#chosen = order[0];
+    const lines: string[] = [];
+    this.#places = [];
+    for (const area of areas) {
+      if (lines.length) lines.push("");
+      const top = lines.length;
+      // With one area there is nothing to tell apart.
+      if (areas.length > 1) lines.push(areaLine(area, inner));
+      this.#drawArea(area, inner, height, lines, top);
+    }
+    return lines;
+  }
+
+  /** Adds the cards of one area and its closed agents to the lines. `top` is the line where the area begins. */
+  #drawArea({ live, gone }: Area, inner: number, height: number, lines: string[], top: number): void {
     /** The chosen one stands out while the keys belong to this side. */
     const stands = (task: string) => this.focused && task === this.#chosen;
     const columns = Math.max(1, Math.floor((inner + GAP) / (LEAST + GAP)));
     const size = Math.floor((inner - GAP * (columns - 1)) / columns);
-    const lines: string[] = [];
-    this.#places = [];
     for (let at = 0; at < live.length; at += columns) {
       const row = live.slice(at, at + columns);
-      if (lines.length) lines.push("");
+      if (at) lines.push("");
       const cards = row.map((exchange) => {
         const { task, role, model } = exchange.agent;
         const { hue } = stateOf(exchange);
         const title = `${named(task)} ${grey(`${role} · ${clean(model.slice(model.indexOf("/") + 1))}`)}`;
         const parts = { title, end: badge(exchange), heavy: stands(task) };
-        return frame(hue, filled(face(exchange, Math.max(1, size - FRAME), height, threads), height), size, parts);
+        return frame(hue, filled(face(exchange, Math.max(1, size - FRAME), height), height), size, parts);
       });
       row.forEach(({ agent: { task } }, i) => {
         const from = i * (size + GAP);
-        this.#places.push({ task, line: lines.length, height: cards[i]!.length, from, to: from + size });
+        this.#places.push({ task, line: lines.length, height: cards[i]!.length, from, to: from + size, top: at ? lines.length : top });
       });
       for (let y = 0; y < cards[0]!.length; y++) lines.push(cards.map((card) => card[y]).join(" ".repeat(GAP)));
     }
-    if (gone.length) {
-      if (lines.length) lines.push("");
-      // Their text begins where that of the cards does.
-      const margin = " ".repeat(FRAME / 2);
-      lines.push(margin + grey("Closed"));
-      for (const exchange of gone) {
-        const { task } = exchange.agent;
-        this.#places.push({ task, line: lines.length, height: 1, from: 0, to: inner });
-        lines.push(margin + titleLine(exchange, Math.max(1, inner - FRAME), stands(task) ? inverse : undefined, threads));
-      }
-    }
-    return lines;
+    if (!gone.length) return;
+    if (live.length) lines.push("");
+    const head = live.length ? lines.length : top;
+    // Their text begins where that of the cards does.
+    const margin = " ".repeat(FRAME / 2);
+    lines.push(margin + grey("Closed"));
+    gone.forEach((exchange, at) => {
+      const { task } = exchange.agent;
+      this.#places.push({ task, line: lines.length, height: 1, from: 0, to: inner, top: at ? lines.length : head });
+      lines.push(margin + titleLine(exchange, Math.max(1, inner - FRAME), stands(task) ? inverse : undefined));
+    });
   }
 
   handleInput(data: string): void {
@@ -315,12 +352,12 @@ export class AgentCards implements Component, Focusable {
     if (matchesKey(data, Key.enter)) return this.#open(this.#chosen!);
     const back = matchesKey(data, Key.up) || matchesKey(data, Key.left);
     if (!back && !matchesKey(data, Key.down) && !matchesKey(data, Key.right) && !matchesKey(data, Key.tab)) return;
-    const { task, line, height } = this.#places[(at + (back ? count - 1 : 1)) % count]!;
+    const { task, line, height, top } = this.#places[(at + (back ? count - 1 : 1)) % count]!;
     this.#chosen = task;
-    // The chosen card has to be seen.
+    // The chosen card has to be seen, and for the first ones of an area the line that says which thread it is.
     const { scrollTop, viewportHeight } = this.view;
-    if (line < scrollTop) this.view.scrollTo(line);
-    else if (line + height > scrollTop + viewportHeight) this.view.scrollTo(Math.min(line, line + height - viewportHeight));
+    if (top < scrollTop) this.view.scrollTo(top);
+    else if (line + height > scrollTop + viewportHeight) this.view.scrollTo(Math.min(top, line + height - viewportHeight));
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {

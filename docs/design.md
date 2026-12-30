@@ -263,6 +263,10 @@ right, a card for each agent with what the commander and it said to each other; 
   losing it costs nothing.
 - An agent that waits for an answer comes first, then those at work, then those at rest, the newest first; closed ones are one line each at
   the end.
+- The agents of each thread have an area of their own, and so have those without a thread (asked, 2026-12-30). A line above it says which
+  thread it is and, as far as there is room, its goal; with one area there is no line. The order above holds inside of an area, and the
+  areas stand in the order of their most urgent agent, so those with nothing but closed agents come last. The closed ones stay in the area
+  of their thread. The goal is read from `threads.json`, also of a thread that ended; when it is forgotten there, the id stands alone.
 - What an agent thinks and does step by step is only in its own pane. Nothing can be sent from this side, because the commander has to know
   what its agents were told.
 - While the side is there, the conversation leaves out the news of agents and the steps that hand out work. Questions to the user stay in the
@@ -271,7 +275,7 @@ right, a card for each agent with what the commander and it said to each other; 
   first agent at work; agents that were closed before this window opened do not take the room.
 - Each side scrolls by itself with the wheel. Page Up and Page Down scroll the conversation. The thumb of every scroll bar fills its column
   (asked, 2026-12-25): the toolkit draws a heavy line until the pointer is on it, and many fonts draw that hardly wider than a thin one.
-- The window reads the files of the tasks once a second (`src/ui/exchange.ts`) and writes nothing there.
+- The window reads the files of the tasks and `threads.json` once a second (`src/ui/exchange.ts`) and writes nothing there.
 
 **Where the models are set** (owner's decision of 2026-12-24): only here. A settings tab in Dogr Desktop and the commands
 `dgrm settings` that served it were built and then removed before any release. One place is enough, it also works over SSH and
@@ -916,7 +920,7 @@ record in `threads.json`, written by the commander of the space alone. It is no 
 | Failed rounds | A check that passes in one thread clears no failure of another one that is open or parked. |
 | Uncommitted edits | What an agent left uncommitted for another thread, also one that ended, is put to the user before a coder or debugger starts, is opened again or gets a further instruction (section 7, `sharesThread`), whether or not it changes its thread. Not for a word to an agent at work. Before a further instruction only those changes inside of a submodule are known that an agent working in it made: nothing tells what one in the project around it changed there. Commits inside of submodules count for all, or each folder around one would be asked about. Work without a thread is not told apart. A coder is not told to commit checks that a debugger added for another thread. |
 | `/new`, `/resume`, `/stop` | Open threads are parked and their wake-ups removed; the user reads which ones in one line. Agents, branches and files are still there, so the goals are kept, too. A restart and an update change nothing. |
-| News | A line names the thread and its goal when there is another one to tell it from; `details` has `thread` for every agent that belongs to one. The cards of the agents show it when the agents work for more than one. |
+| News | A line names the thread and its goal when there is another one to tell it from; `details` has `thread` for every agent that belongs to one. The cards of the agents stand in one area for each thread ("The agents beside the conversation"). |
 | Older versions | The goal in `followup.json` becomes `t1` once. An older `dgrm` ignores `threads.json`, `wakes` and the `thread` of an instruction. |
 
 **Landing** (`branch_land`, `src/land.ts`) brings the work of a thread back:
