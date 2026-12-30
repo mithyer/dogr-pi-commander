@@ -242,6 +242,9 @@ it is off at first; each plugin has one switch for the commander and one for its
 - One simulator or phone belongs to one agent at a time, across all commanders on this computer: a call of a tool that names a `device` takes it
   until the agent comes to rest, and another agent is refused with the name of the one that has it. Shell commands such as `xcodebuild` or `adb`
   are not seen, so there the commander has to name the device when it gives the work. What you do in the pane of an agent is never refused for it.
+- Other things there are only one of, such as a server for tests or the release of a project, can be locked by name: tell the commander which. An
+  agent then has it while it works, or a goal until it is finished, and whoever comes later waits and is woken. The names are shared by all
+  commanders in the project. A lock that a parked goal or a closed commander left is only taken over when you agree.
 - Every call of any other tool is asked about first, however harmless it is. What nobody may allow, such as `git push`, is also refused
   in the text of a command that such a tool would run.
 - "Always allow" covers one tool with whatever it is called, for every commander on this computer. Behind `pi-mcp-adapter` it covers one MCP
@@ -274,7 +277,7 @@ has a time, because it is how the commander asks what it cannot decide.
 The time that is left stands above the buttons, and any key or the mouse starts it anew. The conversation shows what was answered without
 you. What is refused without asking you stays refused. Some questions always wait for you: whether the work goes on after several failed
 reports, so that agents that fail again and again do not use up your models, whether finished work goes into its base branch when no
-debugger passed exactly these commits, what you begin yourself, such as `/new`, and a form that you put aside.
+debugger passed exactly these commits, whether a goal takes over a lock that another one left, what you begin yourself, such as `/new`, and a form that you put aside.
 
 In the settings file it is `"unattended": {"confirmations": {"on": true, "seconds": 60}, "form": {"on": true, "seconds": 300}}`.
 "At once" is `"seconds": 1, "atOnce": true`, so that an older `dgrm` beside this one can still read the file.

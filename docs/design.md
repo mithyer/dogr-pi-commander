@@ -461,9 +461,9 @@ kept outside the repository.
 | `pane_read` | Reads the last questions and answers of a pi in a pane of the user, after the user agreed | `shell resume-args`, pi's session file | yes |
 | `task_report` | Reads the last report of a task, the plan of a planner, what it changed with permission, and the refused tool calls. While a call waits for an answer it reads only that call, unless `whole` asks for everything | the worker's log and the plan file | yes |
 | `review_skip` | Leaves out the check of a coder's change and shows the user why (section 4). For a debugger's change the user is asked | the task files | yes |
-| `agent_start` | Starts the pi of a role with a task and the models of that role. While an agent of that role rests in the folder, or was closed there not long ago, it names it instead, until `fresh` says why it does not fit (section 7). `locks` names devices for this agent alone (section 7) | `shell run`; before it fixed git commands that read; `git commit` of the files shown, only when the user presses that button (section 7) | yes |
-| `agent_send` | Gives an instruction to one of its agents, with a new title when it is another piece of work. `locks` names devices for this agent alone (section 7) | the worker extension | yes |
-| `agent_reopen` | Opens a closed agent again under its task, with its conversation (below), and with a new title when it is another piece of work. `locks` names devices for this agent alone (section 7) | `shell run`; the kept conversation is moved back | yes |
+| `agent_start` | Starts the pi of a role with a task and the models of that role. While an agent of that role rests in the folder, or was closed there not long ago, it names it instead, until `fresh` says why it does not fit (section 7). `locks` names what this agent alone may use, and `newLock` what a new name protects (section 7) | `shell run`; before it fixed git commands that read; `git commit` of the files shown, only when the user presses that button (section 7) | yes |
+| `agent_send` | Gives an instruction to one of its agents, with a new title when it is another piece of work. `locks` and `newLock` as for a start | the worker extension | yes |
+| `agent_reopen` | Opens a closed agent again under its task, with its conversation (below), and with a new title when it is another piece of work. `locks` and `newLock` as for a start | `shell run`; the kept conversation is moved back | yes |
 | `agent_answer` | Allows or refuses one tool call of an agent that waits, with `further` also the same step on the same device until the next instruction (section 8) | the worker extension | yes |
 | `agent_stop` | Interrupts or ends one of its agents | the worker extension; `shell kill` when it does not react | yes |
 | `project_facts` | Fixed read-only git questions: status, and the commits with their files, since a task began if wanted. A long answer is cut and says so | `shell exec` | yes |
@@ -472,13 +472,13 @@ kept outside the repository.
 | `branch_add` | Makes a new branch in the home folder and switches to it (section 7) | `shell exec` with a fixed command | yes |
 | `branch_switch` | Switches the home folder to a branch that exists (below) | `shell exec` with a fixed command | yes |
 | `git_commit` | Commits the files it names, after the user saw them and the message (below) | `shell exec` with fixed commands | yes |
-| `git_push` | Pushes the branch that is checked out or one tag, after the user saw the commits (below) | `shell exec` with fixed commands | yes |
+| `git_push` | Pushes the branch that is checked out or one tag, after the user saw the commits (below). A tag is refused while somebody else holds the `release` of the repository; `thread` names the thread it belongs to (section 7) | `shell exec` with fixed commands | yes |
 | `git_pull` | Fetches, and moves the branch forward when that needs no merge (below) | `shell exec` with fixed commands | yes |
 | `branch_land` | Moves the base of a thread's branch forward to that branch, after the user saw the commits, and ends the thread (section 7) | `shell exec` with fixed commands | yes |
-| `tag_add` | Makes a tag with a message; none is ever moved | `shell exec` with a fixed command | yes |
+| `tag_add` | Makes a tag with a message; none is ever moved. Refused while somebody else holds the `release` of the repository, as for a push | `shell exec` with a fixed command | yes |
 | `ask_user` | Opens the form with up to four questions, each with options, what speaks for and against them, and the advice (below) | none | yes |
 | `wake_after` | Schedules a one-shot automatic wake-up (1 to 120 minutes) or cancels the pending one, one for the space and one for each open thread, persisted in `followup.json` outside the repository (section 7) | the space's state folder | yes |
-| `goal_status` | Opens a thread for a multi-step goal, says what remains (`active`) and which threads come before it (`after`), parks it, or ends it (`done`, `dropped`), persisted in `threads.json` outside the repository (section 7) | the space's state folder | yes |
+| `goal_status` | Opens a thread for a multi-step goal, says what remains (`active`) and which threads come before it (`after`), parks it, or ends it (`done`, `dropped`), and gives it locks of its own (`locks`, `newLock`), persisted in `threads.json` outside the repository (section 7) | the space's state folder | yes |
 
 ### Questions of the commander (asked, 2026-12-26)
 
@@ -503,11 +503,11 @@ form (five minutes). Each has its own time. Once one is on, such a question is a
 
 | Point | Rule |
 |---|---|
-| What is agreed to | The questions of plain code, a push and a tag included (owner's decision of 2026-12-26), except the one after too many failures and a landing that no debugger passed exactly as it is. |
+| What is agreed to | The questions of plain code, a push and a tag included (owner's decision of 2026-12-26), except the one after too many failures, a landing that no debugger passed exactly as it is, and taking over a lock. |
 | Which button | "Yes", never "Always allow" or "Allow this session". With changes that are not committed "Leave them", which commits nothing. The newest conversation when one is to be read. A question without a button known to agree, as one of a plugin can be, waits (`agreesAt`). One that a plugin asks by itself with Yes and No is answered with "Yes" as well (owner's decision of 2026-12-27), although the phone cannot answer it (below): the switch is the user's own word for all of them. |
 | The form | What the user filled in, and the recommended option where nothing is. Without a recommendation it stays "no answer: take this for no permission". |
 | At once | The time of the confirmations can be 0 (asked, 2026-12-29). `src/ui/run.ts` then answers before the window, the status of the terminal and the phone hear of the question (`agreeAtOnce`), and the conversation has a plain line instead of a yellow one. The form cannot do that: nobody could ever answer the commander. |
-| What waits all the same | Whether the work goes on after too many failures (owner's decision of 2026-12-26): nothing else stops agents that fail again and again. It is known by its title (`FAILURES`). So does a landing (section 7), unless a debugger passed exactly the commits that would land (owner's decision of 2026-12-30): the question then has the title `LANDING_PASSED` and otherwise `LANDING`. Because `agreesAt` decides by the title, this holds for the countdown, for "at once" and for what the phone is told alike. A confirmation of the window itself (`/new`, `/resume`, `/stop`), and a form that was put aside or is covered. |
+| What waits all the same | Whether the work goes on after too many failures (owner's decision of 2026-12-26): nothing else stops agents that fail again and again. It is known by its title (`FAILURES`). So does a landing (section 7), unless a debugger passed exactly the commits that would land (owner's decision of 2026-12-30): the question then has the title `LANDING_PASSED` and otherwise `LANDING`. And so does taking over a lock (`TAKING_OVER`, section 7). Because `agreesAt` decides by the title, this holds for the countdown, for "at once" and for what the phone is told alike. A confirmation of the window itself (`/new`, `/resume`, `/stop`), and a form that was put aside or is covered. |
 | The time | It is shown above the buttons. Any key and the mouse start it anew. Only what is on top counts, and each question has its own time. A computer that slept goes on where it was: at most five seconds count between two looks. |
 | What stays refused | Everything that nobody can allow. No question is left out or changed by this; only the answer comes from elsewhere. |
 | Afterwards | The conversation says "without you, after ..." for a question. The message of the form begins with `[note of dgrm`, so that the commander knows it too; it does not count as a word of the user, who alone clears the failures in a row and the panes that may not be read. |
@@ -895,7 +895,7 @@ and `src/threads.ts`, persisted in `followup.json` and `threads.json` next to th
 | Restart and cleanup | Persisted across an update restart (`renewed = true`: a due wake fires on resume). On a cold start (`renewed = false`), an already-expired wake is dropped with a notice without waking the model; a future wake stays scheduled. `/stop`, `/new` and `/resume` clear every wake-up and park the open threads (below). |
 | `goal_status` | Says how a goal stands: `active` (with a short summary), `parked`, `done` or `dropped`, surfaced in `space_status`. Checked once on `agent_settled` (zero periodic LLM polling): if a thread is still open while no agent is working, no `ask_user` form is open, no `wake_after` is scheduled, and the commander is not halted, plain code sends one `[note of dgrm, not a message of the user]` reminder for all open threads. Re-arms after user input, agent news, a fired wake, or a dispatch (`agent_start`/`agent_send`/`agent_reopen`). |
 
-### Threads: several goals side by side (asked, 2026-12-30; the first four of five steps are built)
+### Threads: several goals side by side (asked, 2026-12-30)
 
 Only one goal and one wake-up were kept per space, so a second one silently replaced the first. Now each independent goal is a **thread**: a
 record in `threads.json`, written by the commander of the space alone. It is no process and starts nothing.
@@ -947,12 +947,31 @@ Two agents could use the same simulator and nobody noticed. Now a device belongs
 | In use | The call or the start is refused at once and names the holder. Nobody waits inside of a run, so run locks cannot form a circle. An agent is refused before the commander is asked about its call, and takes the device after the yes, so one that waits for an answer holds none. |
 | Runs of the user | The device is noted, and nothing is refused. So two can have one device then. |
 | A word to an agent at work | It only adds locks. When it cannot be sent, the agent keeps what it had. An instruction to one at rest replaces them, and the answer names those it lost. One that comes to rest while the word is on its way keeps its locks when they are still free; else nothing is sent. |
-| Taking | Look, write it down, look again; when somebody else is there, take it back, wait 50 to 200 ms and try again, three times. Both write before they look, so never do both get it. The commander writes `claiming` (its process) into `task.json` until the instruction is written; the folder of a writer is claimed the same way. Only then is a resting agent closed to make room. |
+| Taking | Look, write it down, look again; when somebody else is there, take it back, wait 50 to 200 ms and try again, three times. Both write before they look, so never do both get it. The commander writes `claiming` (its process) into `task.json`: for a further instruction until that is written, for a start and for opening again until the agent took it or did not come up. The folder of a writer is claimed the same way. Only then is a resting agent closed to make room. |
 | A commander that dies | Its claim counts only while its process runs. Without a written instruction no pi was started, so the task is gone at once then; it is told as news only after a minute. With one a pi may still come up, so device and folder stay taken for a minute from the instruction on, unless it comes. A task without `claiming`, as an older version writes it, counts for a minute as well. |
 | Whole computer | Commanders with another `XDG_STATE_HOME` note their state folder in `~/.local/state/dogr-pi-commander/roots/`, one file each. Every look reads all of them. An entry whose folder is gone does no harm. |
 | Not covered | What the user does by hand, other users, agents of a `dgrm` before this version, and an agent that uses a device in the shell which nobody declared. A process that an agent left running goes on after its lock ended. |
 
-Not built yet: locks for names that agents share, and locks of a whole thread.
+### Named locks, and locks of a thread (asked, 2026-12-30)
+
+More than devices can be there only once: a server for tests, a login, a release. Plain code cannot see their use, so the commander declares
+them. A lock that nobody declares does not exist. They build on the locks of devices above, in the same files and with the same steps.
+
+| Point | Rule |
+|---|---|
+| Names | `device:<id>`; `release` for version and tags of the repository where the work is, `release:<path>` for that of a submodule; anything else is a name of the project from `a-z`, `0-9` and `-`, at most 40 characters. |
+| List of a project | One file for each name in `~/.local/state/dogr-pi-commander/projects/<project>/locks/`, with what it protects. It is created with `wx` and never changed, so two commanders can add the same one. An unknown name is refused with the known ones; `newLock` says what it protects and adds it. `space_status` lists them. |
+| Project | The outermost repository: everything up to the first `/.git` before `/modules/` in the path of the git data. So its submodules, nested ones and worktrees of them share the list. A submodule with a real `.git` folder is a project of its own, and so is a folder without git. |
+| For a run | `locks` of `agent_start`, `agent_send` and `agent_reopen`, held until the agent rests, like a device. Others of the same thread are kept out as well. |
+| For a thread | `locks` of `goal_status` with `active`: all that the thread has from then on, `["none"]` for nothing. It is held while the thread is open **or parked** and keeps out everybody but its own agents. No devices. All new ones are taken or none. It is not given back, and the thread does not end, while an agent of it works. |
+| Record | `locks` of a thread in `threads.json`, with `claiming` until it is known that nobody claimed the same at that moment. `commander` there is the process that wrote the file. |
+| In use | The call is refused and names the holder and who else waits. The goal itself is recorded all the same. The thread, when there is one, notes `waits`; without one the commander looks again later (`wake_after`). There is no queue: whoever asks first gets it. |
+| Waiting | Every 5 seconds the watch looks at the locks that open threads wait for, those held within the space included. One line wakes the model when all of them are free, and the thread waits no more; the lock is not taken by that. A call that ends, parks or lands a thread says it in its answer instead. A thread that only waits brings no reminder. Parking ends the waiting. Opened cold, a commander is told without a turn. |
+| Left behind | A lock of a thread that is parked, or whose commander is closed, is never cleared by itself: something half done may stand there. When none of its agents works, `goal_status` with `locks` can take it over after a yes of the user. This question always waits for the user (owner's decision of 2026-12-30). A thread that waits is told once when it comes to that. An agent cannot take over by itself; its thread does. |
+| Taking over | After the yes everything is looked at again: when the thread was opened or its commander came back, nothing is taken. The new holder writes `over` into its own file, which makes the old claim void for every reader. The first commander removes its claim within seconds and tells its model; then the entry goes, too. A thread that is taken up again waits until a taking over that is under way is decided, 2 seconds at most. |
+| Circles | Only what is held while nobody works can form one: locks of threads, with `after`. The watch follows who waits for whom through all spaces and tells each commander in the circle once. It names the thread that began to wait last as the one to give way, the same one to all. Nothing is taken away by itself. |
+| Release | `tag_add` and `git_push` with a tag are refused while somebody else holds the `release` of that repository, a working agent included; `thread` names the thread to which the tag belongs. Asked again after the yes to a push. When nobody holds it, nothing changes. |
+| Not covered | What nobody declared, other users, and commanders before this version: they do not see these locks, and one that opens the space afterwards removes them from `threads.json`. |
 
 ## 8. Safety (proposed)
 
