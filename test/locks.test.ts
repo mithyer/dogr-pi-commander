@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { type ChildProcess, spawn } from "node:child_process";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -253,4 +253,127 @@ test("roots: commanders with different state folders see each other, and several
   assert.ok(!existsSync(folder.path));
   mkdirSync(tasksPlace(usual, "third"), { recursive: true });
   assert.deepEqual(spacePlaces(two!, tasksPlace(two!, "space")), [tasksPlace(usual, "third")]);
+});
+
+test("booting: a commander that dies after starting pi still keeps the device and folder while pi comes up", async (t) => {
+  const r = crewRig(t);
+  const slowPi = join(r.dir, "slow-pi.mjs");
+  writeFileSync(
+    slowPi,
+    `#!${process.execPath}
+import { setTimeout as wait } from "node:timers/promises";
+import { TaskFolder } from ${JSON.stringify(new URL("../src/tasks.ts", import.meta.url).href)};
+const folder = new TaskFolder(process.env.DOGR_COMMANDER_TASK);
+await wait(500);
+folder.note({ kind: "started", pid: process.pid, at: Date.now() });
+folder.note({ kind: "took", order: 0, at: Date.now() });
+folder.note({ kind: "busy", by: "commander" });
+setInterval(() => {}, 1000);
+`,
+    { mode: 0o755 },
+  );
+  r.env.DOGR_PI = slowPi;
+  const mine = await commanderIn(r, "t1");
+  const theirs = await commanderIn(r, "t4");
+  const starting = theirs.start("work", { role: "coder", locks: [PHONE] });
+  const folder = new TaskFolder(join(theirs.place, "c1"));
+  try {
+    await until(() => existsSync(join(folder.path, "task.json")) && Boolean(folder.task().terminal));
+    // Simulate the first commander dying while the already-spawned pi is still starting.
+    const task = folder.task();
+    if (task.claiming) folder.save({ ...task, claiming: { ...task.claiming, pid: NOBODY } });
+    assert.equal(folder.notes().length, 0, "pi has not written started yet");
+    assert.equal(holderOf([PHONE], { env: mine.env, place: mine.place })?.task, "c1");
+    assert.equal(neighbors(mine.env, mine.scope.key).length, 1);
+    await assert.rejects(mine.start("work", { role: "coder", locks: [PHONE] }), /emulator-5554 is in use by c1/);
+  } finally {
+    await starting.catch(() => undefined);
+  }
+});
+
+test("marked gone: a still-running agent cannot treat its old declared lock as held once others do not", async (t) => {
+  const env = { HOME: home(t) };
+  const place = tasksPlace(env, "one");
+  const first = working(env, "one", { locks: [PHONE] });
+  // Marked gone (for example after end or start timed out) while its pi process still runs.
+  first.markSeen({ notes: first.notes().length, gone: true });
+  const second = working(env, "one", { locks: [PHONE] });
+  assert.equal(holderOf([PHONE], { env, place, self: second.path }), undefined);
+  const devices = new Devices(first, env);
+  assert.match(devices.trouble([PHONE]) ?? "", /in use by c2/);
+  assert.match((await devices.take([PHONE])) ?? "", /in use by c2/);
+  // Once the other agent rests, this agent takes the device in using.json so others see it.
+  second.note({ kind: "rest", why: "report", at: Date.now() });
+  assert.equal(await devices.take([PHONE]), undefined);
+  assert.equal(holderOf([PHONE], { env, place, self: second.path })?.task, "c1");
+});
+
+test("send: an agent that comes to rest before the claim does not keep the locks of its finished run", async (t) => {
+  const r = crewRig(t);
+  const { crew, place, env, start } = await commanderIn(r, "t1");
+  await start("work", { role: "coder", locks: [PHONE] });
+  await start("work", { role: "planner" });
+  const coder = new TaskFolder(join(place, "c1"));
+  const planner = new TaskFolder(join(place, "p1"));
+
+  // The user lets it go on while a report is owed, so its declared lock counts until that run rests.
+  coder.note({ kind: "rest", why: "stopped", at: Date.now() });
+  coder.note({ kind: "busy", by: "user" });
+  let rested = false;
+  await crew.send("c1", "no device needed", {
+    needs: {
+      locks: [],
+      others: async () => {
+        if (!rested) {
+          rested = true;
+          coder.note({ kind: "rest", why: "unreported", at: Date.now() });
+          planner.use({ pid: process.pid, at: Date.now(), devices: ["emulator-5554"] });
+        }
+        return undefined;
+      },
+    },
+  });
+  assert.deepEqual(coder.task().locks, []);
+  assert.equal(holderOf([PHONE], { env, place, self: planner.path }), undefined);
+  assert.equal(holderOf([PHONE], { env, place, self: coder.path })?.task, "p1");
+});
+
+test("steered: an agent that comes to rest while a word to it is on its way keeps its locks, or nothing is sent", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope, place, env, start } = await commanderIn(r, "t1");
+  await start("work", { role: "coder", locks: [PHONE] });
+  await start("work");
+  const coder = new TaskFolder(join(place, "c1"));
+  const planner = new TaskFolder(join(place, "p1"));
+  /** Whether the other agent takes the device at that moment. */
+  let taken = false;
+  // Git is asked for the instruction, after the look at whether the agent works.
+  scope.uncommitted = async () => {
+    coder.note({ kind: "rest", why: "stopped", at: Date.now() });
+    if (taken) planner.use({ pid: process.pid, at: Date.now(), devices: ["emulator-5554"] });
+    return [];
+  };
+  const more = coder.orders().length;
+  assert.deepEqual(await crew.send("c1", "work"), { held: [PHONE], dropped: [] });
+  assert.equal(holderOf([PHONE], { env, place, self: planner.path })?.task, "c1");
+  await until(() => coder.notes().at(-1)?.kind === "busy");
+  taken = true;
+  await assert.rejects(crew.send("c1", "work"), /in use by p1/);
+  assert.equal(coder.orders().length, more + 1);
+  // Now it is known to rest, so the instruction goes without the device, and that is said.
+  assert.deepEqual(await crew.send("c1", "work"), { held: [], dropped: [PHONE] });
+});
+
+test("booting: the minute counts from the instruction, however long the commander waited before it", (t) => {
+  const env = { HOME: home(t) };
+  const place = tasksPlace(env, "one");
+  const old = Date.now() - 5 * 60_000;
+  const more = { since: old, locks: [PHONE], claiming: { pid: NOBODY, at: old } };
+  const folder = TaskFolder.create(place, { role: "coder", title: "made-up", folder: "/made-up", models: [{ model: "a/b" }], ...more });
+  const held = () => holderOf([PHONE], { env, place }) !== undefined;
+  assert.ok(!held(), "no pi was started");
+  folder.order({ kind: "instruction", text: "work", at: Date.now() - 2 * 60_000 });
+  assert.ok(!held(), "it never came up");
+  folder.order({ kind: "instruction", text: "work", at: Date.now() });
+  assert.ok(held());
 });

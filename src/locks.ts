@@ -5,13 +5,13 @@
 // Two that want the same at the same moment both write before they look, so at least one of them sees the other.
 
 import { createHash } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
+import { mkdirSync, readFileSync, readdirSync, realpathSync, renameSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import type { Env } from "./backend.ts";
 import { processRuns } from "./processes.ts";
-import { type Note, type Order, type Task, TaskFolder, lastInstruction, owesReport, sinceOpened, waits } from "./tasks.ts";
+import { type Note, type Order, type Task, TaskFolder, lastInstruction, nextOrder, owesReport, sinceOpened, waits } from "./tasks.ts";
 import { oneLine } from "./world.ts";
 
 /** What the name of a device begins with. */
@@ -146,7 +146,13 @@ function rootIn(file: string): string | undefined {
 export function spacePlaces(env: Env, place: string): string[] {
   const usual = usualState(env);
   const list = join(usual, ROOTS);
-  const noted = existsSync(list) ? readdirSync(list).flatMap((name) => (name.endsWith(".json") ? (rootIn(join(list, name)) ?? []) : [])) : [];
+  let entries: string[] = [];
+  try {
+    entries = readdirSync(list);
+  } catch {
+    // Nobody has another state folder.
+  }
+  const noted = entries.flatMap((name) => (name.endsWith(".json") ? (rootIn(join(list, name)) ?? []) : []));
   const states = new Set([dirname(place), usual, ...noted].map(real));
   return [...states].flatMap((state) => {
     try {
@@ -189,7 +195,7 @@ export const claimRuns = ({ claiming }: Pick<Task, "claiming">): boolean => clai
  * @param notes - its notes
  * @returns whether it is gone. One for which a commander claims something is not, also when it was closed before.
  */
-// TEST:locks.test.ts[phantom, closed agent], crew.test.ts[reopen]
+// TEST:locks.test.ts[phantom, booting, closed agent], crew.test.ts[reopen]
 export function isGone(folder: TaskFolder, task: Task, notes: Note[]): boolean {
   if (claimRuns(task)) return false;
   if (folder.seen().gone) return true;
@@ -204,9 +210,12 @@ export function isGone(folder: TaskFolder, task: Task, notes: Note[]): boolean {
   const reopened = notes.findLast((note) => note.kind === "reopened");
   // Notes without a start were written by hand or by a version that is long gone. They say nothing against the agent.
   if (!reopened && notes.length) return false;
-  // Whoever started it died before its pi was up.
-  if (task.claiming && !now.length) return true;
-  return Date.now() - (reopened?.at ?? task.since) > COMING_UP;
+  // Once the instruction is written a pi may be coming up, also when the commander that started it died since. The minute counts from the
+  // instruction: before it the commander can have waited long, for a claim or for an agent that it closed.
+  const waiting = folder.orders().slice(nextOrder(notes)).findLast((order) => order.kind === "instruction");
+  // Without one, whoever claimed this died before it started a pi.
+  if (task.claiming && !now.length && !waiting) return true;
+  return Date.now() - Math.max(reopened?.at ?? task.since, waiting?.at ?? 0) > COMING_UP;
 }
 
 /**
@@ -413,11 +422,18 @@ export class Devices {
     if (this.#held.length || this.#folder.using()?.devices.length) this.#write([]);
   }
 
-  /** Finds the locks among some that the agent does not hold yet. What is still being claimed for it by its commander does not count. */
+  /**
+   * Finds the locks among some that the agent does not hold yet. What was declared for it counts only while others see it as held: not
+   * while its commander still claims it, and not once the agent is marked as gone although its process runs. Then the device has to be
+   * taken like any other, which writes it down.
+   */
+  // TEST:locks.test.ts[marked gone]
   #missing(devices: string[]): string[] {
-    const { locks = [], claiming } = this.#folder.task();
-    const held = claiming ? this.#held : [...this.#held, ...locks];
-    return devices.filter((each) => !held.includes(each));
+    const missing = devices.filter((each) => !this.#held.includes(each));
+    if (!missing.length) return missing;
+    const task = this.#folder.task();
+    if (!task.locks?.length || task.claiming || !locksCount(this.#folder, task)) return missing;
+    return missing.filter((each) => !task.locks!.includes(each));
   }
 
   /** Writes down what the agent holds from now on. */

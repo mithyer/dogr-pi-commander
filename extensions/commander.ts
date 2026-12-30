@@ -778,6 +778,10 @@ export default function commander(pi: ExtensionAPI): void {
   /** Tells the commander what an agent has to itself now. */
   const lockLine = (locks: string[]): string[] => (locks.length ? [`It holds ${locks.join(", ")} until it comes to rest.`] : []);
 
+  /** Tells the commander what an agent that had come to rest does not have any more, because it may believe that the agent still worked. */
+  const lostLine = (locks: string[]): string[] =>
+    locks.length ? [`It had come to rest and does not hold ${locks.join(", ")} any more. If it needs that for this, send the same again with locks.`] : [];
+
   /** The files shared by two threads that the model was told of. Only in memory: a new commander says it once more. */
   const toldShared = new Set<string>();
 
@@ -2440,14 +2444,14 @@ export default function commander(pi: ExtensionAPI): void {
       if (held) return `Not sent: ${held}`;
       const others = othersFor(crew, ctx, agent);
       const models = others && "models" in others ? others : undefined;
-      await crew.send(params.task, params.instruction, { gist: params.gist, title: params.title?.trim() || undefined, thread: meant, plan, others: models, needs: { locks: needed, others: othersIn(scope, agent.folder) } });
+      const { held: has, dropped } = await crew.send(params.task, params.instruction, { gist: params.gist, title: params.title?.trim() || undefined, thread: meant, plan, others: models, needs: { locks: needed, others: othersIn(scope, agent.folder) } });
       if (joins) await claimPlace(parts, meant, agent);
       toAnswer.delete(params.task);
       waitingUser.delete(params.task);
       wentOn();
       goalReminded = false;
       const goes = models ? ` The user set other models meanwhile: from this instruction on it uses ${models.models[0]!.model}.` : "";
-      const reads = [...lockLine(needed), ...modeLine(plan)].map((line) => ` ${line}`).join("");
+      const reads = [...lockLine(has), ...lostLine(dropped), ...modeLine(plan)].map((line) => ` ${line}`).join("");
       return `Sent to ${params.task}.${others && "stays" in others ? ` ${others.stays}` : goes}${reads} End your turn now; you are woken when it needs you.`;
     },
     ["title", "thread", "locks"],

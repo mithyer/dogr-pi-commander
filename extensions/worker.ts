@@ -465,12 +465,13 @@ export default function worker(pi: ExtensionAPI): void {
 
   pi.on("session_shutdown", async (event) => {
     clearInterval(timer);
+    // Also before another conversation: a call that still waits for a device must not take it after that one has begun.
+    using.release();
     if (event.reason !== "quit") return;
     // A run that is cut off here has changed what it has changed.
     lookAfter();
     // pi has stopped the run before it says this, so nothing is written to the conversation any more.
     folder.keepSessions();
-    using.release();
     folder.note({ kind: "ended" });
   });
 

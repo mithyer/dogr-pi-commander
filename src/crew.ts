@@ -809,33 +809,48 @@ export class Crew {
    * @param more - what goes with it: `gist` says the same in one sentence for the user, `title` is a new name for its task when this is
    *   another piece of work, `thread` the thread it belongs to, `plan` how a check of a plan may work, and `others` has the models it uses from this instruction on and what the user set for them, when that is
    *   not what it has. `needs` are its locks and how to look for other commanders. An agent at work keeps the locks it has and gets these as well
+   * @returns the locks it has now, and those of its last instruction that it has no more, because it had come to rest
+   * @throws Error when the agent is gone, when somebody else changes its folder or has one of the locks. An agent that came to rest while
+   *   this was on its way does not lose its locks unnoticed: they are claimed anew, and when somebody has them by now nothing is sent
    */
-  // TEST:crew.test.ts[news, one writer, review], extension.test.ts[reuse, presets]
-  async send(id: string, instruction: string, more: { gist?: string; title?: string; thread?: string; plan?: PlanMode; others?: { models: Choice[]; set: Choice[] }; needs?: Needs } = {}): Promise<void> {
+  // TEST:crew.test.ts[news, one writer, review], extension.test.ts[reuse, presets], locks.test.ts[send, steered]
+  async send(id: string, instruction: string, more: { gist?: string; title?: string; thread?: string; plan?: PlanMode; others?: { models: Choice[]; set: Choice[] }; needs?: Needs } = {}): Promise<{ held: string[]; dropped: string[] }> {
     const { gist, title, thread, plan, others, needs } = more;
     this.canSend(id);
     const folder = this.#here(id);
     if (holdsIn(plan)) this.oneWriter(folder.task().folder, id);
+    /** Whether it is in a run of the commander, into which this is steered. */
+    const inRun = () => onInstruction(folder.notes(), folder.orders());
+    // Before the first wait: this is what the commander goes by.
+    const joined = inRun();
     const brief = await this.#brief(folder.task(), instruction, thread, plan);
     const before = folder.task();
     const { role, planCheck, locks: had = [], folder: place } = before;
     const holds = holdsIn(plan);
     const writes = !onlyReads({ role, ...(planCheck ? { planCheck } : {}), ...holds });
-    /** Whether it is in a run of the commander, into which this is steered. */
-    const inRun = () => onInstruction(folder.notes(), folder.orders());
-    const joined = inRun();
-    const kept = locksCount(folder, before) ? had : [];
-    const locks = [...new Set([...kept, ...(needs?.locks ?? [])])];
+    /** What it needs as things stand: a run of the user that goes on with an instruction has the old locks only until it ends. */
+    const needed = () => [...new Set([...(joined || locksCount(folder, before) ? had : []), ...(needs?.locks ?? [])])];
+    let locks = needed();
+    /** Whether they are written down. From then on they stay as they are, because others see them. */
+    let written = false;
     noteRoot(this.#parts.env, this.#place);
     await claim({
       look: () => {
         // It may come to rest before the claim is written. Then what it had could be somebody else's by now, the folder as well.
         const steered = joined && inRun();
-        const wanted = steered ? locks.filter((lock) => !kept.includes(lock)) : locks;
+        if (!written) locks = needed();
+        const wanted = steered ? locks.filter((lock) => !had.includes(lock)) : locks;
         return this.#inTheWay(wanted, writes && !steered ? { folder: place, others: needs?.others } : undefined, folder);
       },
-      take: () => folder.save({ ...before, locks, claiming: claimNow(holds) }),
-      giveBack: () => folder.save(before),
+      take: () => {
+        locks = needed();
+        folder.save({ ...before, locks, claiming: claimNow(holds) });
+        written = true;
+      },
+      giveBack: () => {
+        folder.save(before);
+        written = false;
+      },
     });
     try {
       const { claiming } = folder.task();
@@ -847,6 +862,7 @@ export class Crew {
       throw error;
     }
     unclaim(folder);
+    return { held: locks, dropped: had.filter((lock) => !locks.includes(lock)) };
   }
 
   /**

@@ -976,7 +976,7 @@ test("locks: a device of an agent of another commander is refused with its name 
   await assert.rejects(call("agent_send", { task: "p1", instruction: "more", locks }), /in use by p1/);
   await crew.send("p1", "report");
   await until(() => crew.list()[0]!.state === "report");
-  assert.match(await call("agent_send", { task: "p1", instruction: "report", locks }), /^Sent to p1\. It holds device:emulator-5554 until/);
+  assert.match(await call("agent_send", { task: "p1", instruction: "report", locks }), /^Sent to p1\. It holds device:other, device:emulator-5554 until/);
 });
 
 test("reopen: the user is asked about an agent the commander did not close, and not about one it did", async (t) => {
