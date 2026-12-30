@@ -4,6 +4,7 @@
 import { homedir } from "node:os";
 import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
+import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { keepCache, prepareRequests } from "../src/cache.ts";
@@ -14,14 +15,17 @@ import { FollowUp, MAX_WAKE_MINUTES, MAX_WAKE_STREAK, MIN_WAKE_MINUTES, formatTi
 import type { Undecided } from "../src/review.ts";
 import { overlap, within } from "../src/guard.ts";
 import { RENEWED_VAR, STOP_ALL, takeOver } from "../src/launch.ts";
-import { readLocks } from "../src/locks.ts";
+import {
+  type Holder, type KnownLock, NO_LOCK, Taken, addLock, circleOf, claim, describeHolder, holdersOf, isNamed, knownLocks, noteRoot, projectLock, projectOf, readLocks,
+  releaseLock, releaseOf, showLocks, takenFrom, waitersFor,
+} from "../src/locks.ts";
 import { type Near, around, nameSpace } from "../src/neighbors.ts";
 import { ANY, type Allowed, grantText } from "../src/grants.ts";
 import { HandedOn, installedPlugins, judgePlugin, listCall, pluginOf } from "../src/plugins.ts";
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
 import { purpose, purposeIn } from "../src/purpose.ts";
 import { ASK_PARAMETERS, ASK_USER, checkQuestions } from "../src/questions.ts";
-import { ALWAYS, FAILURES, LANDING, LANDING_PASSED, NO, NOT_READ, OURS, SESSION, type VERBS, YES, changeButtons, isAlone } from "../src/unattended.ts";
+import { ALWAYS, FAILURES, LANDING, LANDING_PASSED, NO, NOT_READ, OURS, SESSION, TAKING_OVER, type VERBS, YES, changeButtons, isAlone } from "../src/unattended.ts";
 import { PLAIN_NAME } from "../src/review.ts";
 import { isAntigravity } from "../src/antigravity.ts";
 import { PRESET_VAR, chosenPreset } from "../src/preset.ts";
@@ -64,6 +68,9 @@ const TOOLS = new Set([
   ...["worktree_add", "worktree_remove", "branch_add", "branch_switch", "review_skip", "pane_read"],
   ...["git_commit", "git_push", "git_pull", "tag_add", "branch_land", ASK_USER, "wake_after", "goal_status"],
 ]);
+
+/** The longest text about what a lock protects, in characters. Every commander of the project reads it. */
+const LONGEST_PROTECTS = 200;
 
 /** The longest message of a commit or tag. The user has to be able to read it. */
 const LONGEST_MESSAGE = 4_000;
@@ -111,6 +118,12 @@ const LONGEST_CALL = 4_000;
 
 /** How often the logs of the agents are looked at, in milliseconds. This reads small local files and calls no model. */
 const LOOK_EVERY = 1_000;
+
+/** How often the locks that threads wait for are looked at, in milliseconds. This reads the files of all commanders. */
+const LOCKS_EVERY = 5_000;
+
+/** How long a thread that is taken up again waits for somebody who is just taking over a lock of it, in milliseconds, and how often it looks. */
+const [DECIDED_WITHIN, DECIDED_LOOK] = [2_000, 100];
 
 /** How long the watch waits before it tries again to open a space that could not be opened, in milliseconds. */
 const OPEN_AGAIN_AFTER = 5_000;
@@ -415,6 +428,12 @@ function nextUp(threads: Threads, { id, state }: Thread): string {
   ].join("");
 }
 
+/** Writes the locks of a thread as a call names them. */
+const locksOf = ({ locks = [] }: Pick<Thread, "locks">): string => showLocks(locks.map(({ lock }) => lock));
+
+/** Tells whether a thread only waits for a lock: nothing was said about it on which the commander has to act. */
+const onlyWaits = ({ waits }: Pick<Thread, "waits">): boolean => waits !== undefined && !waits.told;
+
 /** Writes in one line where threads write; no line before the first of them has an agent that does. */
 function placesText(threads: Thread[]): string[] {
   const known = threads.flatMap(({ id, places = [] }): [string, string[]][] =>
@@ -434,9 +453,15 @@ function placesText(threads: Thread[]): string[] {
 export function describeThreads(open: (Thread & { standing: Standing; agents: string[] })[], parked: Thread[]): string[] {
   const [only] = open;
   return [
-    ...(open.length === 1 ? [`Active goal: ${only!.goal} (thread ${only!.id}${only!.standing.startsWith("waits") ? `, ${only!.standing}` : ""})`] : []),
-    ...(open.length > 1 ? ["Open threads:", ...open.map(({ id, goal, standing, agents }) => JSON.stringify({ thread: id, goal, standing, ...(agents.length ? { agents } : {}) }))] : []),
-    ...(parked.length ? ["Parked threads, which nobody goes on with; goal_status takes one up again or ends it:", ...parked.map(({ id, goal }) => JSON.stringify({ thread: id, goal }))] : []),
+    ...(open.length === 1
+      ? [`Active goal: ${only!.goal} (thread ${only!.id}${only!.standing.startsWith("waits") ? `, ${only!.standing}` : ""}${only!.locks ? `, holds ${locksOf(only!)}` : ""})`]
+      : []),
+    ...(open.length > 1
+      ? ["Open threads:", ...open.map(({ id, goal, standing, agents, locks }) => JSON.stringify({ thread: id, goal, standing, ...(locks ? { holds: locksOf({ locks }) } : {}), ...(agents.length ? { agents } : {}) }))]
+      : []),
+    ...(parked.length
+      ? ["Parked threads, which nobody goes on with; goal_status takes one up again or ends it:", ...parked.map(({ id, goal, locks }) => JSON.stringify({ thread: id, goal, ...(locks ? { holds: locksOf({ locks }) } : {}) }))]
+      : []),
     ...(open.length + parked.length > 1 ? placesText([...open, ...parked]) : []),
   ];
 }
@@ -776,11 +801,270 @@ export default function commander(pi: ExtensionAPI): void {
   };
 
   /** Tells the commander what an agent has to itself now. */
-  const lockLine = (locks: string[]): string[] => (locks.length ? [`It holds ${locks.join(", ")} until it comes to rest.`] : []);
+  const lockLine = (locks: string[]): string[] => (locks.length ? [`It holds ${showLocks(locks)} until it comes to rest.`] : []);
 
   /** Tells the commander what an agent that had come to rest does not have any more, because it may believe that the agent still worked. */
   const lostLine = (locks: string[]): string[] =>
-    locks.length ? [`It had come to rest and does not hold ${locks.join(", ")} any more. If it needs that for this, send the same again with locks.`] : [];
+    locks.length ? [`It had come to rest and does not hold ${showLocks(locks)} any more. If it needs that for this, send the same again with locks.`] : [];
+
+  /** Finds the project of the commander, which has the names of locks. A folder without git is a project of its own. */
+  const projectAt = async (scope: SpaceScope, home: string): Promise<string> => projectOf((await scope.repository(home))?.data ?? home);
+
+  /** Writes a name of the project with what it protects. */
+  const knownText = ({ name, protects }: KnownLock): string => `${name}${protects ? ` (${JSON.stringify(protects)})` : ""}`;
+
+  /**
+   * Makes the full names of the locks in a call. A name that the project does not know is refused with those that it knows, because the same
+   * thing under two names is not protected.
+   *
+   * @param parts - the space
+   * @param params - `locks` as the call has them, and `newLock`, which says what a new name protects
+   * @param home - the folder of the commander
+   * @param folder - the folder of the work, whose repository `release` means
+   * @returns the full names
+   */
+  // TEST:thread-locks.test.ts[a name]
+  const lockNames = async ({ scope }: Parts, params: { locks?: unknown; newLock?: string }, home: string, folder = home): Promise<string[]> => {
+    const names = readLocks(params.locks);
+    const named = names.filter(isNamed);
+    const project = named.length ? await projectAt(scope, home) : "";
+    if (named.length) {
+      const known = knownLocks(process.env, project);
+      const fresh = named.filter((name) => !known.some((each) => each.name === name));
+      const protects = oneLine(params.newLock ?? "");
+      if (fresh.length && !protects) {
+        const there = known.length ? `Known: ${known.map(knownText).join(", ")}.` : "It has none yet.";
+        throw new Error(
+          `This project has no lock named ${fresh.join(", ")}. ${there} Take one of these when it is about the same thing. Otherwise call this again and say in ` +
+            "newLock what the new name protects: every commander in this project sees it from then on.",
+        );
+      }
+      for (const name of fresh) addLock(process.env, project, name, protects.slice(0, LONGEST_PROTECTS), scope.key);
+    }
+    const full: string[] = [];
+    for (const name of names) {
+      const path = releaseOf(name);
+      if (path === undefined) full.push(isNamed(name) ? projectLock(project, name) : name);
+      else {
+        const place = path ? (await scope.submodules(home)).find((each) => each.path === path)?.folder : folder;
+        const data = place && (await scope.repository(place))?.data;
+        if (!data) throw new Error(path ? `No submodule ${JSON.stringify(path)} is checked out in your folder.` : `${folder} is in no git repository, so there is no release to lock.`);
+        full.push(releaseLock(data));
+      }
+    }
+    return [...new Set(full)];
+  };
+
+  /** From where a thread of this space looks at the locks. */
+  const lookerFor = (scope: SpaceScope, thread: string | undefined) => ({ env: process.env, place: tasksPlace(process.env, scope.key), thread });
+
+  /**
+   * Looks how it stands with the locks that open threads wait for, and remembers what is told. Each thing is told once for as long as it stays
+   * as it is. A thread whose locks are free does not wait any more.
+   *
+   * @param parts - the space with its threads
+   * @param only - the one thread to look at; left out, all of them
+   * @returns what is new, each with the words for the model
+   */
+  // TEST:thread-locks.test.ts[another commander, left behind, a circle]
+  const waitNews = ({ scope, threads }: Parts, only?: string): { thread: Thread; locks: string; free: boolean; text: string }[] =>
+    threads.open.flatMap((thread): { thread: Thread; locks: string; free: boolean; text: string }[] => {
+      if (!thread.waits || (only !== undefined && thread.id !== only)) return [];
+      const { locks, told = [] } = thread.waits;
+      const looker = lookerFor(scope, thread.id);
+      const who = nameThreads([thread]);
+      const names = showLocks(locks);
+      const holders = holdersOf(locks, looker);
+      if (!holders.length) {
+        const others = waitersFor(locks, looker);
+        threads.wait(thread.id, []);
+        const more = others.length ? ` Others wait for it as well: ${others.join(", ")}.` : "";
+        return [{ thread, locks: names, free: true, text: `${names} is free now, and thread ${who} waited for it: name it in locks again.${more}` }];
+      }
+      const left = holders.every(({ claim }) => claim?.left);
+      const circle = circleOf(looker);
+      const now = [...(left ? (["left"] as const) : []), ...(circle ? (["circle"] as const) : [])];
+      if (now.join() !== told.join()) threads.wait(thread.id, locks, now);
+      const news = [
+        ...(left && !told.includes("left")
+          ? [`Nobody goes on with what thread ${who} waits for: ${holders.map(describeHolder).join(" ")} goal_status, state "active", thread "${thread.id}" with locks can take it over; the program asks the user.`]
+          : []),
+        ...(circle && !told.includes("circle")
+          ? [`These threads wait for each other, so none of them can go on: ${circle.way}. ${circle.gives} began to wait last and should give way: its commander gives its locks back (goal_status with locks ["${NO_LOCK}"]) or parks and lets them be taken over.`]
+          : []),
+      ];
+      return news.length ? [{ thread, locks: names, free: false, text: news.join(" ") }] : [];
+    });
+
+  /** Says what an end, a rest or a landing means for the threads that waited for a lock; each sentence with a space in front. */
+  const waitText = (parts: Parts): string => waitNews(parts).map(({ text }) => ` ${text}`).join("");
+
+  /**
+   * Has a thread wait for locks that somebody else has.
+   *
+   * @param parts - the space with its threads
+   * @param id - the thread, if any
+   * @param locks - the full names of what it was refused
+   * @returns who else waits, and what happens next
+   */
+  // TEST:thread-locks.test.ts[a thread]
+  const waitFor = (parts: Parts, id: string | undefined, locks: string[]): string => {
+    const others = waitersFor(locks, lookerFor(parts.scope, id));
+    const also = others.length ? ` Also waiting for it: ${others.join(", ")}.` : "";
+    if (!parts.threads.wait(id, locks)) return `${also} Do something else meanwhile, or look again later (wake_after).`;
+    const [news] = waitNews(parts, id);
+    return `${also} ${news ? news.text : `${id} waits for it: you are woken when it is free. Do something else meanwhile.`}`;
+  };
+
+  /**
+   * Does a step that needs locks for an agent. When somebody has one of them the thread waits for it from then on.
+   *
+   * @param parts - the space with its threads
+   * @param id - the thread of the instruction, if any
+   * @param locks - the full names
+   * @param step - the step
+   * @param task - the task of the agent, when it is there already
+   * @returns what the step returns
+   */
+  // TEST:thread-locks.test.ts[a thread]
+  const orWait = async <T>(parts: Parts, id: string | undefined, locks: string[], step: () => T | Promise<T>, task?: string): Promise<T> => {
+    try {
+      return await step();
+    } catch (error) {
+      if (!(error instanceof Taken)) throw error;
+      const looker = lookerFor(parts.scope, id);
+      const held = holdersOf(locks, { ...looker, ...(task ? { self: join(looker.place, task) } : {}) });
+      // It was the folder, or whoever claimed the lock at the same moment gave it back.
+      if (!held.length) throw error;
+      throw new Error(`${error.message}${waitFor(parts, id, locks)}`);
+    }
+  };
+
+  /** Ends the waiting of a thread whose agent got what it waited for. */
+  const gotLocks = ({ threads }: Parts, id: string | undefined, locks: string[]): void => {
+    if (threads.find(id)?.waits?.locks.every((lock) => locks.includes(lock))) threads.wait(id, []);
+  };
+
+  /**
+   * Removes the locks that others took over from threads of this space.
+   *
+   * @param parts - the space with its threads
+   * @returns a sentence for each
+   */
+  // TEST:thread-locks.test.ts[taking over]
+  const lostLocks = ({ scope, threads }: Parts): string[] => {
+    if (![...threads.open, ...threads.parked].some(({ locks }) => locks)) return [];
+    const { env, place } = lookerFor(scope, undefined);
+    return takenFrom(env, place).flatMap(({ thread, lock, at, by, space, claiming }) => {
+      if (claiming || !threads.loseLock(thread, lock, at)) return [];
+      const whose = space === undefined ? "" : ` of another commander (space ${JSON.stringify(oneLine(space))})`;
+      return [`${thread} does not hold ${showLocks([lock])} any more: with the yes of the user thread ${by}${whose} took it over.`];
+    });
+  };
+
+  /** Waits until nobody is just taking over a lock of this space, so that a thread that is taken up again knows what it has. */
+  // TEST:thread-locks.test.ts[taking over]
+  const decided = async (scope: SpaceScope): Promise<void> => {
+    const { env, place } = lookerFor(scope, undefined);
+    for (const end = Date.now() + DECIDED_WITHIN; Date.now() < end; await wait(DECIDED_LOOK)) {
+      if (!takenFrom(env, place).some(({ claiming }) => claiming)) return;
+    }
+  };
+
+  /**
+   * Gives a thread the locks that it wants from now on, all that are new or none, and gives back the others.
+   *
+   * @param parts - the space with its agents and threads
+   * @param id - the thread, which is open
+   * @param locks - the full names of all that it is to have
+   * @param ask - asks the user
+   * @returns what the model is told
+   * @throws Error when it would give back a lock while an agent of it works
+   */
+  // TEST:thread-locks.test.ts[a thread, taking over]
+  const holdLocks = async (parts: Parts, id: string, locks: string[], ask: Ask): Promise<string> => {
+    const { scope, crew, threads } = parts;
+    const has = (threads.find(id)?.locks ?? []).map(({ lock }) => lock);
+    const back = has.filter((lock) => !locks.includes(lock));
+    if (back.length) mayGiveBack(crew, id, showLocks(back));
+    const missing = locks.filter((lock) => !has.includes(lock));
+    const looker = { ...lookerFor(scope, id), whole: true };
+    const holders = holdersOf(missing, looker);
+    const nothing = `${id} did not get ${showLocks(missing)}${has.length ? ` and still has ${showLocks(has)}` : ""}.`;
+    if (holders.some(({ claim }) => !claim?.left)) return `${nothing} ${holders.map(describeHolder).join(" ")}${waitFor(parts, id, missing)}`;
+    if (holders.length) {
+      const text = [
+        ...holders.map(describeHolder),
+        "",
+        `Something may be half done there, such as a release. Let ${nameThreads([threads.find(id)!])} take over ${showLocks(missing)}? The other thread loses it and is told.`,
+      ];
+      const yes = await ask(TAKING_OVER, text.join("\n"));
+      if (threads.find(id)?.state !== "open") return `${nothing} ${id} is not open any more.`;
+      if (!yes) {
+        threads.wait(id, missing, ["left"]);
+        return `${nothing} The user does not want it taken over. Ask how to go on; you are told when it is free.`;
+      }
+    }
+    const claimOf = ({ lock, task, claim }: Holder) => `${claim?.place}\0${task}\0${lock}\0${claim?.at}`;
+    const agreed = new Set(holders.map(claimOf));
+    if (missing.length) {
+      noteRoot(process.env, looker.place);
+      try {
+        await claim({
+          look: () => {
+            // The other commander may have come back while the user was asked.
+            const other = holdersOf(missing, looker).find((each) => !each.claim?.left || !agreed.has(claimOf(each)));
+            return other && describeHolder(other);
+          },
+          take: () => threads.claimLocks(id, missing, holders.map(({ lock, task, claim }) => ({ place: claim!.place, thread: task, lock, at: claim!.at }))),
+          giveBack: () => threads.unclaimLocks(id),
+        });
+      } catch (error) {
+        if (!(error instanceof Taken)) throw error;
+        return `${nothing} ${error.message}${waitFor(parts, id, missing)}`;
+      }
+    }
+    threads.keepLocks(id, locks);
+    // Whoever says what it wants from now on does not wait for what it wanted before.
+    threads.wait(id, []);
+    return [
+      ...(locks.length ? [`${id} holds ${showLocks(locks)} until it gives that back or is over, also while it is parked.`] : [`${id} holds no lock.`]),
+      ...(holders.length ? [`Taken over: ${holders.map(({ lock, task, space }) => `${showLocks([lock])} from ${task}${space === undefined ? "" : ` of the space ${JSON.stringify(oneLine(space))}`}`).join(", ")}. Look first what was left half done there.`] : []),
+      ...(back.length ? [`Given back: ${showLocks(back)}.`] : []),
+    ].join(" ");
+  };
+
+  /** Makes sure that no agent of a thread works on what the locks protect while they are given back. */
+  // TEST:thread-locks.test.ts[a thread]
+  const mayGiveBack = (crew: Crew, id: string, locks: string): void => {
+    const working = crew.list().filter((agent) => agent.thread === id && agent.state === "working").map(({ task }) => task);
+    if (working.length) throw new Error(`${id} holds ${locks} and ${working.join(", ")} still works for it. Wait for the report, or interrupt it first.`);
+  };
+
+  /**
+   * Makes sure that a step of a release does not go in between that of somebody else.
+   *
+   * @param parts - the space with its threads
+   * @param folder - the folder of the repository
+   * @param named - the thread that the call names, if any
+   * @throws Error that says who holds the release
+   */
+  // TEST:thread-locks.test.ts[a tag]
+  const mayRelease = async ({ scope, threads }: Parts, folder: string, named: string | undefined): Promise<void> => {
+    const id = named === undefined || named === NONE ? undefined : threads.mustBeOpen(named).id;
+    const data = (await scope.repository(folder))?.data;
+    const [holder] = data ? holdersOf([releaseLock(data)], { ...lookerFor(scope, id), whole: true }) : [];
+    if (!holder) return;
+    const next = holder.claim?.left
+      ? `goal_status with locks ["release"] can have a thread take it over; the program asks the user.`
+      : holder.claim && holder.space === undefined
+        ? `When this belongs to that, name thread "${holder.task}".`
+        : "A tag now could get into that release.";
+    throw new Error(`${describeHolder(holder)} ${next}`);
+  };
+
+  /** When the locks were looked at last, in milliseconds. */
+  let locksLooked = 0;
 
   /** The files shared by two threads that the model was told of. Only in memory: a new commander says it once more. */
   const toldShared = new Set<string>();
@@ -1032,7 +1316,9 @@ export default function commander(pi: ExtensionAPI): void {
   const parkAll = ({ threads, followup }: Parts, ctx: ExtensionContext): Thread[] => {
     const parked = threads.parkAll();
     followup.clearAll();
-    if (parked.length) ctx.ui.notify(`Parked: ${nameThreads(parked)}. The commander can take up what is parked again.`, "info");
+    const holding = parked.filter(({ locks }) => locks).map((each) => `${each.id} keeps ${locksOf(each)}`);
+    const kept = holding.length ? ` Locked until then: ${holding.join("; ")}.` : "";
+    if (parked.length) ctx.ui.notify(`Parked: ${nameThreads(parked)}. The commander can take up what is parked again.${kept}`, "info");
     return parked;
   };
 
@@ -1070,6 +1356,26 @@ export default function commander(pi: ExtensionAPI): void {
     if (!(undecided || unchecked)) return;
     const next = undecided ? `have it checked, or say with review_skip why not` : `start a debugger with checks ${id}`;
     throw new Error(`A change of ${id} for ${from} still waits: ${next}. Then it can work for another thread. Or take another agent.`);
+  };
+
+  /** Tells the model what became of the locks that its threads have or wait for; with `wake` that starts a turn. */
+  // TEST:thread-locks.test.ts[another commander, left behind, a circle]
+  const lookAtLocks = (parts: Parts, ctx: ExtensionContext, wake: boolean): void => {
+    if (Date.now() - locksLooked < LOCKS_EVERY) return;
+    locksLooked = Date.now();
+    parts.threads.forgetOver();
+    const lost = lostLocks(parts);
+    // When a commander is only opened a lock that is free starts nothing; the user is told, as with a wake-up that is over.
+    const news = waitNews(parts);
+    for (const { thread, locks } of news.filter(({ free }) => free)) ctx.ui.notify(`${locks} is free, and ${nameThreads([thread])} waited for it.`, "info");
+    const said = [...lost, ...news.map(({ text }) => text)];
+    if (!said.length) return;
+    if (wake) {
+      goalReminded = false;
+      errands.push("other");
+    }
+    const content = `[note of dgrm, not a message of the user] ${said.join(" ")}`;
+    pi.sendMessage({ customType: "agent-news", content, display: true }, wake ? { triggerTurn: true, deliverAs: "followUp" } : {});
   };
 
   /** Shows the agents in the footer and wakes the model when one of them or a scheduled wake-up needs it. */
@@ -1135,6 +1441,7 @@ export default function commander(pi: ExtensionAPI): void {
         );
       }
     }
+    lookAtLocks(all, ctx, wake);
     const agents = crew.list().map((agent) => `${agent.task} ${agent.asks ? "asks" : agent.state}`);
     const next = answering ? undefined : followup.footer();
     ctx.ui.setStatus("commander", [`commander of ${name}`, ...agents, ...(next ? [next] : [])].join(" · "));
@@ -1342,8 +1649,8 @@ export default function commander(pi: ExtensionAPI): void {
       return;
     }
     const { crew, followup, threads } = current;
-    // One that waits for another thread has nothing to go on with.
-    const open = threads.open.filter((each) => !threads.waitsFor(each).length);
+    // One that waits for another thread or for a lock has nothing to go on with.
+    const open = threads.open.filter((each) => !threads.waitsFor(each).length && !onlyWaits(each));
     if (!open.length || followup.scheduled.length) return;
     if (crew.list().some((agent) => agent.state === "working")) return;
     goalReminded = true;
@@ -1621,7 +1928,9 @@ export default function commander(pi: ExtensionAPI): void {
             ? "change to decide"
             : before.length
               ? (`waits for ${before.join(", ")}` as const)
-              : "idle";
+              : each.waits
+                ? (`waits for ${showLocks(each.waits.locks)}` as const)
+                : "idle";
       return { ...each, standing, agents: agents.map(({ task }) => task) };
     });
   };
@@ -1651,7 +1960,9 @@ export default function commander(pi: ExtensionAPI): void {
       // nothing about its check, so there the decision stays open.
       const waiting = crew.closedUndecided().filter((agent) => !["dropped", "landed"].includes(threads.find(agent.thread)?.state ?? ""));
       const closed = waiting.map(({ task, title, thread, folder }) => JSON.stringify({ task, goal: oneLine(title), ...(thread ? { thread } : {}), folder }));
-      const tracking = [...describeThreads(standings(parts), threads.parked), ...followup.describe()];
+      const known = knownLocks(process.env, await projectAt(scope, ctx.cwd));
+      const names = known.length ? [`Names of locks in this project, as data: ${JSON.stringify(known)}`] : [];
+      const tracking = [...describeThreads(standings(parts), threads.parked), ...names, ...followup.describe()];
       return [
         ...[describe(name, panes, crew.list().map((agent) => crew.experienced(agent))), ""],
         ...describeNear(
@@ -1700,10 +2011,20 @@ export default function commander(pi: ExtensionAPI): void {
     type: "array",
     items: { type: "string" },
     description:
-      'Devices that this agent alone may use while it works on this instruction, as "device:" and the id, for example device:emulator-5554. ' +
-      "Needed when it uses one with shell commands (xcodebuild, simctl, adb), which nobody can see. Calls of a tool with a device take it " +
-      "by themselves. It is refused while another agent on this computer, also of another commander, has the device",
+      'What this agent alone may use while it works on this instruction: a device as "device:" and the id, for example device:emulator-5554; "release" for ' +
+      'version and tags of the repository it works in; or a name of the project for anything else there is only one of, for example "staging". ' +
+      "A device is needed here when it is used with shell commands (xcodebuild, simctl, adb), which nobody can see. Calls of a tool with a device take it " +
+      "by themselves. It is refused while another agent or thread on this computer, also of another commander, has it",
   };
+
+  /** The parameter that says what a new name of a lock is for. */
+  const newLock = {
+    type: "string",
+    description: "Only after a name in locks was refused as unknown and none of the known ones is about the same: what it protects, in one sentence",
+  };
+
+  /** The parameter that names the thread to which a tag belongs. */
+  const releasing = { type: "string", description: 'The thread this tag belongs to, for example t1. Needed only while a thread holds the lock "release" of this repository' };
 
   tool(
     "agent_start",
@@ -1749,11 +2070,11 @@ export default function commander(pi: ExtensionAPI): void {
       },
       thread,
       locks,
+      newLock,
     },
     async (parts, params, ctx) => {
       const { scope, crew } = parts;
       const { title, instruction, checks } = params;
-      const needed = readLocks(params.locks);
       const role: Role = params.role;
       const settings = settingsNow();
       const { limits } = settings;
@@ -1777,7 +2098,8 @@ export default function commander(pi: ExtensionAPI): void {
       /** Whether it can change files, so that it matters who else is there. */
       const writes = !onlyReads({ role, ...(planCheck ? { planCheck } : {}), ...(plan && "holds" in plan ? plan : {}) });
       crew.room(role, folder, limits, checks, !writes);
-      crew.unlocked(needed);
+      const needed = await lockNames(parts, params, ctx.cwd, folder);
+      await orWait(parts, meant, needed, () => crew.unlocked(needed, undefined, meant));
       // Said by plain code, because the model forgets who is there. Who judges a debugger's changes is always somebody new.
       const free = checked?.role === "debugger" || params.fresh?.trim() ? [] : crew.free(role, folder, limits, checks);
       if (free.length) {
@@ -1837,18 +2159,21 @@ export default function commander(pi: ExtensionAPI): void {
       }
       // Read this late, because the user may just have had something committed.
       const git = await scope.folderFacts(folder);
-      const agent = await crew.start({
-        ...{ role, title, instruction, folder, models, limits, gist: params.gist },
-        ...(params.model ? {} : { set }),
-        ...(tree ? { space: tree.space } : {}),
-        ...(project ? { around: project } : {}),
-        ...(checks ? { checks } : {}),
-        ...(git ? { git } : {}),
-        ...(meant ? { thread: meant } : {}),
-        ...(plan ? { plan } : {}),
-        locks: needed,
-        others: othersIn(scope, folder),
-      });
+      const agent = await orWait(parts, meant, needed, () =>
+        crew.start({
+          ...{ role, title, instruction, folder, models, limits, gist: params.gist },
+          ...(params.model ? {} : { set }),
+          ...(tree ? { space: tree.space } : {}),
+          ...(project ? { around: project } : {}),
+          ...(checks ? { checks } : {}),
+          ...(git ? { git } : {}),
+          ...(meant ? { thread: meant } : {}),
+          ...(plan ? { plan } : {}),
+          locks: needed,
+          others: othersIn(scope, folder),
+        }),
+      );
+      gotLocks(parts, meant, needed);
       await claimPlace(parts, meant, agent);
       wentOn();
       goalReminded = false;
@@ -1865,7 +2190,7 @@ export default function commander(pi: ExtensionAPI): void {
         "End your turn now; you are woken when it needs you.",
       ].join("\n");
     },
-    ["checks", "worktree", "submodule", "here", "model", "fresh", "thread", "locks"],
+    ["checks", "worktree", "submodule", "here", "model", "fresh", "thread", "locks", "newLock"],
   );
 
   /** The parameter of a tool that has no card. It stands above whatever the user is asked. */
@@ -2008,10 +2333,11 @@ export default function commander(pi: ExtensionAPI): void {
     "git_push",
     "Pushes the branch that is checked out, or one tag, to its remote. The user sees the commits and decides, each time. It is never " +
       "forced, and it takes no other branch or tag along.",
-    { why, tag: { type: "string", description: "A tag to push instead of the branch. It can start a release" }, ...elsewhere },
+    { why, tag: { type: "string", description: "A tag to push instead of the branch. It can start a release" }, thread: releasing, ...elsewhere },
     async (parts, params, ctx) => {
       const { scope } = parts;
       const { folder } = await placeOf(parts, params, ctx.cwd);
+      if (params.tag) await mayRelease(parts, folder, namedThread(params.thread));
       const plan = await scope.pushPlan(folder, params.tag);
       const { remote, commits } = plan;
       const what = plan.ref.replace(/^refs\/heads\//, "the branch ").replace(/^refs\/tags\//, "the tag ");
@@ -2026,10 +2352,12 @@ export default function commander(pi: ExtensionAPI): void {
       ];
       const ask = asking(ctx, purpose(`push ${what} to ${remote}`, params.why));
       if (!(await ask("Push", text.join("\n")))) return "Not pushed: the user does not want this push. Ask how to go on.";
+      // The question can stand for long, and somebody may have begun a release meanwhile.
+      if (params.tag) await mayRelease(parts, folder, namedThread(params.thread));
       await scope.push(folder, plan);
       return `Pushed ${what} to ${remote}, ${commits.length} commit(s), at ${plan.id}.`;
     },
-    ["tag", "worktree", "submodule"],
+    ["tag", "thread", "worktree", "submodule"],
   );
 
   tool(
@@ -2069,14 +2397,16 @@ export default function commander(pi: ExtensionAPI): void {
       name: { type: "string", description: "The name, in the way this repository names its tags" },
       message: { type: "string", description: "The message of the tag" },
       commit: { type: "string", description: "The branch or commit it names. Left out: the commit that is checked out" },
+      thread: releasing,
       ...elsewhere,
     },
     async (parts, params, ctx) => {
       const { folder } = await placeOf(parts, params, ctx.cwd);
+      await mayRelease(parts, folder, namedThread(params.thread));
       const at = await parts.scope.addTag(folder, params.name, messageOf(params.message), params.commit);
       return `Made the tag ${params.name} at ${at}. It is only here so far.`;
     },
-    ["commit", "worktree", "submodule"],
+    ["commit", "thread", "worktree", "submodule"],
   );
 
   /**
@@ -2300,7 +2630,7 @@ export default function commander(pi: ExtensionAPI): void {
         const woken = followup.cancelWake(over.id) ? " Its scheduled wake-up was cleared." : "";
         const working = crew.list().filter((agent) => agent.thread === over.id && agent.state === "working").map(({ task }) => task);
         const still = working.length ? ` Still working for it: ${working.join(", ")}.` : "";
-        return `${over.id} is landed.${woken}${still}${nextUp(threads, over)}`;
+        return `${over.id} is landed.${woken}${still}${nextUp(threads, over)}${waitText(parts)}`;
       };
       const thread = mine(namedThread(params.thread));
       const pieces = await survey(parts, thread, named, ctx.cwd);
@@ -2415,15 +2745,16 @@ export default function commander(pi: ExtensionAPI): void {
       title: { type: "string", description: "A new short name for its tab, only when this is another piece of work than before" },
       thread,
       locks,
+      newLock,
     },
     async (parts, params, ctx) => {
       const { crew, scope } = parts;
-      const needed = readLocks(params.locks);
       const agent = crew.report(params.task).agent;
       crew.canSend(params.task);
-      crew.unlocked(needed, params.task);
       const meant = parts.threads.which({ named: namedThread(params.thread), role: agent.role, present: agent.thread, working: agent.state === "working" });
       mayGoTo(parts, params.task, meant, namedThread(params.thread));
+      const needed = await lockNames(parts, params, ctx.cwd, agent.folder);
+      await orWait(parts, meant, needed, () => crew.unlocked(needed, params.task, meant), params.task);
       // A word to an agent at work starts nothing, unless its run belonged to no thread and now becomes one of this thread.
       const joins = agent.state !== "working" || agent.thread !== meant;
       if (joins) await mayWrite(parts, meant, agent);
@@ -2444,7 +2775,9 @@ export default function commander(pi: ExtensionAPI): void {
       if (held) return `Not sent: ${held}`;
       const others = othersFor(crew, ctx, agent);
       const models = others && "models" in others ? others : undefined;
-      const { held: has, dropped } = await crew.send(params.task, params.instruction, { gist: params.gist, title: params.title?.trim() || undefined, thread: meant, plan, others: models, needs: { locks: needed, others: othersIn(scope, agent.folder) } });
+      const more = { gist: params.gist, title: params.title?.trim() || undefined, thread: meant, plan, others: models, needs: { locks: needed, others: othersIn(scope, agent.folder) } };
+      const { held: has, dropped } = await orWait(parts, meant, needed, () => crew.send(params.task, params.instruction, more), params.task);
+      gotLocks(parts, meant, has);
       if (joins) await claimPlace(parts, meant, agent);
       toAnswer.delete(params.task);
       waitingUser.delete(params.task);
@@ -2454,7 +2787,7 @@ export default function commander(pi: ExtensionAPI): void {
       const reads = [...lockLine(has), ...lostLine(dropped), ...modeLine(plan)].map((line) => ` ${line}`).join("");
       return `Sent to ${params.task}.${others && "stays" in others ? ` ${others.stays}` : goes}${reads} End your turn now; you are woken when it needs you.`;
     },
-    ["title", "thread", "locks"],
+    ["title", "thread", "locks", "newLock"],
   );
 
   tool(
@@ -2469,20 +2802,21 @@ export default function commander(pi: ExtensionAPI): void {
       title: { type: "string", description: "A new short name for its tab, only when this is another piece of work than before" },
       thread,
       locks,
+      newLock,
     },
     async (parts, params, ctx) => {
       const { scope, crew } = parts;
       const { limits } = settingsNow();
-      const needed = readLocks(params.locks);
       // What cannot happen is refused first; only then is the user asked anything.
       const by = crew.canReopen(params.task, limits);
-      crew.unlocked(needed);
       const agent = crew.report(params.task).agent;
       const { role, title } = agent;
       const meant = parts.threads.which({ named: namedThread(params.thread), role, present: agent.thread });
       mayGoTo(parts, agent.task, meant, namedThread(params.thread));
       const { folder, tree, around: project } = await placeOf(parts, { checks: params.task }, ctx.cwd);
       await mayWrite(parts, meant, agent);
+      const needed = await lockNames(parts, params, ctx.cwd, folder);
+      await orWait(parts, meant, needed, () => crew.unlocked(needed, undefined, meant));
       const plan = agent.planCheck && (await planMode(parts, meant, agent, ctx.cwd));
       const writes = role !== "planner" && !(plan && "because" in plan);
       const others = othersFor(crew, ctx, agent, true);
@@ -2511,15 +2845,18 @@ export default function commander(pi: ExtensionAPI): void {
       if (writes && !(await mayShare(scope, folder, ask))) {
         return `Not opened: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
       }
-      const now = await crew.reopen(agent.task, {
-        ...{ instruction: params.instruction, gist: params.gist, limits, ...(set ?? { models }) },
-        ...(tree ? { space: tree.space } : {}),
-        ...(params.title ? { title: params.title } : {}),
-        ...(meant ? { thread: meant } : {}),
-        ...(plan ? { plan } : {}),
-        locks: needed,
-        others: othersIn(scope, folder),
-      });
+      const now = await orWait(parts, meant, needed, () =>
+        crew.reopen(agent.task, {
+          ...{ instruction: params.instruction, gist: params.gist, limits, ...(set ?? { models }) },
+          ...(tree ? { space: tree.space } : {}),
+          ...(params.title ? { title: params.title } : {}),
+          ...(meant ? { thread: meant } : {}),
+          ...(plan ? { plan } : {}),
+          locks: needed,
+          others: othersIn(scope, folder),
+        }),
+      );
+      gotLocks(parts, meant, needed);
       await claimPlace(parts, meant, now);
       wentOn();
       goalReminded = false;
@@ -2532,7 +2869,7 @@ export default function commander(pi: ExtensionAPI): void {
         "End your turn now; you are woken when it needs you.",
       ].join("\n");
     },
-    ["thread", "locks"],
+    ["thread", "locks", "newLock"],
   );
 
   tool(
@@ -2779,42 +3116,63 @@ export default function commander(pi: ExtensionAPI): void {
       "schedule a wake-up, ask the user, or mark it done.",
     {
       state: { type: "string", enum: ["active", "done", "parked", "dropped"], description: "How the goal stands from now on" },
-      summary: { type: "string", description: 'One short sentence naming the goal and what remains. Required when state is "active", except to take up a parked thread as it was, or to change only its order with after' },
+      summary: { type: "string", description: 'One short sentence naming the goal and what remains. Required when state is "active", except to take up a parked thread as it was, or to change only its after or locks' },
       thread: { type: "string", description: `"${NEW}" for a further goal beside an open one, or the id of a thread, for example t1. Needed only when several are open` },
       after: {
         type: "array",
         items: { type: "string" },
         description: `With state "active": the threads whose result this one needs, or that change the same files, for example ["t1"]. ["${NONE}"] when it needs none any more. Left out, the order stays`,
       },
+      locks: {
+        type: "array",
+        items: { type: "string" },
+        description:
+          `With state "active": all that this thread keeps to itself over several instructions, also while it is parked: "release" (version and tags of your folder), ` +
+          `"release:" with the path of a submodule, or a name of the project, for example "staging". Only its own agents may use it then. ["${NO_LOCK}"] gives everything back. ` +
+          "Left out, nothing changes. For one instruction use locks of the agent instead, and always for a device",
+      },
+      newLock,
     },
-    async (parts, params) => {
+    async (parts, params, ctx) => {
       const { followup, threads, crew } = parts;
       goalReminded = false;
       const named = namedThread(params.thread);
       // Models fill in what they leave out with nothing.
       const after = ((params.after ?? []) as string[]).flatMap((id) => namedThread(id) ?? []);
+      const says = ((params.locks ?? []) as unknown[]).some((name) => name !== "");
       /** Says what else is open, once there is more than one thread to think of. */
       const others = (id: string) => {
         const left = threads.open.filter((each) => each.id !== id);
         return left.length ? ` Also open: ${nameThreads(left)}.` : "";
       };
       if (params.state === "active") {
-        const thread = threads.activate(params.summary, named, Date.now(), after.length ? after : undefined);
-        const { id, goal } = thread;
-        const before = threads.waitsFor(thread);
+        const locks = says ? await lockNames(parts, params, ctx.cwd) : [];
+        if (locks.some((lock) => lock.startsWith("device:"))) throw new Error("A device belongs to one agent at a time: name it in locks of agent_start, agent_send or agent_reopen.");
+        const parked = threads.find(named)?.state === "parked";
+        const { id, goal } = threads.activate(params.summary, named, Date.now(), after.length ? after : undefined, says);
+        // Somebody may be taking over what it had while it was parked, or did so already.
+        if (parked && threads.find(id)?.locks) await decided(parts.scope);
+        const lost = lostLocks(parts).map((line) => ` ${line}`).join("");
+        const held = says ? ` ${await holdLocks(parts, id, locks, asking(ctx, purpose(`give locks to ${nameThreads([{ id, goal }])}`)))}` : parked && threads.find(id)?.locks ? ` It holds ${locksOf(threads.find(id)!)}.` : "";
+        const before = threads.waitsFor(threads.find(id)!);
         const order = before.length ? ` It waits for ${nameThreads(before)}: no coder starts for it before.` : "";
-        return named === undefined && !after.length ? `Active goal recorded: ${goal}` : `Active goal recorded as ${id}: ${goal}.${order}${others(id)}`;
+        const more = `${lost}${held}${says ? waitText(parts) : ""}`;
+        return named === undefined && !after.length ? `Active goal recorded: ${goal}${more && `.${more}`}` : `Active goal recorded as ${id}: ${goal}.${order}${more}${others(id)}`;
       }
-      if (after.length) throw new Error('after goes with state "active" only.');
+      if (after.length || says) throw new Error(`${after.length ? "after" : "locks"} goes with state "active" only.`);
+      // Parked it keeps them. With its end they are free, and an agent that still works would not know.
+      const ending = params.state === "parked" ? undefined : named === undefined ? (threads.open.length === 1 ? threads.open[0] : undefined) : threads.find(named);
+      if (ending?.locks) mayGiveBack(crew, ending.id, locksOf(ending));
       const over = threads.close(params.state, named);
       if (!over) return "No active goal was set.";
       const { id, state } = over;
       const woken = followup.cancelWake(id) ? " Its scheduled wake-up was cleared." : "";
-      if (state === "done" && named === undefined) return `Marked the goal finished.${woken}`;
+      if (state === "done" && named === undefined) return `Marked the goal finished.${woken}${waitText(parts)}`;
       const working = crew.list().filter((agent) => agent.thread === id && agent.state === "working").map(({ task }) => task);
       const still = working.length ? ` Still working for it: ${working.join(", ")}.` : "";
-      return `${nameThreads([over])} is ${state} now.${woken}${still}${nextUp(threads, over)}${others(id)}`;
+      const keeps = over.locks ? ` It keeps ${locksOf(over)}: end it, or open it and give that back, when nobody needs it.` : "";
+      return `${nameThreads([over])} is ${state} now.${woken}${still}${keeps}${nextUp(threads, over)}${waitText(parts)}${others(id)}`;
     },
-    ["summary", "thread", "after"],
+    ["summary", "thread", "after", "locks", "newLock"],
   );
 }

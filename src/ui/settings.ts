@@ -126,7 +126,7 @@ const WAITING_TEXTS: Record<Waiting, { name: string; about: string }> = {
       'The answer is the one that lets the work go on: "Yes", but never "Always allow". It counts for the questions of the program: a push, which ' +
       "nobody can take back, a commit, a call of a plugin, or going on with an agent after you typed into its pane. Changes that are not " +
       "committed are left as they are. When you are asked which conversation may be read, it is the newest. Whether the work goes on after " +
-      "failed reports always waits for you, and so do a landing that no debugger passed exactly as it is and what you begin yourself, such as /new. What is refused without asking you stays refused. " +
+      "failed reports always waits for you, and so do a landing that no debugger passed exactly as it is, taking over a lock and what you begin yourself, such as /new. What is refused without asking you stays refused. " +
       'With "at once" such a question is not shown at all, so nobody can stop a push any more; the conversation still says what was agreed to.',
   },
   form: {

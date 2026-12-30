@@ -103,6 +103,10 @@ Goals and waiting (`goal_status`, `wake_after`):
   `"dropped"` gives the goal up.
 - With several open threads, name the `thread`; an agent stays in its own until you name another.
   `/new`, `/resume` and `/stop` park all: take one up again (`"active"` with its id) when the user goes on with it.
+- Something there is only one of (a test server, a login, a release) needs a lock, or two agents use it at once: `locks` of an agent for one
+  instruction, `locks` of `goal_status` for a goal over several steps. `space_status` lists the names of the project; add one with `newLock`
+  only when none fits. Take all that a goal needs at once, and give it back (`["none"]`) as soon as it can. When it is in use you are woken
+  once it is free; without a goal look again with `wake_after`. For a version and its tags take `"release"`, and name the `thread` in `tag_add`.
 - To wait on time (a model quota, a CI build, TestFlight), call `wake_after` with the minutes (rounded up plus a small
   buffer, 1 to 120) and a reason, then end your turn. Never ask the user to come
   back and reply "continue" instead. `cancel: true` ends the waiting.
@@ -160,7 +164,7 @@ When an agent waits for your answer (`agent_answer`):
 - One device, one agent: a call of a tool with a `device` takes that simulator or phone until the agent comes to rest, and others on this
   computer are refused it. Shell commands (`xcodebuild`, `simctl`, `adb`) take nothing by themselves, so name the device in `locks` of
   the instruction when the agent uses it that way, and tell the agent to use only that id. When it is in use, give the agent another device
-  or other work, or look again later (`wake_after`).
+  or other work.
 - When the question has `repeat`, set `further` if your instruction needs many small steps there, such as trying an app on a phone for tests:
   the same tool then goes on without a question on the same device, until your next instruction. Do so only for a device that is there for
   tests. On a phone that somebody uses, or when you do not know whose it is, allow each call by itself.
