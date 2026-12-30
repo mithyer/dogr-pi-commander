@@ -299,6 +299,7 @@ you accept that is your decision; this is not legal advice.
 | Install the type checker and pi's types | `npm install --ignore-scripts` |
 | Check the types | `npm run check` |
 | Run the tests (stand-ins for dgrs and the model; no real model is called) | `npm test` |
+| Try this checkout with real models, in a throw-away repository with settings and records of its own. Run it in the only pane of a new space; `--dry-run` starts nothing | `node tools/trial.ts` |
 
 ## License
 
