@@ -171,7 +171,7 @@ function outcomeLines({ began, ended, counts }: Glance, atWork: boolean, width: 
 
 /**
  * Draws what stands on the card of an agent, inside of its frame: the name of its work, how long and what came of it, and then what was
- * said, the newest first. The rounds before get the lines that are left.
+ * said, the newest at the bottom. What is newest gets its lines first, so the oldest is left out when there is no room.
  *
  * @param exchange - the agent and what was said
  * @param width - the columns there are
@@ -186,17 +186,20 @@ function face({ agent, turns }: Exchange, width: number, height: number, threads
     truncateToWidth(workOf(agent, threads), width, "…"),
     ...outcomeLines(seen, agent.state === "working", width),
   ];
-  /** Adds turns as long as there is room, with an empty line in front of them. */
-  const add = (some: Turn[], most: number, style?: (text: string) => string) => {
-    if (some.length && height - lines.length >= 2) lines.push("");
-    for (const turn of some) {
-      const room = Math.min(most, height - lines.length);
-      if (room > 0) lines.push(...short(turn, agent, width, room, style));
+  if (seen.round.length && height - lines.length >= 2) lines.push("");
+  const said: string[] = [];
+  const left = () => height - lines.length - said.length;
+  /** Puts turns above those that are there, from the newest to the oldest, as long as there is room. */
+  const put = (some: Turn[], most: number, style?: (text: string) => string) => {
+    if (some.length && said.length && left() >= 2) said.unshift("");
+    for (const turn of some.toReversed()) {
+      const room = Math.min(most, left());
+      if (room > 0) said.unshift(...short(turn, agent, width, room, style));
     }
   };
-  add(seen.round, LINES);
-  add(seen.earlier, EARLIER_LINES, grey);
-  return lines.slice(0, height);
+  put(seen.round, LINES);
+  put(seen.earlier, EARLIER_LINES, grey);
+  return [...lines, ...said].slice(0, height);
 }
 
 /** The cards of all agents. */

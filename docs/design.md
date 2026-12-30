@@ -243,9 +243,10 @@ after `/stop` no model was asked.
 right, a card for each agent with what the commander and it said to each other; a click opens a floating window.
 
 - A card has a frame in the color of its state, with the agent, its role and its model at the left and the state at the right. It has 14
-  lines inside, fewer in a low window (asked, 2026-12-28: twice as high, the newest first). They show the title; how long the agent works,
-  or when it was done and how long it took; the changed files, commits and passed checks; then the last round, the newest first: an open
-  question, the report, the instruction. The rounds before follow in grey as far as there is room. Showing everything in every card was
+  lines inside, fewer in a low window (asked, 2026-12-28: twice as high). They show the title; how long the agent works,
+  or when it was done and how long it took; the changed files, commits and passed checks; then what was said, the oldest at the top and the
+  newest at the bottom (asked, 2026-12-30; before that the newest came first): the rounds before in grey, then the last round with its
+  instruction, the report, an open question. Without room for all of it the oldest is left out, never the newest. Showing everything in every card was
   turned down because one agent would fill the side, and cards that scroll by themselves because two wheels inside each other get in each
   other's way.
 - An instruction and a report stand there as one sentence for the user (`gist`, asked on 2026-12-28), because their texts are thousands of

@@ -63,7 +63,7 @@ test("turns: what an agent wrote cannot break the window", () => {
   assert.equal(turn!.kind, "report");
 });
 
-test("glance: the last round comes first, the newest in front, with its time and what came of it", () => {
+test("glance: the last round and those before, each from the oldest to the newest, with its time and what came of it", () => {
   const checks = [{ command: "a", passed: true }, { command: "b", passed: false }, { command: "c", passed: true }];
   const notes: Note[] = [
     { kind: "took", order: 0, at: 10 },
@@ -80,15 +80,15 @@ test("glance: the last round comes first, the newest in front, with its time and
   const orders = [order("one"), order("two"), order("a hint"), order("three")];
   const texts = (turns: Turn[]) => turns.map(({ text }) => text);
   const first = glance(turnsOf(notes.slice(0, 6), orders.slice(0, 1)));
-  assert.deepEqual([texts(first.round), first.earlier, first.began, first.ended], [["first", "one"], [], 10, 1]);
+  assert.deepEqual([texts(first.round), first.earlier, first.began, first.ended], [["one", "first"], [], 10, 1]);
   assert.deepEqual(first.counts, ["2 files +3 -1", "2 of 3 checks passed"]);
   // A hint while the agent works does not begin a round, and only a question that waits is worth a line.
   const second = glance(turnsOf(notes, orders.slice(0, 3)));
-  assert.deepEqual([texts(second.round), texts(second.earlier), second.began, second.ended], [["bash: y", "a hint", "two"], ["first", "one"], 30, undefined]);
+  assert.deepEqual([texts(second.round), texts(second.earlier), second.began, second.ended], [["two", "a hint", "bash: y"], ["one", "first"], 30, undefined]);
   assert.deepEqual(second.counts, []);
   const stopped = glance(turnsOf([...notes, { kind: "rest", why: "error", error: "away", at: 50 }], orders));
   assert.deepEqual([texts(stopped.round), stopped.began], [["three"], undefined], "it was not taken yet");
-  assert.deepEqual(texts(stopped.earlier), ["a hint", "two", "first", "one"], "a failure counts only while nothing came after it");
+  assert.deepEqual(texts(stopped.earlier), ["one", "first", "two", "a hint"], "a failure counts only while nothing came after it");
   assert.deepEqual(glance([]), { round: [], earlier: [], counts: [] });
 });
 

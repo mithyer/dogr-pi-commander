@@ -49,11 +49,10 @@ test("cards: beside each other where there is room, and a click opens the one un
   assert.match(wide[0]!, /^╭─ c1 coder · b ─+ working ─╮ ╭─ c2 coder · b ─+ done ─╮/);
   assert.match(wide[1]!, /^│ title of c1 +│ │ title of c2 +│/);
   assert.match(wide[2]!, /^│ +│ │ +│/);
-  // The newest comes first, without the marks of Markdown. A long instruction takes four lines, however long it is.
-  assert.match(wide[3]!, /^│ → word .*│ │ ← Done\. 14 tests pass\. +│/);
-  assert.match(wide[4]!, /│ → word /);
-  assert.match(wide[6]!, /^│ [^│]*… +│/);
-  assert.match(wide[7]!, /^│ +│ │ [^│]*… +│/);
+  // The newest comes last, without the marks of Markdown. A long instruction takes four lines, however long it is.
+  assert.match(wide[3]!, /^│ → word .*│ │ → word /);
+  assert.match(wide[6]!, /^│ [^│]*… +│ │ [^│]*… +│/);
+  assert.match(wide[7]!, /^│ +│ │ ← Done\. 14 tests pass\. +│/);
   // All cards are of one height, whatever they hold.
   assert.match(wide[15]!, /^╰─+╯ ╰─+╯/);
   assert.deepEqual(wide.slice(17, 19).map((line) => line.trimEnd().replace(/ {2,}/g, "  ")), ["  Closed", "  c3 title of c3  done"]);
@@ -85,21 +84,26 @@ test("card: the sentence for the user, the time, what came of it, and the rounds
     { kind: "order", text: "A long text in English.", gist: "修好登录页的两个小毛病", at: ago(75) },
   ];
   const working = inside(exchange("c1", "working", rounds));
-  assert.deepEqual(working.slice(0, 6), ["title of c1", "for 1 h 15 min", "", "→ 修好登录页的两个小毛病", "", "← 登录页做好了。"]);
-  assert.match(working[7]!, /^ {2}Old .*…$/, "an older text gets two lines");
+  assert.deepEqual(working.slice(0, 3), ["title of c1", "for 1 h 15 min", ""]);
+  assert.match(working[3]!, /^→ Old /, "the oldest stands at the top");
+  assert.match(working[4]!, /^ {2}Old .*…$/, "an older text gets two lines");
+  assert.deepEqual(working.slice(5, 9), ["← 登录页做好了。", "", "→ 修好登录页的两个小毛病", ""]);
   assert.equal(working.length, 14);
   t.mock.timers.tick(60_000);
   assert.match(plain(cards.render(61))[2]!, /for 1 h 16 min/, "the time goes on although nothing was said");
 
   const changed: Turn = { kind: "event", text: "Changed 3 files", counts: ["3 files +40 -2"] };
   const done = inside(exchange("c1", "report", [...rounds, { ...REPORT, counts: ["2 commits", "5 checks passed"], at: ago(11) }, changed]));
-  assert.deepEqual(done.slice(0, 5), ["title of c1", "14:25 · took 1 h 5 min · 3 files +40 -2 · 2 commits", "5 checks passed", "", "← Done. 14 tests pass."]);
+  assert.deepEqual(done.slice(0, 5), ["title of c1", "14:25 · took 1 h 5 min · 3 files +40 -2 · 2 commits", "5 checks passed", "", `→${" Old".repeat(13)}`]);
+  assert.deepEqual(done.slice(6, 10), ["← 登录页做好了。", "", "→ 修好登录页的两个小毛病", "← Done. 14 tests pass."]);
   const failed = inside(exchange("c1", "error", [rounds[2]!, { kind: "event", text: "Its model failed: away", verdict: "bad", at: ago(1500) }]));
-  assert.deepEqual(failed.slice(1, 4), ["Jan 04 13:36 · took under 1 min", "", "· Its model failed: away"]);
+  assert.deepEqual(failed.slice(1, 5), ["Jan 04 13:36 · took under 1 min", "", "→ 修好登录页的两个小毛病", "· Its model failed: away"]);
   // A low window keeps room for more than one card, and what is newest is the last to go.
   height = 12;
   const low = inside(exchange("c1", "working", rounds));
-  assert.deepEqual([low.length, low[3], low[5]], [8, "→ 修好登录页的两个小毛病", "← 登录页做好了。"]);
+  assert.deepEqual([low.length, ...low.slice(5)], [8, "← 登录页做好了。", "", "→ 修好登录页的两个小毛病"]);
+  const many = Array.from({ length: 12 }, (_none, at): Turn => ({ kind: at % 2 ? "report" : "order", text: `turn ${at + 1}` }));
+  assert.deepEqual(inside(exchange("c1", "report", many)), ["title of c1", "", "← turn 8", "→ turn 9", "← turn 10", "", "→ turn 11", "← turn 12"]);
 });
 
 test("cards: the arrows choose one and Enter opens it, also after the order changed", () => {

@@ -172,7 +172,7 @@ export function turnsOf(notes: Note[], orders: Order[]): Turn[] {
 
 /** What a small block shows of an agent. */
 export interface Glance {
-  /** The last round, the newest first: what the agent was asked and what it answered. */
+  /** The last round, from the oldest to the newest: what the agent was asked and what it answered. */
   round: Turn[];
   /** The same of the rounds before. */
   earlier: Turn[];
@@ -206,7 +206,7 @@ export function glance(turns: Turn[]): Glance {
   const end = round.findLast(ends);
   /** Leaves out that a model failed or that the agent was interrupted when it went on afterwards. */
   const said = (some: Turn[]) =>
-    some.filter((turn) => turn.kind === "order" || turn.kind === "report" || turn === end || (turn.kind === "ask" && turn.word === WAITS)).reverse();
+    some.filter((turn) => turn.kind === "order" || turn.kind === "report" || turn === end || (turn.kind === "ask" && turn.word === WAITS));
   // The lines that changed are noted after the report but come first: they are what was done.
   const changed = round.findLast(({ kind, counts }) => kind === "event" && counts);
   return {
