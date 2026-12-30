@@ -1015,19 +1015,29 @@ export class Crew {
       .notes()
       .flatMap((note) => (note.kind === "rest" && (note.why === "report" || note.why === "silent") ? [note.at ?? 0] : []));
     let decided = task.skipped ?? 0;
+    const given = this.#find(task.id).orders().filter((order) => order.kind === "instruction");
+    /** Whether an instruction to a debugger was about this work: it may have been sent on to another thread than the coder was in then. */
+    const about = ({ at = 0, thread }: Order) => sharesThread({ thread }, given.findLast((order) => (order.at ?? 0) <= at)?.thread);
     /** What a debugger said last about this work. */
     let said: { by: string; at: number; outcome: Report["outcome"] } | undefined;
     for (const other of TaskFolder.all(this.#place)) {
       const { id, role, checks } = other.task();
       if (role !== "debugger" || checks !== task.id) continue;
-      const report = other.notes().findLast((note) => note.kind === "report");
+      const orders = other.orders();
+      /** The instruction it works on, while its notes are gone through. */
+      let on: Order | undefined;
+      const reports = other.notes().flatMap((note) => {
+        if (note.kind === "took" && orders[note.order]?.kind === "instruction") on = orders[note.order];
+        return note.kind === "report" && (!on || about(on)) ? [note] : [];
+      });
+      const report = reports.at(-1);
       if (report && report.at > (said?.at ?? 0)) said = { by: id, at: report.at, outcome: report.report.outcome };
       // A debugger that is there counts from when it was asked. One that is gone counts only for what it reported on: else nobody
       // looked, and the change waits again.
       const times =
         factsOfTask(other).state === "gone"
-          ? other.notes().flatMap((note) => (note.kind === "report" ? [note.at] : []))
-          : other.orders().flatMap((order) => (order.kind === "instruction" ? [order.at ?? 0] : []));
+          ? reports.map(({ at }) => at)
+          : orders.flatMap((order) => (order.kind === "instruction" && about(order) ? [order.at ?? 0] : []));
       decided = Math.max(decided, ...times);
     }
     const change = undecidedOf(author, finished, decided);
