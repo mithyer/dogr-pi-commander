@@ -1080,7 +1080,9 @@ How it works:
 - **Instructions are not typed into the terminal.** The worker extension hands them to pi. A text with several lines stays one message,
   it cannot mix with what the user is typing, and the log can tell the two apart.
 - **News names facts only.** The line that wakes the commander's model holds no text of the agent, because it stands where the user's words
-  stand. The report is read with a tool, as data.
+  stand. The report is read with a tool, as data. An agent writes its report, what it changed and its rest one after the other, and is
+  told about at its rest; so the news covers its whole run, also what a look in between has seen already. Before, such a look used the
+  outcome up, and with a question the reminder to answer it as well (seen in the trial of 2026-12-30).
 - **Plain code asks the user**, not the model: before a coder or a debugger starts next to uncommitted changes or a working agent of the
   user, before a model the user did not set is used, before the work goes on after several failures, and before the commander goes on after
   the user typed. It asks only about a start or an instruction that can happen, and a yes to going on counts once that worked.

@@ -6,8 +6,7 @@ import { Crew } from "../src/crew.ts";
 import type { Role } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
-import { TaskFolder } from "../src/tasks.ts";
-import { tasksPlace } from "../src/tasks.ts";
+import { type Report, TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { type Rig, crewRig, repository, submodule, until } from "./fixture.ts";
 
 /** Opens the space of a rig with a crew whose agents are the stand-in. */
@@ -177,6 +176,55 @@ test("places: a check closes a coder that is done although its change waits, and
   const first = await check();
   assert.deepEqual([first.task, first.closed], ["d1", "c2"]);
   assert.ok(crew.undecided("c2"), "the decision still waits");
+});
+
+test("news: a look between the report and the rest does not use the report up", async (t) => {
+  const r = crewRig(t);
+  const { scope, crew } = await crewOf(r);
+  const { folder: place } = repository(r.dir);
+  await crew.start({ ...wanted(r, "work"), folder: place });
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  await until(() => folder.notes().some((note) => note.kind === "busy"));
+  const report = (outcome: Report["outcome"]) => folder.note({ kind: "report", report: { outcome, summary: "made up" }, at: Date.now() });
+  const tree = snapshot(place)!.tree!;
+  writeFileSync(join(place, "a.txt"), "made up\n");
+  folder.note({ kind: "before", tree, at: Date.now() });
+  report("question");
+  assert.deepEqual(crew.news(30), []);
+  folder.note({ kind: "after", tree: snapshot(place)!.tree!, files: ["a.txt"], at: Date.now() });
+  assert.deepEqual(crew.news(30), []);
+  folder.note({ kind: "rest", why: "report", at: Date.now() });
+  const [told] = crew.news(30);
+  assert.deepEqual([told?.outcome, told?.agent.outcome, told?.agent.state], ["question", "question", "report"]);
+  assert.ok(told?.undecided, "what it changed is told as well");
+  assert.deepEqual(crew.news(30), []);
+
+  // Once told, a report does not come along with the end of the next run.
+  await crew.send("c1", "work");
+  await until(() => folder.notes().at(-1)?.kind === "busy");
+  assert.deepEqual(crew.news(30), []);
+  folder.note({ kind: "rest", why: "stopped", at: Date.now() });
+  assert.equal(crew.news(30)[0]?.outcome, undefined);
+
+  // Neither does one that a further instruction replaced before the agent came to rest.
+  await crew.send("c1", "work");
+  await until(() => folder.notes().at(-1)?.kind === "busy");
+  report("done");
+  assert.deepEqual(crew.news(30), []);
+  await crew.send("c1", "work");
+  await until(() => folder.notes().at(-1)?.kind === "busy");
+  assert.deepEqual(crew.news(30), []);
+  folder.note({ kind: "rest", why: "stopped", at: Date.now() });
+  assert.equal(crew.news(30)[0]?.outcome, undefined);
+
+  // The agent goes before it comes to rest.
+  await crew.send("c1", "work");
+  await until(() => folder.notes().at(-1)?.kind === "busy");
+  report("failed");
+  assert.deepEqual(crew.news(30), []);
+  folder.note({ kind: "ended" });
+  const [gone] = crew.news(30);
+  assert.deepEqual([gone?.outcome, gone?.agent.state], ["failed", "gone"]);
 });
 
 test("places: two undecided coders and a debugger with an unchecked test leave room for the second debugger", async (t) => {

@@ -927,7 +927,7 @@ export class Crew {
    * @param minutes - how long an agent may work on one instruction
    * @returns the agents that came to rest, are gone, or take too long. A rest after a run the user began is not news: the user was there.
    */
-  // TEST:crew.test.ts[news, late], worker.test.ts[user first]
+  // TEST:crew.test.ts[news, look between, late], worker.test.ts[user first]
   news(minutes: number): News[] {
     return this.#open().flatMap((folder): News[] => {
       try {
@@ -969,7 +969,11 @@ export class Crew {
     // With more work of the commander under way the agent comes to rest again. That the user took over in the meantime is no such
     // work: the result of the commander's instruction is told now, or it would never be.
     if (!gone && (!rest || began > restAt || waits(notes, orders))) return [];
-    const report = fresh.findLast((note) => note.kind === "report")?.report;
+    // A worker writes its report, what it changed and its rest apart. A look in between saw the first of them and had nothing to tell
+    // yet, so the part of this run that was seen before belongs to the news as well.
+    const runs = Math.max(began, notes.slice(0, seen.notes).findLastIndex((note) => note.kind === "rest")) + 1;
+    const untold = notes.slice(Math.min(seen.notes, runs));
+    const report = untold.findLast((note) => note.kind === "report")?.report;
     // The news tells how the commander's own work ended, not what the user did there afterwards.
     const ended =
       gone || !rest
@@ -988,7 +992,7 @@ export class Crew {
       ...(discarded ? { discarded } : {}),
       ...(touched ? { touched: true } : {}),
       ...(undecided && finished ? { undecided } : {}),
-      ...(wrote && fresh.some((note) => note.kind === "after") ? { wrote } : {}),
+      ...(wrote && untold.some((note) => note.kind === "after") ? { wrote } : {}),
     };
     return [{ agent: ended, ...(report ? { outcome: report.outcome } : {}), ...seenBy }];
   }
