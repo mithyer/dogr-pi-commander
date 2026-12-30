@@ -4,12 +4,13 @@
 //   node tools/trial.ts --dry-run   the same without starting dgrm
 //   node tools/trial.ts --remove FOLDER
 //
-// Everything lies in one new folder in the home folder. What cannot lie there has the unique name of that folder in its own: the worktrees,
-// which dgrm puts into ~/.dogr/worktrees, and what pi keeps of the conversations of the agents. Removal takes these and nothing else.
+// Everything lies in one new folder in the home folder. Two things cannot lie there: the worktrees, which dgrm puts into ~/.dogr/worktrees,
+// and what pi keeps of the conversations of the agents. A name does not prove whose those are, so removal takes only the worktrees that git
+// ties to the repository of the trial, and only the conversations that a task of the trial noted.
 // TEST:trial.test.ts
 
 import { execFileSync, spawn } from "node:child_process";
-import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, writeFileSync } from "node:fs";
+import { existsSync, lstatSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, rmdirSync, writeFileSync } from "node:fs";
 import { constants, homedir } from "node:os";
 import { basename, dirname, join, resolve } from "node:path";
 import { createInterface } from "node:readline/promises";
@@ -17,10 +18,11 @@ import { fileURLToPath } from "node:url";
 import type { Env } from "../src/backend.ts";
 import { sessionsFolder, usualAgentDir } from "../src/conversation.ts";
 import { processRuns } from "../src/crew.ts";
+import { within } from "../src/guard.ts";
 import { neighbors } from "../src/neighbors.ts";
 import { settingsFile } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
-import { TASK_VAR } from "../src/tasks.ts";
+import { TASK_VAR, TaskFolder, tasksPlace } from "../src/tasks.ts";
 
 /** The checkout this script lies in; its dgrm is the one that is tried. */
 const CHECKOUT = fileURLToPath(new URL("..", import.meta.url));
@@ -106,9 +108,12 @@ const placesOf = (root: string, env: Env): Places => ({
 /** Leaves out what could send git to another repository. */
 const withoutGit = (env: Env): Env => Object.fromEntries(Object.entries(env).filter(([name]) => !name.startsWith("GIT_")));
 
-/** Runs git in a folder and returns what it printed. */
+/** What keeps the settings of the user and of the computer away from git, and with them their hooks and templates. */
+const PLAIN_GIT = { GIT_CONFIG_GLOBAL: "/dev/null", GIT_CONFIG_NOSYSTEM: "1" };
+
+/** Runs git in a folder, without the settings of the user, and returns what it printed. */
 const git = (folder: string, env: Env, ...words: string[]): string =>
-  execFileSync("git", ["-C", folder, ...words], { env: withoutGit(env) as NodeJS.ProcessEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
+  execFileSync("git", ["-C", folder, ...words], { env: { ...withoutGit(env), ...PLAIN_GIT } as NodeJS.ProcessEnv, encoding: "utf8", stdio: ["ignore", "pipe", "pipe"] }).trim();
 
 /**
  * Makes sure that this terminal is alone in a space, so that no other commander, agent or work of the user is in reach.
@@ -125,17 +130,37 @@ async function emptySpace(env: Env): Promise<string> {
 }
 
 /**
- * Makes the folder of a trial with its repository and its settings.
+ * Makes the folder of a trial with its repository, its settings and the text for the user.
  *
  * @param env - the environment
  * @returns its places
+ * @throws Error when something of it fails; the new folder is gone again then
  */
-// TEST:trial.test.ts[dry run]
+// TEST:trial.test.ts[dry run, half made]
 function make(env: Env): Places {
   // Read first: when that fails nothing was made yet. The file names models and holds no login; those stay where pi has them.
   const own = settingsFile(env);
   const settings = existsSync(own) ? JSON.parse(readFileSync(own, "utf8")) : {};
   const at = placesOf(mkdtempSync(join(realpathSync(env.HOME || homedir()), NAME)), env);
+  try {
+    fill(at, env, settings);
+  } catch (error) {
+    // Nobody but this function knows the folder yet, so all of it was made here.
+    rmSync(at.root, { recursive: true, force: true });
+    throw error;
+  }
+  return at;
+}
+
+/**
+ * Writes what lies in the folder of a new trial.
+ *
+ * @param at - its places
+ * @param env - the environment
+ * @param settings - the settings of the user
+ */
+// TEST:trial.test.ts[dry run, half made]
+function fill(at: Places, env: Env, settings: object): void {
   if (existsSync(at.trees)) throw new Error(`${at.trees} is there already. Run this again; it takes another name.`);
   writeFileSync(at.settings, `${JSON.stringify(Object.fromEntries(Object.entries(settings).filter(([key]) => !LEFT_OUT.includes(key))), undefined, 2)}\n`);
   mkdirSync(at.state, { mode: 0o700 });
@@ -143,14 +168,15 @@ function make(env: Env): Places {
     mkdirSync(dirname(join(at.repo, file)), { recursive: true });
     writeFileSync(join(at.repo, file), text);
   }
-  git(at.repo, env, "init", "--quiet", "-b", "main");
+  // Without a template: that of the user or of the computer can bring hooks along.
+  git(at.repo, env, "init", "--quiet", "--template=", "-b", "main");
   // A made-up person, no signing and no hooks of the user: nobody is asked for a key, and no name gets into the records.
   const config = { "user.name": "dgrm trial", "user.email": "trial@example.invalid", "commit.gpgsign": "false", "tag.gpgsign": "false", "core.hooksPath": ".git/hooks" };
   for (const [key, value] of Object.entries(config)) git(at.repo, env, "config", key, value);
   git(at.repo, env, "add", "-A");
   git(at.repo, env, "commit", "--quiet", "-m", "feat: a program with one command");
-  note(at, { checkout: CHECKOUT, branch: git(CHECKOUT, env, "rev-parse", "--abbrev-ref", "HEAD"), commit: git(CHECKOUT, env, "rev-parse", "HEAD"), made: Date.now() });
-  return at;
+  note(at, { root: at.root, checkout: CHECKOUT, branch: git(CHECKOUT, env, "rev-parse", "--abbrev-ref", "HEAD"), commit: git(CHECKOUT, env, "rev-parse", "HEAD"), made: Date.now() });
+  writeFileSync(at.text, guide(at));
 }
 
 /** Adds to what the marking file of a trial says. */
@@ -216,34 +242,108 @@ function run(at: Places, env: Env): Promise<number> {
   });
 }
 
+/** Tells whether a path is a folder itself and no link to one. */
+const isFolder = (path: string): boolean => lstatSync(path, { throwIfNoEntry: false })?.isDirectory() ?? false;
+
+/** Names the real place of a path; nothing when there is none. */
+const realOf = (path: string): string | undefined => {
+  try {
+    return realpathSync(path);
+  } catch {
+    return undefined;
+  }
+};
+
+/**
+ * Reads the mark of a trial.
+ *
+ * @param folder - the folder that is said to be one
+ * @param env - the environment
+ * @returns the real path of the folder and, once dgrm was started, its process; nothing when this script did not make the folder: it lies
+ *   directly in the home folder and is no link, and its mark is a file of its own that names this very folder, which a copy does not
+ */
+// TEST:trial.test.ts[remove]
+function markOf(folder: string, env: Env): { root: string; pid?: number; started?: number } | undefined {
+  const given = resolve(folder);
+  if (!/^dgrm-trial-[A-Za-z0-9]{6}$/.test(basename(given)) || !isFolder(given)) return undefined;
+  const root = realpathSync(given);
+  const file = join(root, MARK);
+  if (dirname(root) !== realpathSync(env.HOME || homedir()) || !lstatSync(file, { throwIfNoEntry: false })?.isFile()) return undefined;
+  let mark: Record<string, unknown> | null;
+  try {
+    mark = JSON.parse(readFileSync(file, "utf8"));
+  } catch {
+    return undefined;
+  }
+  const { pid, started } = mark ?? {};
+  const texts = [mark?.checkout, mark?.branch, mark?.commit].every((each) => typeof each === "string");
+  if (!mark || mark.root !== root || !texts || typeof mark.made !== "number") return undefined;
+  if (pid === undefined && started === undefined) return { root };
+  return typeof pid === "number" && typeof started === "number" ? { root, pid, started } : undefined;
+}
+
+/**
+ * Tells whether a folder is a worktree of the trial's own repository. The folder of the worktrees has only the name of a repository, so a
+ * copy of it elsewhere, or another one of that name, has its worktrees there as well.
+ *
+ * @param tree - the folder
+ * @param repo - the repository of the trial
+ * @returns true when git's notes on both sides name each other, and for an empty folder, in which nothing can be lost
+ */
+// TEST:trial.test.ts[worktrees]
+function isOwnTree(tree: string, repo: string): boolean {
+  try {
+    if (!readdirSync(tree).length) return true;
+    const file = join(tree, ".git");
+    const data = realpathSync(resolve(tree, /^gitdir: (.+)$/m.exec(readFileSync(file, "utf8"))![1]!));
+    const back = resolve(data, readFileSync(join(data, "gitdir"), "utf8").trim());
+    return dirname(data) === realpathSync(join(repo, ".git", "worktrees")) && realpathSync(back) === realpathSync(file);
+  } catch {
+    return false;
+  }
+}
+
 /**
  * Removes a trial: its folder, its worktrees, and what pi kept of the conversations of its agents.
  *
  * @param folder - the folder of the trial
  * @param env - the environment
- * @returns what was removed
+ * @returns what was removed, and what stays in the folder of its worktrees because it is not of this trial
  * @throws Error when this script did not make the folder, or while somebody works there
  */
-// TEST:trial.test.ts[remove]
-function remove(folder: string, env: Env): string[] {
-  const root = resolve(folder);
-  const isTrial = /^dgrm-trial-[A-Za-z0-9]{6}$/.test(basename(root)) && existsSync(join(root, MARK)) && realpathSync(root) === root;
-  if (!isTrial) throw new Error(`${root} is not the folder of a trial. Name it as it was printed.`);
+// TEST:trial.test.ts[remove, worktrees]
+function remove(folder: string, env: Env): { gone: string[]; left: string[] } {
+  const mark = markOf(folder, env);
+  if (!mark) throw new Error(`${resolve(folder)} is not the folder of a trial. Name it as it was printed.`);
+  const { root, pid, started } = mark;
   const at = placesOf(root, env);
-  const { pid, started } = JSON.parse(readFileSync(join(root, MARK), "utf8"));
-  if (typeof pid === "number" && processRuns(pid, started)) throw new Error("The commander of this trial still runs. Leave it first.");
+  if (pid !== undefined && processRuns(pid, started)) throw new Error("The commander of this trial still runs. Leave it first.");
   const open = neighbors({ XDG_STATE_HOME: at.state }, "none");
   if (open.length) throw new Error(`Agents of this trial are still open: ${open.map(({ agent }) => agent.task).join(", ")}. Close their panes first.`);
 
-  /** The folder in which pi keeps the conversations of a folder, without the two strokes at its end. */
-  const sessions = (of: string) => sessionsFolder(env.PI_CODING_AGENT_DIR || usualAgentDir(env.HOME || homedir()), of).slice(0, -2);
-  const all = dirname(sessions(root));
-  // The name of the trial is in each of them, followed by a stroke: the end of the path, or what lies below it.
-  const ours = [basename(sessions(root)), basename(sessions(at.trees))];
-  const kept = existsSync(all) ? readdirSync(all).filter((name) => ours.some((one) => name.startsWith(`${one}-`))) : [];
-  const gone = [...kept.map((name) => join(all, name)), at.trees, root].filter((path) => lstatSync(path, { throwIfNoEntry: false })?.isDirectory());
-  for (const path of gone) rmSync(path, { recursive: true, force: true });
-  return gone;
+  // Everything is found before the first removal.
+  const trees = isFolder(at.trees) ? readdirSync(at.trees).map((name) => join(at.trees, name)) : [];
+  const own = trees.filter((tree) => isFolder(tree) && isOwnTree(tree, at.repo));
+  const records = dirname(tasksPlace({ XDG_STATE_HOME: at.state }, "none"));
+  const spaces = isFolder(records) ? readdirSync(records).map((name) => join(records, name)).filter(isFolder) : [];
+  const tasks = spaces.flatMap((space) => TaskFolder.all(space));
+  // A worktree that dgrm removed already is known from the tasks alone.
+  const worked = tasks.map((task) => task.task().folder).filter((each) => within(each, root) || within(each, at.trees));
+  /** Where pi keeps the conversations of these folders. Other folders can have the same name there, so it does not tell whose a file is. */
+  const places = new Set([root, at.repo, ...own, ...worked].map((each) => sessionsFolder(env.PI_CODING_AGENT_DIR || usualAgentDir(env.HOME || homedir()), realOf(each) ?? each)));
+  const real = new Set([...places].flatMap((place) => realOf(place) ?? []));
+  // A note is written by an agent, so it is believed only for a file in one of these places.
+  const noted = [...new Set(tasks.flatMap((task) => task.sessions()))];
+  const sessions = noted.filter((file) => lstatSync(file, { throwIfNoEntry: false })?.isFile() && real.has(realOf(dirname(file)) ?? ""));
+
+  for (const file of sessions) rmSync(file);
+  for (const tree of own) rmSync(tree, { recursive: true, force: true });
+  // Whatever still holds something is not only of this trial.
+  const empty = [...places, at.trees].filter((place) => isFolder(place) && !readdirSync(place).length);
+  for (const place of empty) rmdirSync(place);
+  // The records come last: with them a removal that failed in between can be done again.
+  rmSync(root, { recursive: true, force: true });
+  return { gone: [...sessions, ...own, ...empty, root], left: trees.filter((tree) => !own.includes(tree)) };
 }
 
 /**
@@ -258,7 +358,8 @@ async function main(args: string[], env: Env): Promise<number> {
   if (env[TASK_VAR] || env.DOGR_COMMANDER_TOKEN) throw new Error("This is for the user alone. An agent or a commander does not start a trial.");
   const say = (text: string) => process.stdout.write(`${text}\n`);
   if (args[0] === "--remove" && args.length === 2) {
-    say(["Removed:", ...remove(args[1]!, env)].join("\n"));
+    const { gone, left } = remove(args[1]!, env);
+    say(["Removed:", ...gone, ...(left.length ? ["Left alone, because it is no worktree of this trial:", ...left] : [])].join("\n"));
     return 0;
   }
   const dry = args[0] === "--dry-run";
@@ -274,7 +375,6 @@ async function main(args: string[], env: Env): Promise<number> {
     say(`A real start would be refused here: ${(error as Error).message}\n`);
   }
   const at = make(env);
-  writeFileSync(at.text, guide(at));
   say(guide(at));
   if (dry) {
     say("Dry run: dgrm was not started.");

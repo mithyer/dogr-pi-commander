@@ -2,8 +2,8 @@
 
 import assert from "node:assert/strict";
 import { execFileSync, spawnSync } from "node:child_process";
-import { existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
-import { basename, join } from "node:path";
+import { cpSync, existsSync, mkdirSync, readFileSync, readdirSync, realpathSync, symlinkSync, writeFileSync } from "node:fs";
+import { basename, dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Env } from "../src/backend.ts";
@@ -150,4 +150,165 @@ test("remove: only what a trial made, and not while somebody works there", (t) =
   assert.deepEqual([root, ...mine].filter(existsSync), []);
   assert.deepEqual([other, ...theirs].filter((path) => !existsSync(path)), []);
   assert.ok(existsSync(r.own));
+});
+
+test("half made: hooks of a template do not run, and when making it fails nothing stays behind", (t) => {
+  const r = alone(t);
+  const template = join(r.dir, "template");
+  mkdirSync(join(template, "hooks"), { recursive: true });
+  writeFileSync(join(template, "hooks", "post-commit"), `#!/bin/sh\ntouch ${JSON.stringify(join(r.dir, "ran"))}\n`, { mode: 0o755 });
+  writeFileSync(join(r.dir, ".gitconfig"), `[init]\n\ttemplateDir = ${template}\n`);
+  const { code, said } = trial(r.env, ["--dry-run"]);
+  assert.equal(code, 0, said);
+  const [root] = trials(r) as [string];
+  assert.ok(!existsSync(join(r.dir, "ran")));
+  assert.ok(!existsSync(join(root, basename(root), ".git/hooks/post-commit")), "nor later, when an agent commits");
+
+  // A git that fails at the commit, when most of the folder is there.
+  const bin = join(r.dir, "bin");
+  mkdirSync(bin);
+  writeFileSync(join(bin, "git"), '#!/bin/sh\nfor word in "$@"; do [ "$word" = commit ] && exit 1; done\nexit 0\n', { mode: 0o755 });
+  const failed = trial({ ...r.env, PATH: `${bin}:${r.env.PATH}` }, ["--dry-run"]);
+  assert.equal(failed.code, 1, failed.said);
+  assert.match(failed.said, /git[^]*commit/);
+  assert.deepEqual(trials(r), [root]);
+});
+
+test("remove: a copy under another name is refused, and a note takes only a file in a folder of the trial", (t) => {
+  const r = alone(t);
+  trial(r.env, ["--dry-run"]);
+  const [root] = trials(r) as [string];
+  const home = realpathSync(r.dir);
+  const copy = join(home, "dgrm-trial-777777");
+  cpSync(root, copy, { recursive: true });
+  assert.match(trial(r.env, ["--remove", copy]).said, /not the folder of a trial/);
+  assert.ok(existsSync(copy));
+
+  const repo = join(root, basename(root));
+  // The home folder of the rig goes through a link on macOS, and pi may name a file either way.
+  const place = (base: string, cwd: string) => join(base, ".pi/agent/sessions", `--${cwd.slice(1).replaceAll("/", "-")}--`);
+  const elsewhere = [join(place(home, join(home, "app")), "theirs.jsonl"), join(home, "notes.txt")];
+  const ours = join(place(r.dir, repo), "ours.jsonl");
+  for (const file of [...elsewhere, ours]) {
+    mkdirSync(dirname(file), { recursive: true });
+    writeFileSync(file, "made up");
+  }
+  const task = join(root, "state/dogr-pi-commander/space/c1");
+  mkdirSync(task, { recursive: true });
+  // A task that names a folder outside of the trial does not make that one a folder of it.
+  writeFileSync(join(task, "task.json"), JSON.stringify({ id: "c1", role: "coder", title: "x", folder: join(home, "app"), models: [{ model: "a/b" }], since: 1 }));
+  const notes = [...[...elsewhere, ours].map((session) => ({ kind: "started", pid: 1, at: 1, session })), { kind: "ended" }];
+  writeFileSync(join(task, "notes.jsonl"), notes.map((note) => `${JSON.stringify(note)}\n`).join(""));
+
+  const { code, said } = trial(r.env, ["--remove", root]);
+  assert.equal(code, 0, said);
+  assert.deepEqual(elsewhere.filter((file) => !existsSync(file)), []);
+  assert.ok(!existsSync(dirname(ours)), "its folder is empty then and goes as well");
+  assert.ok(existsSync(copy));
+});
+
+test("worktrees: only those of the trial's own repository are removed", (t) => {
+  const r = alone(t);
+  trial(r.env, ["--dry-run"]);
+  const [root] = trials(r) as [string];
+  const name = basename(root);
+  const trees = join(realpathSync(r.dir), ".dogr/worktrees", name);
+  const copy = join(realpathSync(r.dir), "elsewhere", name);
+  cpSync(join(root, name), copy, { recursive: true });
+  const add = (repo: string, branch: string) => {
+    execFileSync("git", ["-C", repo, "worktree", "add", "--quiet", "-b", branch, join(trees, branch)], { env: r.env as NodeJS.ProcessEnv, stdio: "pipe" });
+    writeFileSync(join(trees, branch, "rest.txt"), "not committed");
+  };
+  add(join(root, name), "ours");
+  add(copy, "theirs");
+  const { code, said } = trial(r.env, ["--remove", root]);
+  assert.equal(code, 0, said);
+  assert.ok(!existsSync(root));
+  assert.deepEqual(readdirSync(trees), ["theirs"]);
+  assert.ok(existsSync(join(trees, "theirs", "rest.txt")));
+  assert.match(said, /Left alone, because it is no worktree of this trial:\n.*theirs/);
+});
+
+test("remove: never deletes a folder not directly in the home folder, a symlinked or foreign mark, or a conversation of the user", async (t) => {
+  await t.test("not directly in the home folder", (sub) => {
+    const r = alone(sub);
+    assert.equal(trial(r.env, ["--dry-run"]).code, 0);
+    const [root] = trials(r) as [string];
+    const home = realpathSync(r.dir);
+    const name = basename(root);
+    const liveTree = join(home, ".dogr/worktrees", name, "feat");
+    mkdirSync(liveTree, { recursive: true });
+    // Uses the real mark of `root`, so only the place of the folder distinguishes this copy.
+    const copy = join(home, "backups", name);
+    mkdirSync(copy, { recursive: true });
+    writeFileSync(join(copy, "trial.json"), readFileSync(join(root, "trial.json")));
+    assert.equal(trial(r.env, ["--remove", copy]).code, 1);
+    assert.ok(existsSync(copy), "a folder not directly in the home folder is not removed");
+    assert.ok(existsSync(liveTree), "the worktree of the trial in home is untouched");
+  });
+
+  await t.test("symlinked mark", (sub) => {
+    const r = alone(sub);
+    assert.equal(trial(r.env, ["--dry-run"]).code, 0);
+    const [root] = trials(r) as [string];
+    const home = realpathSync(r.dir);
+    // Points to the real mark of `root`, so only the symlink check refuses it.
+    const linked = join(home, "dgrm-trial-999999");
+    mkdirSync(linked);
+    symlinkSync(join(root, "trial.json"), join(linked, "trial.json"));
+    assert.equal(trial(r.env, ["--remove", linked]).code, 1);
+    assert.ok(existsSync(linked), "a folder with a symlinked trial.json is not removed");
+  });
+
+  await t.test("foreign mark", (sub) => {
+    const r = alone(sub);
+    const home = realpathSync(r.dir);
+    const foreign = join(home, "dgrm-trial-888888");
+    mkdirSync(foreign);
+    writeFileSync(join(foreign, "trial.json"), "{}");
+    assert.equal(trial(r.env, ["--remove", foreign]).code, 1);
+    assert.ok(existsSync(foreign), "a folder with a foreign trial.json is not removed");
+  });
+
+  await t.test("conversations of the user", (sub) => {
+    const r = alone(sub);
+    assert.equal(trial(r.env, ["--dry-run"]).code, 0);
+    const [root] = trials(r) as [string];
+    const home = realpathSync(r.dir);
+    const name = basename(root);
+    const id = name.slice("dgrm-trial-".length);
+    const repo = join(root, name);
+    const writeSession = (cwd: string, file = "conv.jsonl") => {
+      const dir = join(home, ".pi/agent/sessions", `--${cwd.slice(1).replaceAll("/", "-")}--`);
+      mkdirSync(dir, { recursive: true });
+      const full = join(dir, file);
+      writeFileSync(full, `${JSON.stringify({ type: "session", version: 3, id: "u1", cwd })}\n`);
+      return full;
+    };
+
+    const ownSession = writeSession(repo, "agent.jsonl");
+    const ownUserSession = writeSession(repo, "user.jsonl");
+    const task = join(root, "state/dogr-pi-commander/space/c1");
+    mkdirSync(task, { recursive: true });
+    writeFileSync(join(task, "task.json"), JSON.stringify({ id: "c1", role: "coder", title: "x", folder: repo, models: [{ model: "a/b" }], since: Date.now() }));
+    writeFileSync(
+      join(task, "notes.jsonl"),
+      `${JSON.stringify({ kind: "started", pid: process.pid, at: Date.now(), session: ownSession })}\n${JSON.stringify({ kind: "ended" })}\n`,
+    );
+
+    const kept: [string, string][] = [
+      ["unnoted user conversation in the trial folder", ownUserSession],
+      ["folder that only shares a prefix", writeSession(join(home, `${name}-notes`))],
+      ["folder with slashes in place of hyphens", writeSession(join(home, "dgrm", "trial", id))],
+      ["worktree of another repository sharing a prefix", writeSession(join(home, ".dogr/worktrees", `${name}-app`, "main"))],
+    ];
+    assert.equal(trial(r.env, ["--remove", root]).code, 0);
+    assert.ok(!existsSync(root));
+    assert.ok(!existsSync(ownSession), "the conversation noted by an agent of the trial is removed");
+    assert.deepEqual(
+      kept.filter(([, file]) => !existsSync(file)).map(([why]) => why),
+      [],
+      "conversations of the user stay",
+    );
+  });
 });
