@@ -122,7 +122,7 @@ test("taking over: a lock of a parked thread goes over with the yes of the user 
   assert.match(texts[0]!, /held by thread t1 \("their goal"\) of another commander \(space "Other"\), which is parked\./);
   assert.equal(theirs.find("t1")?.locks?.length, 1);
   user.confirm = true;
-  assert.match(await goal({ thread: "t1", locks: ["staging"] }), /t1 holds staging until .* Taken over: staging from t1 of the space "Other"/);
+  assert.match(await goal({ thread: "t1", locks: ["staging"] }), /t1 holds staging until .* Taken over, after the program asked the user and the user said yes: staging from t1 of the space "Other"/);
   // The other one still has it in its file, and nobody counts it.
   const looker = { env, place, thread: "t9" };
   assert.ok(holderOf([full("staging")], looker)?.space, "it is held by this space now");
@@ -148,9 +148,9 @@ test("taking over: a lock of a parked thread goes over with the yes of the user 
 test("taking over: within one space the parked thread loses the lock at once", async (t) => {
   const { goal, call, asked } = await beside(t);
   await goal({ summary: "one", locks: ["staging"], newLock: "x" });
-  assert.match(await call("goal_status", { state: "parked", thread: "t1" }), /It keeps staging/);
+  assert.match(await call("goal_status", { state: "parked", thread: "t1" }), /It keeps staging: .* only with a yes of the user/);
   assert.match(await call("space_status"), /\{"thread":"t1","goal":"one","holds":"staging"\}/);
-  assert.match(await goal({ summary: "two", locks: ["staging"] }), /t2 holds staging until .* Taken over: staging from t1\./);
+  assert.match(await goal({ summary: "two", locks: ["staging"] }), /t2 holds staging until .* Taken over, after the program asked the user and the user said yes: staging from t1\./);
   assert.deepEqual(asked, [TAKING_OVER]);
   assert.doesNotMatch(await goal({ thread: "t1" }), /holds/);
   assert.match(await call("goal_status", { state: "done", thread: "t2" }), /^t2 \("two"\) is done now/);
@@ -309,6 +309,7 @@ test("taking over: a closed commander that restarts during a takeover waits for 
   const pi = load();
   const ctx = {
     cwd: project.folder,
+    isIdle: () => true,
     model: { provider: "own", id: "model" },
     modelRegistry: { find: () => ({ provider: "own", id: "model" }), hasConfiguredAuth: () => true, getAvailable: () => [] },
     sessionManager: { getBranch: () => [] },
@@ -532,4 +533,41 @@ test("a no to a taking over: who waits then is found by the others, also with a 
   assert.match(await goal({ thread: "t1", locks: ["staging"], newLock: "x" }), /does not want it taken over/);
   const root = realpathSync(join(r.dir, "own-state", "dogr-pi-commander"));
   assert.ok(spacePlaces(env, tasksPlace(env, "other")).some((place) => place.startsWith(root)));
+});
+
+test("an agent at rest: the lock it gave back is told in the same message as its report", async (t) => {
+  const { goal, start, call, sent } = await beside(t);
+  await goal({ summary: "one" });
+  await goal({ summary: "two", thread: "new" });
+  await start("planner", "work", { thread: "t1", locks: ["staging"], newLock: "x" });
+  await assert.rejects(start("planner", "work", { thread: "t2", locks: ["staging"] }), /t2 waits for it/);
+  await call("agent_send", { task: "p1", instruction: "report" });
+  await until(() => sent.some((line) => line.includes("p1 handed in a report")));
+  assert.match(sent.find((line) => line.includes("p1 handed in a report"))!, /staging is free now, and thread t2 \("two"\) waited for it/);
+  assert.equal(sent.filter((line) => line.includes("staging is free now")).length, 1);
+});
+
+test("overtaken: a lock that comes free while the model works is told after its turn, and not when the thread got it meanwhile", async (t) => {
+  const { goal, give, theirs, user, sent } = await beside(t);
+  give("staging");
+  await goal({ summary: "one", locks: ["staging"], newLock: "x" });
+  user.idle = false;
+  theirs.keepLocks("t1", []);
+  // Longer than the time between two looks at the locks.
+  await new Promise((next) => setTimeout(next, 6_500));
+  assert.deepEqual(sent, [], "nothing is put behind the turn");
+  await goal({ thread: "t1", locks: ["staging"] });
+  user.idle = true;
+  await new Promise((next) => setTimeout(next, 2_500));
+  assert.deepEqual(sent, [], "it has the lock");
+
+  await goal({ thread: "t1", locks: ["none"] });
+  give("staging");
+  await goal({ thread: "t1", locks: ["staging"] });
+  user.idle = false;
+  theirs.keepLocks("t1", []);
+  await new Promise((next) => setTimeout(next, 6_500));
+  user.idle = true;
+  await until(() => sent.length);
+  assert.match(sent[0]!, /staging is free now, and thread t1/);
 });

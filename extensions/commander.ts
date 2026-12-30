@@ -1150,7 +1150,7 @@ export default function commander(pi: ExtensionAPI): void {
     threads.wait(id, []);
     return [
       ...(sure(locks).length ? [`${id} holds ${lockText(sure(locks))} until it gives that back or is over, also while it is parked.`] : locks.length ? [] : [`${id} holds no lock.`]),
-      ...(holders.length ? [`Taken over: ${holders.map(({ lock, task, space }) => `${lockText([lock])} from ${task}${space === undefined ? "" : ` of the space ${JSON.stringify(oneLine(space))}`}`).join(", ")}. Look first what was left half done there.`] : []),
+      ...(holders.length ? [`Taken over, after the program asked the user and the user said yes: ${holders.map(({ lock, task, space }) => `${lockText([lock])} from ${task}${space === undefined ? "" : ` of the space ${JSON.stringify(oneLine(space))}`}`).join(", ")}. Look first what was left half done there.`] : []),
       ...(back.length ? [`Given back: ${lockText(back)}.`] : []),
     ].join(" ");
   };
@@ -1190,6 +1190,10 @@ export default function commander(pi: ExtensionAPI): void {
 
   /** When the locks were looked at last, in milliseconds. */
   let locksLooked = 0;
+  /** Whether the locks that threads wait for were left aside because the model was at work. */
+  let waitsAside = false;
+  /** What the locks brought and no message took along yet. It is kept here, so that a look that fails half-way does not lose it. */
+  let locksUntold = "";
 
   /** The files shared by two threads that the model was told of. Only in memory: a new commander says it once more. */
   const toldShared = new Set<string>();
@@ -1487,26 +1491,37 @@ export default function commander(pi: ExtensionAPI): void {
     throw new Error(`A change of ${id} for ${from} still waits: ${next}. Then it can work for another thread. Or take another agent.`);
   };
 
-  /** Tells the model what became of the locks that its threads have or wait for; with `wake` that starts a turn. */
-  // TEST:thread-locks.test.ts[another commander, left behind, a circle, opened cold]
-  const lookAtLocks = (parts: Parts, ctx: ExtensionContext, wake: boolean): void => {
-    if (deciding || Date.now() - locksLooked < LOCKS_EVERY) return;
+  /**
+   * Looks what became of the locks that the threads have or wait for, and shows the user what the window does not show otherwise.
+   *
+   * While the model works, a note would wait for the end of its turn, and the thread can have got the lock until then. So what threads wait
+   * for is looked at once the model is at rest: what is told then is true, and a thread that got its lock meanwhile waits no more.
+   *
+   * @param parts - the space with its threads
+   * @param ctx - the window, and whether the model works
+   * @param wake - whether what is found starts a turn
+   * @returns what the model is to be told, or an empty text
+   */
+  // TEST:thread-locks.test.ts[another commander, left behind, a circle, opened cold, an agent at rest, overtaken]
+  const lockNews = (parts: Parts, ctx: ExtensionContext, wake: boolean): string => {
+    const busy = wake && !ctx.isIdle();
+    const catchUp = waitsAside && !busy;
+    if (deciding || (!catchUp && Date.now() - locksLooked < LOCKS_EVERY)) return "";
     locksLooked = Date.now();
+    waitsAside = busy;
     parts.threads.forgetOver();
     const lost = lostLocks(parts);
     // When a commander is only opened nothing of this starts a turn, and the window does not show the note: the user is told all of it, as with
     // a wake-up that is over.
-    const news = waitNews(parts);
+    const news = busy ? [] : waitNews(parts);
     for (const { shows } of news.filter(({ free }) => free || !wake)) ctx.ui.notify(shows, "info");
     if (!wake) for (const line of lost) ctx.ui.notify(line, "info");
     const said = [...lost, ...news.map(({ text }) => text)];
-    if (!said.length) return;
-    if (wake) {
+    if (said.length && wake) {
       goalReminded = false;
       errands.push("other");
     }
-    const content = `[note of dgrm, not a message of the user] ${said.join(" ")}`;
-    pi.sendMessage({ customType: "agent-news", content, display: true }, wake ? { triggerTurn: true, deliverAs: "followUp" } : {});
+    return said.length ? `[note of dgrm, not a message of the user] ${said.join(" ")}` : "";
   };
 
   /** Shows the agents in the footer and wakes the model when one of them or a scheduled wake-up needs it. */
@@ -1525,6 +1540,22 @@ export default function commander(pi: ExtensionAPI): void {
     }
     const batch = crew.news(minutes);
     if (wake && batch.length) goalReminded = false;
+    // An agent that came to rest gave back its locks, so this look does not wait for its time.
+    if (batch.length) locksLooked = 0;
+    // What the locks bring goes along with the first message: a second one would come only after the turn that the first one starts.
+    let failed: { error: unknown } | undefined;
+    try {
+      locksUntold ||= lockNews(all, ctx, wake);
+    } catch (error) {
+      // The news of the agents is told only once, so it goes out first.
+      failed = { error };
+    }
+    /** Adds that to a message, once. */
+    const withLocks = (content: string): string => {
+      const text = locksUntold ? `${content}\n\n${locksUntold}` : content;
+      locksUntold = "";
+      return text;
+    };
     for (const news of batch) {
       // Only what starts work is reminded of: opening a commander must not cost by itself.
       if (wake && news.undecided) toDecide.add(news.agent.task);
@@ -1539,7 +1570,7 @@ export default function commander(pi: ExtensionAPI): void {
       // The content is written for the model; the window of the commander words these facts for the user.
       const details = { task: agent.task, role: agent.role, title: agent.title, thread: agent.thread, state: agent.state, outcome, late, question, wake };
       pi.sendMessage(
-        { customType: "agent-news", content: tell(news, toName(threads, agent), questions || late ? [] : sharedFiles(all, agent)), display: true, details },
+        { customType: "agent-news", content: withLocks(tell(news, toName(threads, agent), questions || late ? [] : sharedFiles(all, agent))), display: true, details },
         wake ? { triggerTurn: true, deliverAs: "followUp" } : {},
       );
     }
@@ -1565,14 +1596,19 @@ export default function commander(pi: ExtensionAPI): void {
         pi.sendMessage(
           {
             customType: "agent-news",
-            content: `[note of dgrm, not a message of the user] ${said} Check current status (space_status / task_report) and continue.`,
+            content: withLocks(`[note of dgrm, not a message of the user] ${said} Check current status (space_status / task_report) and continue.`),
             display: true,
           },
           { triggerTurn: true, deliverAs: "followUp" },
         );
       }
     }
-    lookAtLocks(all, ctx, wake);
+    if (locksUntold) {
+      const content = locksUntold;
+      locksUntold = "";
+      pi.sendMessage({ customType: "agent-news", content, display: true }, wake ? { triggerTurn: true, deliverAs: "followUp" } : {});
+    }
+    if (failed) throw failed.error;
     const agents = crew.list().map((agent) => `${agent.task} ${agent.asks ? "asks" : agent.state}`);
     const next = answering ? undefined : followup.footer();
     ctx.ui.setStatus("commander", [`commander of ${name}`, ...agents, ...(next ? [next] : [])].join(" · "));
@@ -3323,7 +3359,7 @@ export default function commander(pi: ExtensionAPI): void {
       if (state === "done" && named === undefined) return `Marked the goal finished.${woken}${waitText(parts)}`;
       const working = crew.list().filter((agent) => agent.thread === id && agent.state === "working").map(({ task }) => task);
       const still = working.length ? ` Still working for it: ${working.join(", ")}.` : "";
-      const keeps = over.locks ? ` It keeps ${heldText(over)}: end it, or open it and give that back, when nobody needs it.` : "";
+      const keeps = over.locks ? ` It keeps ${heldText(over)}: end it, or open it and give that back, when nobody needs it. Another goal can take it over only with a yes of the user, for which the program asks.` : "";
       return `${nameThreads([over])} is ${state} now.${woken}${still}${keeps}${nextUp(threads, over)}${waitText(parts)}${others(id)}`;
     },
     ["summary", "thread", "after", "locks", "newLock"],

@@ -88,8 +88,8 @@ export async function inSpace(t: TestContext, settings: { roles?: Record<string,
   const statuses: string[] = [];
   /** The menus that were shown, each with what could be picked. */
   const menus: string[][] = [];
-  /** What the user answers: `confirm` to every yes-or-no question, `picks` to the menus in their order. */
-  const user = { confirm: true, picks: [] as string[] };
+  /** What the user answers: `confirm` to every yes-or-no question, `picks` to the menus in their order. `idle`: whether the model is at rest. */
+  const user = { confirm: true, picks: [] as string[], idle: true };
   // The stand-in of dgrs cannot start the last one.
   const known = ["own/model", "a/one", "a/two", "made-up/norun"].map((name) => ({ provider: name.split("/")[0]!, id: name.split("/")[1]! }));
   /** Whether the call before told the window that the extension itself asks next. */
@@ -101,6 +101,7 @@ export async function inSpace(t: TestContext, settings: { roles?: Record<string,
   };
   const ctx = {
     cwd: r.dir,
+    isIdle: () => user.idle,
     model: known[0],
     modelRegistry: {
       find: (provider: string, id: string) => known.find((model) => model.provider === provider && model.id === id),
