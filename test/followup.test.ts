@@ -149,3 +149,33 @@ test("describe: formats space_status lines, footer fragment, and tolerates corru
     "Scheduled wake-up at 14:15 (in 10 min): Retry coder after quota reset",
   ]);
 });
+
+test("threads: each has a wake-up beside the one of the space, and those due together count as one", (t) => {
+  const { env } = scratch(t);
+  const f = new FollowUp(env, "s1");
+  const minute = 60_000;
+  f.schedule(3, "space", 0);
+  f.schedule(1, "first of t1", 0, "t1");
+  f.schedule(2, "build of t1", 0, "t1");
+  f.schedule(30, "quota of t2", 0, "t2");
+  const kept = new FollowUp(env, "s1");
+  assert.deepEqual(kept.scheduled.map(({ thread, reason }) => [thread, reason]), [["t1", "build of t1"], [undefined, "space"], ["t2", "quota of t2"]]);
+  assert.equal(kept.wake?.reason, "space");
+  assert.equal(kept.footer(), `wake ${formatTime(2 * minute)}`);
+  assert.match(kept.describe(0)[0]!, /^Scheduled wake-up for t1 at \d\d:\d\d \(in 2 min\): build of t1$/);
+
+  assert.deepEqual(kept.takeDueWake(3 * minute), {
+    ...{ at: 2 * minute, reason: "build of t1", thread: "t1", streak: 1 },
+    more: [{ at: 3 * minute, reason: "space" }],
+  });
+  assert.equal(kept.takeDueWake(3 * minute), undefined);
+  assert.equal(kept.cancelWake(), false, "the one of a thread is not the one of the space");
+  assert.equal(kept.cancelWake("t2"), true);
+  assert.deepEqual(new FollowUp(env, "s1").scheduled, []);
+
+  // On a cold start they are dropped one after the other.
+  kept.schedule(1, "a", 0, "t1");
+  kept.schedule(1, "b", 0);
+  assert.equal([kept.dropExpiredWake(minute), kept.dropExpiredWake(minute)].filter(Boolean).length, 2);
+  assert.equal(kept.dropExpiredWake(minute), undefined);
+});

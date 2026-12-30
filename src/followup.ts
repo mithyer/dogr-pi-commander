@@ -1,5 +1,6 @@
-// Follow-up state of one commander space: a one-shot scheduled wake-up (`wake_after`) and the active goal (`goal_status`).
-// Persisted next to the space's tasks so an update restart keeps both, and bounded so unattended runs cannot loop forever.
+// Follow-up state of one commander space: the one-shot scheduled wake-ups (`wake_after`), one of the space and one for each thread.
+// Persisted next to the space's tasks so an update restart keeps them, and bounded so unattended runs cannot loop forever. The goals are
+// threads (`threads.ts`); the single goal that versions without threads kept here is only taken over.
 
 import { existsSync, mkdirSync, readFileSync } from "node:fs";
 import { dirname, join } from "node:path";
@@ -27,9 +28,11 @@ export interface ScheduledWake {
   at: number;
   /** Why it asked to be woken: one short line shown to the user and handed back when it fires. */
   reason: string;
+  /** The thread it belongs to; missing for the one of the space. */
+  thread?: string;
 }
 
-/** An active multi-step goal that has not been marked finished yet. */
+/** The active goal of a version without threads. */
 export interface ActiveGoal {
   /** What the goal is and what still remains, in one short line. */
   summary: string;
@@ -39,13 +42,18 @@ export interface ActiveGoal {
 
 /** What `followup.json` stores on disk. */
 interface StoredFollowUp {
-  /** Pending one-shot wake-up, if any. */
+  /** Pending one-shot wake-up of the space, if any. Older versions know only this one. */
   wake?: ScheduledWake;
-  /** Active goal, if any. */
+  /** Pending wake-ups of threads, at most one for each. */
+  wakes?: ScheduledWake[];
+  /** Active goal of a version without threads, if any. */
   goal?: ActiveGoal;
   /** Consecutive automatic wake-ups since the user last sent a real message. */
   wakeStreak?: number;
 }
+
+/** The same in memory, with nothing left out that can be counted. */
+type State = StoredFollowUp & Required<Pick<StoredFollowUp, "wakes" | "wakeStreak">>;
 
 /** Result of trying to schedule a wake-up. */
 export type ScheduleResult = { ok: true; wake: ScheduledWake } | { ok: false; refusal: string };
@@ -66,6 +74,14 @@ export function formatTime(at: number): string {
 const plainLine = (text: string): string => text.replace(/[\p{Cc}\p{Cf}\u2028\u2029\s]+/gu, " ").trim();
 
 /**
+ * Cleans a one-line note that was read from a file.
+ *
+ * @param text - what stands there
+ * @returns the note, empty when it is none
+ */
+export const storedLine = (text: unknown): string => (typeof text === "string" ? plainLine(text).slice(0, MAX_TEXT) : "");
+
+/**
  * Cleans and validates a short one-line note (wake-up reason or goal summary).
  *
  * @param text - raw text from the model
@@ -73,7 +89,8 @@ const plainLine = (text: string): string => text.replace(/[\p{Cc}\p{Cf}\u2028\u2
  * @returns cleaned text
  * @throws Error when empty or longer than {@link MAX_TEXT}
  */
-function checkedLine(text: unknown, label: string): string {
+// TEST:followup.test.ts[schedule, goal]
+export function checkedLine(text: unknown, label: string): string {
   const line = plainLine(typeof text === "string" ? text : "");
   if (!line) throw new Error(`The ${label} is empty.`);
   if (line.length > MAX_TEXT) throw new Error(`The ${label} is longer than ${MAX_TEXT} characters.`);
@@ -81,7 +98,7 @@ function checkedLine(text: unknown, label: string): string {
 }
 
 /**
- * Manages the persisted one-shot wake-up and active goal of one commander space.
+ * Manages the persisted one-shot wake-ups of one commander space.
  */
 // TEST:followup.test.ts, extension.test.ts[wake_after, goal_status]
 export class FollowUp {
@@ -90,7 +107,7 @@ export class FollowUp {
   /** Duration of one minute in milliseconds (60 000 normally; shorter in tests via {@link WAKE_UNIT_VAR}). */
   readonly #minuteMs: number;
   /** In-memory mirror of the persisted state. */
-  #state: { wake?: ScheduledWake; goal?: ActiveGoal; wakeStreak: number };
+  #state: State;
 
   /**
    * @param env - environment variables for locating the state folder
@@ -103,12 +120,19 @@ export class FollowUp {
     this.#state = this.#load();
   }
 
-  /** The currently scheduled wake-up, if any. */
+  /** The currently scheduled wake-up of the space, if any. */
   get wake(): ScheduledWake | undefined {
     return this.#state.wake;
   }
 
-  /** The currently active goal, if any. */
+  /** Every scheduled wake-up, those of threads included, the next one first. */
+  // TEST:followup.test.ts[threads]
+  get scheduled(): ScheduledWake[] {
+    const { wake, wakes } = this.#state;
+    return [...(wake ? [wake] : []), ...wakes].sort((a, b) => a.at - b.at);
+  }
+
+  /** The active goal that a version without threads left behind, if any. */
   get goal(): ActiveGoal | undefined {
     return this.#state.goal;
   }
@@ -119,16 +143,17 @@ export class FollowUp {
   }
 
   /**
-   * Schedules (or replaces) the space's one-shot wake-up.
+   * Schedules (or replaces) the one-shot wake-up of the space or of a thread.
    *
    * @param minutes - delay in minutes, between {@link MIN_WAKE_MINUTES} and {@link MAX_WAKE_MINUTES}
    * @param reason - short sentence explaining what to check or resume when woken
    * @param now - current time in milliseconds; defaults to `Date.now()`
+   * @param thread - the thread it belongs to; left out for the one of the space
    * @returns either the scheduled wake-up or a refusal when the unattended streak limit is reached
    * @throws Error when `minutes` or `reason` is invalid
    */
-  // TEST:followup.test.ts[schedule]
-  schedule(minutes: unknown, reason: unknown, now = Date.now()): ScheduleResult {
+  // TEST:followup.test.ts[schedule, threads]
+  schedule(minutes: unknown, reason: unknown, now = Date.now(), thread?: string): ScheduleResult {
     if (typeof minutes !== "number" || !Number.isFinite(minutes) || minutes < MIN_WAKE_MINUTES || minutes > MAX_WAKE_MINUTES) {
       throw new Error(`minutes must be a number from ${MIN_WAKE_MINUTES} to ${MAX_WAKE_MINUTES}.`);
     }
@@ -141,55 +166,69 @@ export class FollowUp {
           "Tell the user what still waits instead of scheduling another.",
       };
     }
-    const wake: ScheduledWake = { at: now + Math.round(minutes * this.#minuteMs), reason: text };
-    this.#state = { ...this.#state, wake };
+    const wake: ScheduledWake = { at: now + Math.round(minutes * this.#minuteMs), reason: text, ...(thread ? { thread } : {}) };
+    this.#state = this.#without([thread]);
+    if (thread) this.#state.wakes.push(wake);
+    else this.#state.wake = wake;
     this.#save();
     return { ok: true, wake };
   }
 
   /**
-   * Cancels any scheduled wake-up.
+   * Cancels the scheduled wake-up of the space or of a thread.
    *
+   * @param thread - the thread; left out for the one of the space
    * @returns true when a pending wake-up was removed
    */
-  // TEST:followup.test.ts[schedule]
-  cancelWake(): boolean {
-    if (!this.#state.wake) return false;
-    const { wake: _wake, ...rest } = this.#state;
-    this.#state = rest;
+  // TEST:followup.test.ts[schedule, threads]
+  cancelWake(thread?: string): boolean {
+    if (!this.scheduled.some((wake) => wake.thread === thread)) return false;
+    this.#state = this.#without([thread]);
     this.#save();
     return true;
   }
 
   /**
-   * Fires and consumes the scheduled wake-up if its time has arrived, incrementing the automatic wake streak.
+   * Removes the wake-ups of threads that are not open any more. The one of the space stays.
+   *
+   * @param open - the ids of the open threads
+   */
+  // TEST:threads.test.ts[old goal]
+  keepWakes(open: string[]): void {
+    const over = this.#state.wakes.flatMap(({ thread }) => (open.includes(thread!) ? [] : [thread]));
+    if (!over.length) return;
+    this.#state = this.#without(over);
+    this.#save();
+  }
+
+  /**
+   * Fires and consumes every scheduled wake-up whose time has arrived. All of them count as one in the automatic wake streak, because
+   * they are told in one message and cost one turn.
    *
    * @param now - current time in milliseconds; defaults to `Date.now()`
-   * @returns the due wake-up with its new streak count, or undefined when none is due yet
+   * @returns the earliest due wake-up with the new streak count, and in `more` the others that are due; undefined when none is due yet
    */
-  // TEST:followup.test.ts[due]
-  takeDueWake(now = Date.now()): (ScheduledWake & { streak: number }) | undefined {
-    const { wake } = this.#state;
-    if (!wake || now < wake.at) return undefined;
+  // TEST:followup.test.ts[due, threads]
+  takeDueWake(now = Date.now()): (ScheduledWake & { streak: number; more?: ScheduledWake[] }) | undefined {
+    const [first, ...more] = this.scheduled.filter((wake) => now >= wake.at);
+    if (!first) return undefined;
     const streak = this.#state.wakeStreak + 1;
-    const { wake: _wake, ...rest } = this.#state;
-    this.#state = { ...rest, wakeStreak: streak };
+    this.#state = { ...this.#without([first, ...more].map(({ thread }) => thread)), wakeStreak: streak };
     this.#save();
-    return { ...wake, streak };
+    return { ...first, streak, ...(more.length ? { more } : {}) };
   }
 
   /**
    * Drops a wake-up that expired while `dgrm` was closed on a cold start, without counting it as a fired wake.
    *
    * @param now - current time in milliseconds; defaults to `Date.now()`
-   * @returns the expired wake-up that was dropped, or undefined
+   * @returns the earliest expired wake-up, which was dropped, or undefined when none is left
    */
   // TEST:followup.test.ts[due]
   dropExpiredWake(now = Date.now()): ScheduledWake | undefined {
-    const { wake } = this.#state;
+    const [wake] = this.scheduled;
     if (!wake || now < wake.at) return undefined;
-    const { wake: _wake, ...rest } = this.#state;
-    this.#state = rest;
+    this.#state = this.#without([wake.thread]);
     this.#save();
     return wake;
   }
@@ -203,7 +242,8 @@ export class FollowUp {
   }
 
   /**
-   * Marks a goal as active (or updates its remaining summary).
+   * Writes a goal in the way of the versions without threads. The commander does not call this any more, see `Threads.activate`; it keeps
+   * that form tested, which `Threads.takeOver` reads.
    *
    * @param summary - short sentence naming the goal and what remains
    * @param now - current time in milliseconds; defaults to `Date.now()`
@@ -219,7 +259,7 @@ export class FollowUp {
   }
 
   /**
-   * Marks the active goal finished and clears it.
+   * Clears the goal of a version without threads, once it is a thread.
    *
    * @returns true when an active goal was cleared
    */
@@ -232,11 +272,11 @@ export class FollowUp {
     return true;
   }
 
-  /** Clears both the scheduled wake-up and active goal and resets the streak (used on `/stop`, `/new`, `/resume`). */
+  /** Clears all scheduled wake-ups and an old goal and resets the streak (used on `/stop`, `/new`, `/resume`). */
   // TEST:followup.test.ts[clearAll]
   clearAll(): void {
-    if (!this.#state.wake && !this.#state.goal && this.#state.wakeStreak === 0) return;
-    this.#state = { wakeStreak: 0 };
+    if (!this.scheduled.length && !this.#state.goal && this.#state.wakeStreak === 0) return;
+    this.#state = { wakes: [], wakeStreak: 0 };
     this.#save();
   }
 
@@ -250,10 +290,9 @@ export class FollowUp {
   describe(now = Date.now()): string[] {
     const lines: string[] = [];
     if (this.#state.goal) lines.push(`Active goal: ${this.#state.goal.summary}`);
-    if (this.#state.wake) {
-      const left = Math.max(0, Math.ceil((this.#state.wake.at - now) / this.#minuteMs));
-      const when = formatTime(this.#state.wake.at);
-      lines.push(`Scheduled wake-up at ${when} (in ${left} min): ${this.#state.wake.reason}`);
+    for (const { at, reason, thread } of this.scheduled) {
+      const left = Math.max(0, Math.ceil((at - now) / this.#minuteMs));
+      lines.push(`Scheduled wake-up ${thread ? `for ${thread} ` : ""}at ${formatTime(at)} (in ${left} min): ${reason}`);
     }
     return lines;
   }
@@ -265,29 +304,41 @@ export class FollowUp {
    */
   // TEST:followup.test.ts[describe]
   footer(): string | undefined {
-    return this.#state.wake ? `wake ${formatTime(this.#state.wake.at)}` : undefined;
+    const [next] = this.scheduled;
+    return next && `wake ${formatTime(next.at)}`;
+  }
+
+  /** Copies the state without the wake-ups of these threads; `undefined` stands for the one of the space. */
+  #without(threads: (string | undefined)[]): State {
+    const { wake, wakes, ...rest } = this.#state;
+    return { ...rest, ...(wake && !threads.includes(undefined) ? { wake } : {}), wakes: wakes.filter(({ thread }) => !threads.includes(thread)) };
   }
 
   /** Reads `followup.json`, tolerating a missing or corrupt file. */
-  #load(): { wake?: ScheduledWake; goal?: ActiveGoal; wakeStreak: number } {
-    if (!existsSync(this.#file)) return { wakeStreak: 0 };
+  #load(): State {
+    if (!existsSync(this.#file)) return { wakes: [], wakeStreak: 0 };
     try {
       const raw = JSON.parse(readFileSync(this.#file, "utf8")) as StoredFollowUp;
-      const rawWake = typeof raw?.wake?.reason === "string" ? plainLine(raw.wake.reason).slice(0, MAX_TEXT) : "";
-      const wake =
-        raw?.wake && typeof raw.wake.at === "number" && Number.isFinite(raw.wake.at) && rawWake
-          ? { at: raw.wake.at, reason: rawWake }
-          : undefined;
-      const rawGoal = typeof raw?.goal?.summary === "string" ? plainLine(raw.goal.summary).slice(0, MAX_TEXT) : "";
+      /** Reads one wake-up, or nothing when it is not whole. */
+      const wakeOf = (each?: ScheduledWake | null): ScheduledWake | undefined => {
+        const reason = storedLine(each?.reason);
+        return each && Number.isFinite(each.at) && reason ? { at: each.at, reason } : undefined;
+      };
+      const wake = wakeOf(raw?.wake);
+      const wakes = (Array.isArray(raw?.wakes) ? raw.wakes : []).flatMap((each): ScheduledWake[] => {
+        const found = wakeOf(each);
+        return found && typeof each.thread === "string" && each.thread ? [{ ...found, thread: each.thread }] : [];
+      });
+      const rawGoal = storedLine(raw?.goal?.summary);
       const goal =
         raw?.goal && typeof raw.goal.at === "number" && Number.isFinite(raw.goal.at) && rawGoal
           ? { at: raw.goal.at, summary: rawGoal }
           : undefined;
       const wakeStreak =
         typeof raw?.wakeStreak === "number" && Number.isInteger(raw.wakeStreak) && raw.wakeStreak > 0 ? raw.wakeStreak : 0;
-      return { ...(wake ? { wake } : {}), ...(goal ? { goal } : {}), wakeStreak };
+      return { ...(wake ? { wake } : {}), wakes, ...(goal ? { goal } : {}), wakeStreak };
     } catch {
-      return { wakeStreak: 0 };
+      return { wakes: [], wakeStreak: 0 };
     }
   }
 
@@ -296,6 +347,7 @@ export class FollowUp {
     mkdirSync(dirname(this.#file), { recursive: true, mode: 0o700 });
     const out: StoredFollowUp = {
       ...(this.#state.wake ? { wake: this.#state.wake } : {}),
+      ...(this.#state.wakes.length ? { wakes: this.#state.wakes } : {}),
       ...(this.#state.goal ? { goal: this.#state.goal } : {}),
       ...(this.#state.wakeStreak > 0 ? { wakeStreak: this.#state.wakeStreak } : {}),
     };

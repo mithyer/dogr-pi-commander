@@ -75,6 +75,8 @@ export interface Order {
   reviews?: string[];
   /** The models of the task from this instruction on, when the user set others than before. */
   models?: Choice[];
+  /** The thread that an instruction belongs to, see `Threads`; missing when it belongs to none. */
+  thread?: string;
 }
 
 /** What calls of a plugin's tool have in common that can be allowed together: small steps with one tool on one device. */
