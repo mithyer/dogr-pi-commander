@@ -2,7 +2,7 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import type { News } from "../src/crew.ts";
+import type { AgentFacts, News } from "../src/crew.ts";
 import { type Known, Reminders } from "../src/reminders.ts";
 
 /** An agent as the reminders see it. */
@@ -101,4 +101,27 @@ test("goal: it is reminded of once until something happens, and not after a turn
   assert.equal(reminders.settled(false), false);
   reminders.ran(false);
   assert.deepEqual([reminders.settled(true), reminders.settled(false)], [false, true]);
+});
+
+test("found: a commander that goes on is reminded of what the one before left open", () => {
+  const agents: Record<string, Made> = {
+    ...{ c1: { state: "report", undecided: true }, c2: { state: "working", undecided: true }, c3: { state: "stopped", undecided: true }, c4: { state: "gone", undecided: true } },
+    ...{ d1: { state: "report", outcome: "question" }, d2: { state: "report", outcome: "done" }, p1: { state: "working", asks: [3] } },
+  };
+  const facts = Object.entries(agents).map(([task, { asks, ...more }]) => ({ task, ...more, asks: asks?.map((id) => ({ id })) })) as unknown as AgentFacts[];
+  const reminders = new Reminders();
+  reminders.begin(false);
+  reminders.find(facts, crewOf(agents));
+  assert.deepEqual(taken(reminders, agents), [["c1", "c4"], ["p1 3", "d1 report"]]);
+  assert.deepEqual(taken(reminders, agents), [[], []]);
+
+  // The form that is open may be about these very questions.
+  reminders.begin(true);
+  reminders.find(facts, crewOf(agents));
+  assert.deepEqual(taken(reminders, agents), [["c1", "c4"], []]);
+  reminders.wrote();
+  assert.deepEqual(taken(reminders, agents), [[], ["p1 3", "d1 report"]]);
+
+  reminders.begin(false, true);
+  assert.equal(reminders.halted, true);
 });

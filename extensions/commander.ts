@@ -129,6 +129,9 @@ const OPEN_AGAIN_AFTER = 5_000;
 /** How long wake-ups wait at least for the turn on a message of the user, in milliseconds, before a commander at rest counts as done with it. */
 const ANSWER_LIMIT = 10_000;
 
+/** Marks the message that says that the user stopped all work. */
+const STOPPED_TYPE = "commander-stopped";
+
 /** Stands before what the program itself tells the model. */
 const NOTE = "[note of dgrm, not a message of the user] ";
 
@@ -493,6 +496,19 @@ function hasOpenForm(branch: readonly unknown[]): boolean {
     }
   }
   return false;
+}
+
+/**
+ * Tells whether the user stopped all work in this conversation and did not write since. A commander that takes over has to know it, or the
+ * end of the agents that were interrupted would start the work again.
+ *
+ * @param branch - session entries, oldest first
+ * @returns true when nothing may start by itself
+ */
+// TEST:extension.test.ts[found again]
+function wasStopped(branch: readonly unknown[]): boolean {
+  const last = (branch as any[]).findLast((entry) => entry?.customType === STOPPED_TYPE || (entry?.type === "message" && entry.message?.role === "user"));
+  return last?.customType === STOPPED_TYPE;
 }
 
 /**
@@ -1604,6 +1620,13 @@ export default function commander(pi: ExtensionAPI): void {
     undelivered.keep({ text: locksUntold });
   };
 
+  /** Finds the changes without a decision and the questions without an answer in the files of the tasks. A parked thread waits by itself. */
+  // TEST:extension.test.ts[found again]
+  const findOpen = ({ crew, threads }: Parts): void => {
+    const wanted = [...crew.list(), ...crew.closedUndecided()].filter(({ thread, asks }) => asks || (threads.find(thread)?.state ?? "open") === "open");
+    reminders.find(wanted, crew);
+  };
+
   /** Wakes the model for scheduled wake-ups that are due, with the sentence that names them. */
   const wakeWith = (undelivered: Undelivered, ctx: ExtensionContext, said: string, more = ""): void => {
     reminders.busy();
@@ -1697,7 +1720,8 @@ export default function commander(pi: ExtensionAPI): void {
   pi.on("session_start", async (event, ctx) => {
     clearInterval(timer);
     passing = { commands: [], folders: [], programs: [] };
-    reminders.begin(hasOpenForm(ctx.sessionManager?.getBranch?.() ?? []));
+    const branch = ctx.sessionManager?.getBranch?.() ?? [];
+    reminders.begin(hasOpenForm(branch), wasStopped(branch));
     /** The name of the space, once it was looked at for the first time. */
     let name: string | undefined;
     /** Whether it was looked for what the commander before did not get told. */
@@ -1730,12 +1754,15 @@ export default function commander(pi: ExtensionAPI): void {
           // a newer version the commander never stopped working, so it goes on with it.
           if (!releases) await nameReleases(scope, ctx.cwd);
           for (const { text } of undecidedLocks(scope)) ctx.ui.notify(text, "warning");
-          const renewed = process.env[RENEWED_VAR] !== undefined;
+          const renewed = process.env[RENEWED_VAR] !== undefined && !reminders.halted;
           delete process.env[RENEWED_VAR];
           // News that came while the older version closed may stand in the conversation without an answer.
           const last = renewed ? ctx.sessionManager.getBranch().findLast(({ type }) => type === "message" || type === "custom_message") : undefined;
           // Only once: when the look fails and is repeated, what it already brought is on its way.
-          if (!back) takeBack(all, ctx, renewed);
+          if (!back) {
+            takeBack(all, ctx, renewed);
+            if (renewed) findOpen(all);
+          }
           back = true;
           look(found, all, ctx, renewed);
           if (last?.type === "custom_message" && (last.details as { wake?: boolean } | undefined)?.wake) {
@@ -1781,7 +1808,7 @@ export default function commander(pi: ExtensionAPI): void {
         ...(working.length ? [`These agents were interrupted, too: ${working.join(", ")}.`] : []),
         ...(parked.length ? [`These threads are parked: ${nameThreads(parked)}. When the user wants to go on with one, open it with goal_status.`] : []),
       ].join(" ");
-      pi.sendMessage({ customType: "commander-stopped", content, display: false });
+      pi.sendMessage({ customType: STOPPED_TYPE, content, display: false });
     },
   });
 

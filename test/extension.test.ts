@@ -332,6 +332,56 @@ test("undelivered: news that only waited in the memory of pi when it ended is to
   assert.deepEqual([shown.sent.length, shown.details[0].wake, task.seen().untold], [1, false, undefined]);
 });
 
+test("found again: a commander that goes on is reminded of a question and a change that the one before left open", async (t) => {
+  const space = await inSpace(t, {});
+  const { start, handlers, sent, messages, commands, ctx, r, scope } = space;
+  const { folder } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  const task = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+  /** Ends the work of an agent with a report. */
+  const rest = (id: string, outcome: "done" | "question") => {
+    task(id).note({ kind: "report", report: { outcome, summary: "made up", ...(outcome === "question" ? { question: "A or B?" } : {}) }, at: Date.now() });
+    task(id).note({ kind: "rest", why: "report", at: Date.now() });
+  };
+  await start("coder", "work");
+  await until(() => task("c1").notes().some((note) => note.kind === "busy"));
+  const before = snapshot(folder)!.tree!;
+  writeFileSync(join(folder, "a.ts"), "one\n");
+  task("c1").note({ kind: "before", tree: before, at: Date.now() });
+  task("c1").note({ kind: "after", tree: snapshot(folder)!.tree!, files: ["a.ts"], lines: [1, 0], at: Date.now() });
+  rest("c1", "done");
+  await start("planner", "work");
+  await until(() => task("p1").notes().some((note) => note.kind === "busy"));
+  rest("p1", "question");
+  await until(() => sent.some((line) => line.includes("c1 handed in")) && sent.some((line) => line.includes("p1 handed in")));
+  // The model was told all of it, so there is no news left.
+  for (const { content } of messages) await handlers.get("message_end")!({ message: { role: "custom", customType: "agent-news", content } }, ctx);
+  await handlers.get("message_start")!({ message: {} }, ctx);
+  await commands.get(STOP_ALL).handler("", { ...ctx, abort: () => {}, waitForIdle: async () => {} });
+  await handlers.get("session_shutdown")!({});
+
+  /** Opens the space again and ends a turn there; gives the reminders. */
+  const reminded = async (renewed: boolean, branch: object[] = []) => {
+    const again = await openAgain(t, space, renewed, branch);
+    assert.equal(again.sent.length, 0);
+    for (let i = 0; i < 2; i++) await again.handlers.get("agent_settled")!({ aborted: false }, ctx);
+    // News after a stop starts nothing, also when another commander took over.
+    task("p1").note({ kind: "rest", why: "silent", at: Date.now() });
+    await until(() => again.details.some((facts) => facts?.task === "p1"));
+    for (const message of again.messages) await again.arrive(message);
+    await again.next();
+    await again.close();
+    return { lines: again.sent.filter((line) => line.includes("You ended your turn")), wake: again.details.find((facts) => facts?.task === "p1").wake };
+  };
+  const { lines } = await reminded(true);
+  assert.equal(lines.length, 1);
+  assert.match(lines[0]!, /c1 changed 1 file\(s\)[^]*planner p1 still waits on a question/);
+  assert.deepEqual((await reminded(false)).lines, [], "one that is only opened does not cost");
+  const stopped = { type: "custom_message", customType: "commander-stopped" };
+  assert.deepEqual(await reminded(true, [{ type: "message", message: { role: "user" } }, stopped, { type: "custom_message", customType: "agent-news" }]), { lines: [], wake: false });
+  assert.equal((await reminded(true, [stopped, { type: "message", message: { role: "user" } }])).wake, true);
+});
+
 test("undelivered notes: a wake-up that was due and a lock that came free are told by the next commander as well", async (t) => {
   const unit = process.env[WAKE_UNIT_VAR];
   process.env[WAKE_UNIT_VAR] = "1";

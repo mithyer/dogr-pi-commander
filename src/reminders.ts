@@ -60,11 +60,31 @@ export class Reminders {
    * Begins with a conversation.
    *
    * @param formOpen - whether a form in it still waits for the user
+   * @param stopped - whether the user stopped everything in it and did not write since
    */
-  // TEST:reminders.test.ts[form]
-  begin(formOpen: boolean): void {
+  // TEST:reminders.test.ts[form, stop]
+  begin(formOpen: boolean, stopped = false): void {
     this.#forget();
     this.#formOpen = formOpen;
+    if (stopped) this.#halted = true;
+  }
+
+  /**
+   * Finds what is still open for a commander that goes on with the work of the one before. The model heard of it there, so it is only
+   * reminded of it when a turn ends, and only once.
+   *
+   * @param agents - the agents whose work is still wanted
+   * @param crew - what is known of them
+   */
+  // TEST:reminders.test.ts[found], extension.test.ts[found again]
+  find(agents: AgentFacts[], crew: Pick<Known, "undecided">): void {
+    for (const { task, state, outcome, asks } of agents) {
+      // A run that failed or was interrupted left no finished change to decide about.
+      if ((state === "report" || state === "silent" || state === "gone") && crew.undecided(task)) this.#toDecide.add(task);
+      if (state === "report" && outcome === "question") this.#toAnswer.add(task);
+      for (const { id } of asks ?? []) this.#toReply.add(`${task}:${id}`);
+    }
+    if (this.#formOpen) this.asked();
   }
 
   /** The user stopped everything. */

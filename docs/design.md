@@ -794,6 +794,10 @@ talk -> goal and acceptance -> user agrees -> plan -> code -> check -> report
   to resolve the question autonomously (`agent_send`, `agent_answer`, or `agent_stop` when no longer needed) and only escalate to `ask_user`
   when the user's decision is truly required. Questions tracked when `ask_user` opens are held quiet until the user replies, and reminded once
   on the following settle if still left unanswered.
+- **A commander that goes on finds its reminders again** (2026-12-31, `src/reminders.ts`). They are only in memory. One that goes on after an
+  update or a crash works out the changes without a decision and the questions without an answer from the files of the tasks (not of
+  threads that are parked or over) and is reminded of them once, when its next turn ends. One that is only opened still shows and does not
+  remind. When the user stopped all work and did not write since, the next commander reads that from the conversation, and nothing starts.
 - **The user wins.** An instruction waits while a run the user began is going on. After the user typed into a pane, the commander asks
   before it instructs, interrupts or closes that agent. What the commander's own instruction led to is still told.
 - **What the user lets go on still belongs to the instruction.** While the last instruction has no report (the agent was interrupted, its
