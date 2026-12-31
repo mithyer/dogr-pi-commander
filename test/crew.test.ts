@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { test } from "node:test";
-import { Crew } from "../src/crew.ts";
+import { Crew, factsOfTask } from "../src/crew.ts";
 import type { Role } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
@@ -445,6 +445,25 @@ test("late: told once per instruction, and the end is still news", async (t) => 
   assert.deepEqual(crew.news(0), []);
   await crew.send("c1", "report");
   assert.equal((await until(() => crew.news(30)[0])).outcome, "done");
+});
+
+test("level: only what the agent told about the model in use, since it was last opened", (t) => {
+  const folder = TaskFolder.create(join(crewRig(t).dir, "level"), { role: "coder", title: "x", folder: "/made-up", models: [{ model: "a/b", thinking: "high" }], since: 1 });
+  const level = () => factsOfTask(folder).level;
+  // What the task asks for is no proof, and an older agent tells nothing.
+  assert.equal(level(), undefined);
+  folder.tellLevel({ model: "a/b", level: "medium", at: 10 });
+  assert.equal(level(), "medium");
+  // The user took another model in the pane, which the card does not name.
+  folder.tellLevel({ model: "a/c", level: "xhigh", at: 11 });
+  assert.equal(level(), undefined);
+  folder.note({ kind: "model", model: "a/c", after: "a/b" });
+  assert.equal(level(), "xhigh");
+  folder.note({ kind: "reopened", orders: 0, at: 20 });
+  folder.tellLevel({ model: "a/b", level: "low", at: 19 });
+  assert.equal(level(), undefined);
+  folder.tellLevel({ model: "a/b", level: "low", at: 21 });
+  assert.equal(level(), "low");
 });
 
 test("news: a task that cannot be read does not take the news of the others with it", async (t) => {

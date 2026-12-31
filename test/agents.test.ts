@@ -243,10 +243,11 @@ test("threads: each has an area with a line above it, and one area alone has non
   ]);
   assert.deepEqual(cards.order, ["c3", "d1", "c1", "p1", "c2", "c0"]);
   const drawn = lines();
-  assert.match(drawn[1]!, /^╭─ c3 .*╮ ╭─ d1 .*╮$/);
+  assert.equal(drawn[1]!.trim(), "", "a gap below the line");
+  assert.match(drawn[2]!, /^╭─ c3 .*╮ ╭─ d1 .*╮$/);
   assert.doesNotMatch(drawn.join("\n"), /t2 · title/, "the line says it once for all");
-  assert.deepEqual(drawn.slice(10, 14).map((line) => line.trim().replace(/ {2,}/g, " ")), ["", "Closed", "c1 title of c1 closed", ""]);
-  assert.match(drawn[14]!, /^── No thread ─+$/);
+  assert.deepEqual(drawn.slice(11, 15).map((line) => line.trim().replace(/ {2,}/g, " ")), ["", "Closed", "c1 title of c1 closed", ""]);
+  assert.match(drawn[15]!, /^── No thread ─+$/);
   for (const width of [10, 30, 50, 100]) for (const line of cards.render(width)) assert.ok(visibleWidth(line) <= width, `${width}`);
   assert.match(heads(30)[2]!, /^── t1 · First .*… ─+$/, "a long goal is cut");
 
@@ -254,8 +255,9 @@ test("threads: each has an area with a line above it, and one area alone has non
   lines();
   const click = (x: number, y: number) => cards.handleMouse({ type: "click", button: "left", x, y } as any);
   assert.equal(click(5, 0), undefined);
-  assert.equal(click(5, 14), undefined);
-  for (const [x, y] of [[60, 3], [5, 12], [5, 15], [5, drawn.findIndex((line) => line.includes("title of c0"))]] as const) click(x, y);
+  assert.equal(click(5, 1), undefined);
+  assert.equal(click(5, 15), undefined);
+  for (const [x, y] of [[60, 4], [5, 13], [5, 17], [5, drawn.findIndex((line) => line.includes("title of c0"))]] as const) click(x, y);
   assert.deepEqual(opened, ["d1", "c1", "p1", "c0"]);
 });
 
@@ -268,10 +270,10 @@ test("threads: the keys go from area to area and show the line above the first c
     cards.handleInput(key);
     return cards.view.scrollTop;
   };
-  // An area begins at line 0, the next one at 11; each card is nine lines high.
-  assert.equal(look("\x1b[B"), 10);
-  assert.equal(look("\x1b[B"), 20);
-  assert.equal(look("\x1b[A"), 11, "the line of t2 is seen again");
+  // An area begins at line 0, the next one at 12; each card is nine lines high and stands two below the line of its area.
+  assert.equal(look("\x1b[B"), 12);
+  assert.equal(look("\x1b[B"), 22);
+  assert.equal(look("\x1b[A"), 12, "the line of t2 is seen again");
   assert.equal(look("\x1b[A"), 0);
 });
 
@@ -292,6 +294,25 @@ test("state: a finding that was repaired does not look as if it were still there
     const top = plain(new AgentWindow(debuggerOf("report", "waiting"), () => 20, {} as any).render(width))[0]!;
     assert.match(top, /not re-checked.*✕/, String(width));
   }
+});
+
+test("level: it stands behind the model, which is cut before the level is lost, and is missing when nobody knows it", () => {
+  const cards = new AgentCards(() => {}, () => 20);
+  const head = (width: number, more: Partial<AgentFacts>) => {
+    cards.exchanges = [exchange("c7", "working", [], more)];
+    return plain(cards.render(width))[0]!.trimEnd();
+  };
+  const agent = { model: "my-cc/claude-opus-5-6", level: "medium" };
+  assert.match(head(60, agent), /^╭─ c7 coder · claude-opus-5-6 · medium ─+╮$/);
+  assert.match(head(34, agent), /^╭─ c7 coder · claude… · medium ─+╮$/);
+  assert.match(head(60, { ...agent, level: undefined }), /^╭─ c7 coder · claude-opus-5-6 ─+╮$/);
+  for (let width = 28; width < 60; width++) {
+    assert.match(head(width, agent), / · medium ─+╮$/, `${width}`);
+    assert.equal(visibleWidth(head(width, agent)), width - 1);
+  }
+  const inside = (more: Partial<AgentFacts>) => plain(new AgentWindow(exchange("c7", "working", [], more), () => 20, {} as any).render(90)).join("\n");
+  assert.match(inside(agent), /coder · my-cc\/claude-opus-5-6 · medium · \/made-up\/shop/);
+  assert.match(inside({ model: agent.model }), /coder · my-cc\/claude-opus-5-6 · \/made-up\/shop/);
 });
 
 test("badge: the state stands in the middle of the lower line of a card, at every width", (t) => {

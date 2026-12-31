@@ -195,6 +195,14 @@ export default function worker(pi: ExtensionAPI): void {
       waiting.add(stop);
     });
 
+  /** Writes down which thinking level pi really uses, for the cards of the commander: it can be another one than the task asks for. */
+  // TEST:worker.test.ts[level]
+  const tellLevel = (ctx: ExtensionContext) => {
+    if (!ctx.model) return;
+    const level = ctx.model.reasoning ? pi.getThinkingLevel() : undefined;
+    folder.tellLevel({ model: `${ctx.model.provider}/${ctx.model.id}`, ...(level ? { level } : {}), at: Date.now() });
+  };
+
   /**
    * Uses another of the task's models from now on.
    *
@@ -459,9 +467,14 @@ export default function worker(pi: ExtensionAPI): void {
     const allowed = agentTools(task.role, task.readOnly);
     const wanted = pi.getAllTools().filter(({ name, sourceInfo }) => (sourceInfo.source === "builtin" ? allowed.includes(name) : active.has(name)));
     pi.setActiveTools(wanted.map(({ name }) => name));
+    tellLevel(ctx);
     takeOrders(ctx);
     timer = setInterval(() => takeOrders(ctx), LOOK_EVERY);
   });
+
+  // Also when the user chose another one in the pane, and when pi changed the level because the new model does not know the old one.
+  pi.on("model_select", async (_event, ctx) => tellLevel(ctx));
+  pi.on("thinking_level_select", async (_event, ctx) => tellLevel(ctx));
 
   pi.on("session_shutdown", async (event) => {
     clearInterval(timer);

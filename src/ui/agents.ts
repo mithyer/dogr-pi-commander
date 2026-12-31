@@ -88,6 +88,14 @@ function badge(exchange: Exchange, room: number): string {
   return word === UNCHECKED && visibleWidth(drawn) > room ? pill(hue, "not re-checked") : drawn;
 }
 
+/** Writes the agent, its role, its model and its thinking level in so many columns. The model is cut first: the level stands behind it and would be lost. */
+// TEST:agents.test.ts[level]
+function headOf({ task, role, model, level }: Exchange["agent"], room: number): string {
+  const [start, end] = [`${named(task)} ${grey(`${role} · `)}`, level ? grey(` · ${clean(level)}`) : ""];
+  const name = clean(model.slice(model.indexOf("/") + 1));
+  return `${start}${grey(truncateToWidth(name, Math.max(1, room - visibleWidth(start) - visibleWidth(end)), "…"))}${end}`;
+}
+
 /** Writes the name of an agent's work in one line. */
 const workOf = ({ title }: Exchange["agent"]): string => bold(clean(title).replace(/\s+/g, " "));
 
@@ -316,7 +324,7 @@ export class AgentCards implements Component, Focusable {
       if (lines.length) lines.push("");
       const top = lines.length;
       // With one area there is nothing to tell apart.
-      if (areas.length > 1) lines.push(areaLine(area, inner));
+      if (areas.length > 1) lines.push(areaLine(area, inner), "");
       this.#drawArea(area, inner, height, lines, top);
     }
     return lines;
@@ -332,9 +340,9 @@ export class AgentCards implements Component, Focusable {
       const row = live.slice(at, at + columns);
       if (at) lines.push("");
       const cards = row.map((exchange) => {
-        const { task, role, model } = exchange.agent;
+        const { task } = exchange.agent;
         const { hue } = stateOf(exchange);
-        const title = `${named(task)} ${grey(`${role} · ${clean(model.slice(model.indexOf("/") + 1))}`)}`;
+        const title = headOf(exchange.agent, middleRoom(size));
         const parts = { title, footMiddle: badge(exchange, middleRoom(size)), heavy: stands(task) };
         return frame(hue, filled(face(exchange, Math.max(1, size - FRAME), height), height), size, parts);
       });
@@ -455,7 +463,7 @@ export class AgentWindow implements Component, Focusable {
   #draw(width: number): string[] {
     const { agent, turns } = this.#exchange;
     const { role, task } = agent;
-    const lines = wrapped(grey(clean(`${role} · ${agent.model} · ${agent.folder}`)), width);
+    const lines = wrapped(grey(clean([role, agent.model, ...(agent.level ? [agent.level] : []), agent.folder].join(" · "))), width);
     let before: Turn["kind"] | undefined;
     for (const turn of turns) {
       const { kind, text, facts = [], verdict, word } = turn;

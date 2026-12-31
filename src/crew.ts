@@ -105,6 +105,8 @@ export interface AgentFacts {
   folder: string;
   /** The model it uses now. */
   model: string;
+  /** The thinking level it really uses with that model; missing when that is not known, as for older tasks, or when the model has none. */
+  level?: string;
   /** The models that failed in this task before. */
   failedModels: string[];
   /** The plan file of a planner. */
@@ -1411,6 +1413,9 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
   const state = gone ? "gone" : working ? "working" : rest.why;
   const report = last("report")?.report;
   const asks = openQuestions(notes);
+  // An agent that was opened again began with the first model once more.
+  const model = (now[nowAt("model")] as Extract<Note, { kind: "model" }> | undefined)?.model ?? task.began ?? task.models[0]!.model;
+  const level = levelOf(folder, model, last("reopened")?.at);
   return {
     task: task.id,
     role: task.role,
@@ -1418,8 +1423,8 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
     ...(thread ? { thread } : {}),
     terminal: task.terminal ?? "",
     folder: task.folder,
-    // An agent that was opened again began with the first model once more.
-    model: (now[nowAt("model")] as Extract<Note, { kind: "model" }> | undefined)?.model ?? task.began ?? task.models[0]!.model,
+    model,
+    ...(level ? { level } : {}),
     failedModels,
     ...(task.plan ? { plan: task.plan } : {}),
     ...(task.checks ? { checks: task.checks } : {}),
@@ -1435,6 +1440,13 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
     userTyped: lastAt("user") > lastInstruction(notes, orders),
     ...(state === "working" && asks.length ? { asks } : {}),
   };
+}
+
+/** Tells the thinking level an agent wrote down, when it is that of this model and not from before the agent was opened again. */
+// TEST:crew.test.ts[level]
+function levelOf(folder: TaskFolder, model: string, opened = 0): string | undefined {
+  const told = folder.level();
+  return told?.model === model && told.at >= opened ? told.level : undefined;
 }
 
 /** Says what is missing for ever to open a closed agent again; nothing when it is all there. A limit or a busy folder passes. */

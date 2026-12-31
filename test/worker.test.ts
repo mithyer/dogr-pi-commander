@@ -29,7 +29,7 @@ async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ mo
   const work = join(dir, "work");
   for (const path of [work, join(dir, "pi")]) mkdirSync(path);
   const model = await fakeModel(answers);
-  const provider = { baseUrl: model.url, api: "openai-completions", apiKey: "made-up", models: [{ id: "fake" }, { id: "second" }] };
+  const provider = { baseUrl: model.url, api: "openai-completions", apiKey: "made-up", models: [{ id: "fake" }, { id: "second" }, { id: "thinker", reasoning: true }] };
   // A provider whose key is a variable that is not set: pi knows its model and has no login for it.
   const locked = { ...provider, apiKey: "$DGRM_TEST_UNSET", models: [{ id: "shut" }] };
   writeFileSync(join(dir, "pi", "models.json"), JSON.stringify({ providers: { local: provider, locked } }));
@@ -260,6 +260,21 @@ test("preset: other models of the user count from the next run on, and one that 
   folder.order({ kind: "instruction", text: "Five.", models: [{ model: "local/missing" }] });
   await rest(4);
   assert.equal(names()[4], "second", "it stays with what it has");
+});
+
+test("level: the one that pi really uses is told, also after another model was taken over", async (t) => {
+  const models = [{ model: "local/thinker", thinking: "low" }, { model: "local/second", thinking: "high" }];
+  const { crew, folder, rest } = await agent(t, [DONE, { status: 400 }, DONE, DONE], models);
+  folder.order({ kind: "instruction", text: "One." });
+  await rest();
+  assert.deepEqual([crew.list()[0]!.model, crew.list()[0]!.level], ["local/thinker", "low"]);
+  folder.order({ kind: "instruction", text: "Two." });
+  await rest(2);
+  // This model does not think, whatever the settings ask for.
+  assert.deepEqual([crew.list()[0]!.model, crew.list()[0]!.level], ["local/second", undefined]);
+  folder.order({ kind: "instruction", text: "Three.", models: [{ model: "local/thinker", thinking: "medium" }] });
+  await rest(3);
+  assert.deepEqual([crew.list()[0]!.model, crew.list()[0]!.level], ["local/thinker", "medium"]);
 });
 
 test("next model: after a failure the next usable one goes on in the same session", async (t) => {

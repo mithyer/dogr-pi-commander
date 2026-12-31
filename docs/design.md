@@ -251,6 +251,11 @@ right, a card for each agent with what the commander and it said to each other; 
   instruction, the report, an open question. Without room for all of it the oldest is left out, never the newest. Showing everything in every card was
   turned down because one agent would fill the side, and cards that scroll by themselves because two wheels inside each other get in each
   other's way.
+- Behind the model stands the thinking level the agent really uses, also in the floating window (asked, 2026-12-31). Its pi writes it to
+  `level.json` of the task, with the model, at the start and whenever one of the two changes. What the task asks for is not shown in its
+  place, because pi can use another level. So there is none for agents from before 0.9.46, for a model that does not think, and when the
+  user took a model in the pane that the card does not name. On a narrow card the model is cut before the level.
+- An empty line stands below the line of a thread and of "No thread" (asked, 2026-12-31).
 - An instruction and a report stand there as one sentence for the user (`gist`, asked on 2026-12-28), because their texts are thousands of
   characters long, mostly English, and begin with what the other side needs to know. Whoever writes the text writes the sentence with it: the
   commander in `agent_start`, `agent_send` and `agent_reopen`, the agent in `report`. So no model is called only for that. The agent learns
@@ -285,6 +290,11 @@ right, a card for each agent with what the commander and it said to each other; 
 **Checked** on 2026-12-31 with made-up agents in tests only: the state in the lower line of a card, for an agent at work, with a
 question, at rest without a report, done, with problems found and with problems repaired; with and without colored blocks, at widths from
 24 to 110 columns with one and two cards beside each other; and a click on that line. Not looked at in a real terminal or in Dogr Desktop.
+
+**Checked** on 2026-12-31 for 0.9.46, in tests only: the last line with made-up records and a scripted stand-in for pi, at widths from 1 to
+120 columns; the thinking level with a real pi and a made-up model, also after another model was taken over; the cards and the gap with
+made-up agents; and the removal of a card (section 9) with a stand-in for the backend and a made-up document. Not tried: a real backend,
+the window of Dogr Desktop, and how any of it looks in a real terminal.
 
 **Where the models are set** (owner's decision of 2026-12-24): only here. A settings tab in Dogr Desktop and the commands
 `dgrm settings` that served it were built and then removed before any release. One place is enough, it also works over SSH and

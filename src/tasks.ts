@@ -88,6 +88,16 @@ export interface Using {
   devices: string[];
 }
 
+/** The thinking level that the pi of an agent really uses, as it tells it itself. */
+export interface Level {
+  /** The model it uses with that, as `provider/id`. */
+  model: string;
+  /** The level, such as `medium`; missing for a model that does not think. */
+  level?: string;
+  /** When this was written, in milliseconds: what is older than the last opening of the agent does not count. */
+  at: number;
+}
+
 /** Something the commander wants from the agent. */
 export interface Order {
   /** `instruction` starts or continues work, `stop` interrupts it, `end` closes the agent. */
@@ -593,6 +603,16 @@ export class TaskFolder {
   /** @param using - the devices that the agent uses from now on */
   use(using: Using): void {
     replaceFile(join(this.path, "using.json"), using);
+  }
+
+  /** @returns the thinking level the agent wrote down last; nothing for one from before version 0.9.46 */
+  level(): Level | undefined {
+    return readValue<Level>(join(this.path, "level.json"));
+  }
+
+  /** @param level - the model and the thinking level that the agent uses from now on */
+  tellLevel(level: Level): void {
+    replaceFile(join(this.path, "level.json"), level);
   }
 
   /** Adds one line to a log in a single write, so that a reader never sees two lines mixed. */
