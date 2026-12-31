@@ -373,6 +373,23 @@ export function absolute(path: string, base: string): string {
   return resolve(whole(path, base));
 }
 
+/** The spaces beside the plain one that pi's own tools take for one. */
+const SPACES = /[\u00A0\u2000-\u200A\u202F\u205F\u3000]/g;
+
+/**
+ * Finds how a path may be read: when there is no file of that name, pi looks for the one with plain spaces (`readCandidates` of pi 1.11.0),
+ * and a plugin can do the same. The other names that pi tries differ in no place that is refused.
+ *
+ * @param path - the path as the model wrote it
+ * @returns the path, and the one with plain spaces when that is another one
+ */
+// TEST:guard.test.ts[spaces]
+function spellings(path: string): string[] {
+  const text = path.startsWith("file://") ? fileURLToPath(path) : path;
+  const plain = text.replace(SPACES, " ");
+  return plain === text ? [path] : [path, plain];
+}
+
 /** The same with every `..` left in, because what `link/..` means depends on who reads it, see {@link readings}. */
 function whole(path: string, base: string): string {
   if (path.startsWith("file://")) return fileURLToPath(path);
@@ -1743,7 +1760,7 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
     if (inner !== undefined) {
       reason = refuseShell(inner, work, asks, at);
     } else if (name === "cd" || name === "pushd") {
-      const target = rest.find((word) => !word.startsWith("-")) ?? "~";
+      const target = (rest.find((word) => !word.startsWith("-")) ?? "~").replace(/^\$(HOME\b|\{HOME\})/, () => homedir());
       if (name === "pushd") stack.push(at);
       at = at === undefined || target.includes("$") || rest.includes("-") ? undefined : absolute(target, at);
     } else if (name === "popd") {
@@ -1964,8 +1981,12 @@ export function besideReading(work: Work, judged: (work: Work) => Verdict | unde
  * @returns why it is refused or has to be allowed first, or undefined when it may be read
  */
 export function judgeRead(path: string, work: Work): Verdict | undefined {
-  const refuse = refuseTarget(whole(path, work.folder), false, keptPaths(work), work, false);
-  return refuse ? { refuse } : judgePath(absolute(path, work.folder), work, false);
+  return together(
+    spellings(path).map((each) => {
+      const refuse = refuseTarget(whole(each, work.folder), false, keptPaths(work), work, false);
+      return refuse ? { refuse } : judgePath(absolute(each, work.folder), work, false);
+    }),
+  );
 }
 
 /**
@@ -1974,20 +1995,40 @@ export function judgeRead(path: string, work: Work): Verdict | undefined {
  * @param tool - the name of the tool
  * @param input - its parameters
  * @param work - the role, the work folder, the plan file and what else the guard knows
+ * @param renamed - whether the tool may name its parameters in another way, because a plugin put it in the place of the one of pi. A
+ *   missing text is then no reason to refuse by itself, and who calls this looks at the other parameters.
  * @returns why the call is refused or has to be allowed first, or undefined when it may run
  */
-// TEST:guard.test.ts[tools, planner, files, commands, asked, protected, debugger, git data, removal]
-export function judge(tool: string, input: Record<string, unknown>, work: Work): Verdict | undefined {
-  const { role, folder, plan } = work;
+// TEST:guard.test.ts[tools, unreadable, no text, spaces, planner, files, commands, asked, protected, debugger, git data, removal], plugins.test.ts[judge]
+export function judge(tool: string, input: Record<string, unknown>, work: Work, renamed = false): Verdict | undefined {
+  const { role } = work;
   if (!agentTools(role, work.readOnly).includes(tool)) return { refuse: `This tool is not available to a ${role} here.` };
   if (tool === "report") return undefined;
   // Another version of pi can name a parameter in another way. An empty text would be judged then, and something else would run.
-  const needed = tool === "bash" ? "command" : ["read", "edit", "write"].includes(tool) ? "path" : undefined;
-  if (needed && typeof input[needed] !== "string") return { refuse: `This call of \`${tool}\` has no text in \`${needed}\`, so nobody can judge it.` };
-  if (tool === "bash") return judgeShell(String(input.command), work);
+  const needed = tool === "bash" ? "command" : "path";
+  // Without a path `grep`, `find` and `ls` look at the work folder.
+  const optional = ["grep", "find", "ls"].includes(tool) && (input.path ?? undefined) === undefined;
+  if (!renamed && !optional && typeof input[needed] !== "string") {
+    return { refuse: `This call of \`${tool}\` has no text in \`${needed}\`, so nobody can judge it.` };
+  }
+  if (tool === "bash") return judgeShell(String(input.command ?? ""), work);
   const writes = tool === "edit" || tool === "write";
   if (writes && work.planCheck) return { refuse: "Who checks a plan writes no files with this tool." };
-  const path = absolute(String(input.path ?? "."), folder);
+  const path = String(input.path ?? (writes ? "" : "."));
+  // `write` makes the file as it is written. Every other tool looks for one that is there.
+  return together((tool === "write" ? [path] : spellings(path)).map((each) => judgeFile(absolute(each, work.folder), writes, work)));
+}
+
+/**
+ * Judges what a file tool of pi does with one path.
+ *
+ * @param path - the absolute path
+ * @param writes - whether the tool changes the file
+ * @param work - the work
+ * @returns why the call is refused or has to be allowed first, or undefined when it may run
+ */
+function judgeFile(path: string, writes: boolean, work: Work): Verdict | undefined {
+  const { role, folder, plan } = work;
   if (!writes) return judgePath(path, work, false);
   if (role === "planner") {
     if (!plan) return { refuse: "The commander changes nothing itself." };
