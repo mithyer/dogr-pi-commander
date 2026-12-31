@@ -5,7 +5,10 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import {
+  comesBack,
   conversationFile,
+  crashed,
+  cutOff,
   handoverFile,
   lastConversation,
   leaveHandover,
@@ -84,4 +87,23 @@ test("takeHandover: counts once, and after a while only the text is still of use
   leaveHandover(file, "half a\ntext");
   writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), at: Date.now() - 3_600_000 }));
   assert.deepEqual(takeHandover(file), { draft: "half a\ntext", renewed: false });
+});
+
+test("crashed: a signal that asks to end is none, and a second crash within ten minutes keeps the commander closed", () => {
+  assert.deepEqual([0, 129, 130, 143].filter(crashed), []);
+  assert.deepEqual([1, 134, 137, 139].filter((status) => !crashed(status)), []);
+  assert.equal(comesBack(undefined), true);
+  assert.equal(comesBack(1_000_000, 1_000_000 + 599_999), false);
+  assert.equal(comesBack(1_000_000, 1_000_000 + 600_000), true);
+});
+
+test("cutOff: a turn that was under way is told from a commander at rest", () => {
+  const said = (role: string, more: object = {}) => ({ type: "message", message: { role, ...more } });
+  const note = (customType: string, details?: object) => ({ type: "custom_message", customType, details });
+  for (const last of [said("user"), said("toolResult"), said("assistant", { stopReason: "toolUse" }), said("assistant", { stopReason: "error" }), note("agent-news", { wake: true }), note("agent-news"), note("commander-focus")]) {
+    assert.equal(cutOff(last), true, JSON.stringify(last));
+  }
+  for (const last of [undefined, said("assistant", { stopReason: "stop" }), said("assistant", { stopReason: "aborted" }), note("agent-news", { wake: false }), note("commander-stopped"), note("commander-went-back")]) {
+    assert.equal(cutOff(last), false, JSON.stringify(last));
+  }
 });

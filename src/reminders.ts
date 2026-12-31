@@ -46,6 +46,11 @@ export class Reminders {
     return this.#halted;
   }
 
+  /** @returns whether a form waits for the user */
+  get formOpen(): boolean {
+    return this.#formOpen;
+  }
+
   /** @returns whether there is a change or a question that the model may have to be reminded of */
   get any(): boolean {
     return this.#toDecide.size + this.#toAnswer.size + this.#toReply.size > 0;

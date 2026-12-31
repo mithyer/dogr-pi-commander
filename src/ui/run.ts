@@ -10,6 +10,7 @@ import { NEWEST_PI, STOP_ALL } from "../launch.ts";
 import { AskFile, type Move } from "../phone.ts";
 import { installedPlugins, pluginsFor } from "../plugins.ts";
 import { answersText } from "../questions.ts";
+import { crashed } from "../resume.ts";
 import { choosePreset, chosenPreset, presetFile } from "../preset.ts";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
 import { agreesAt } from "../unattended.ts";
@@ -73,6 +74,13 @@ export interface Resume {
   works?(): void;
   /** Told when pi ended by itself with an error before it answered anything, and no start without the user's extensions follows. */
   unstarted?(): void;
+  /**
+   * Has the commander start once more after this window is closed, because pi had answered and then ended with an error. Gets what is known
+   * about it, and what the user typed. When the commander stays closed, it says so and why.
+   */
+  crashed?(why: string, draft: string): void;
+  /** Why the pi before this one ended, when it crashed. */
+  crash?: string;
   /** Why the extensions of the user were left out this time. */
   failure?: string;
   /** The version of pi, when it is newer than the tested ones and the user was not told yet. */
@@ -622,14 +630,24 @@ export function runUi(
       // A plugin that does not load ends pi, and without a commander there is no window to switch it off in.
       if (!ending && result !== 0 && !heard && resume?.without) resume.without(clean(said), screen.draft);
       else if (!ending && result !== 0) {
-        if (said) process.stderr.write(`${clean(said)}\n`);
-        if (!heard) resume?.unstarted?.();
+        const how = signal ? `It was ended by ${signal}.` : `Its exit status was ${result}.`;
+        // What was not given to pi yet is still the user's as well.
+        const draft = [...held.map(({ text }) => text), screen.draft].filter(Boolean).join("\n");
+        // It says itself what is known when the commander stays closed.
+        if (heard && crashed(result) && resume?.crashed) resume.crashed(`${how} ${clean(said)}`.trim(), draft);
+        else {
+          if (said) process.stderr.write(`${clean(said)}\n`);
+          if (!heard) resume?.unstarted?.();
+        }
       }
       resolve(result);
     });
 
     tellTerminal(resume?.argv);
     describe();
+    if (resume?.crash) {
+      talk.note(`pi ended unexpectedly, so the commander was started again and goes on. When it happens again within ten minutes, it stays closed. ${resume.crash}`, "error");
+    }
     if (resume?.failure) {
       talk.note(`pi did not start with your plugins, so the commander runs without them. Switch off the broken one with /setting, under Plugins. ${resume.failure}`, "error");
     }

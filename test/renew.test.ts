@@ -95,6 +95,8 @@ function start(t: TestContext, home: string, options: string[], prepare: (dir: s
   const ended = new Promise((resolve) => child.on("close", resolve));
   return {
     ...{ r, child, ended },
+    /** What was written, with everything that is for the terminal. */
+    raw: () => written,
     text: () => stripTerminalSequences(written),
     clear: () => void (written = ""),
     /** Comes back to the window after a break, with a key that changes nothing. */
@@ -202,6 +204,45 @@ test("unstarted: when the pi of a newer version ends at once, the older versions
   assert.match(text(), /made-up failure/);
   assert.ok(text().includes(`The version before is still there: ${join(realpathSync(home), "0.2.0/bin/dgrm.js")}`), text().slice(-600));
   assert.ok(existsSync(join(home, "0.2.0/bin/dgrm.js")));
+  assert.equal(holder() ?? null, null);
+});
+
+test("crash: a pi that ends with an error comes back once, with the conversation and the text that was not sent, and not a second time", async (t) => {
+  const { home } = install(t, ["0.2.0"]);
+  const { r, child, ended, text, clear, holder, starts, raw } = start(t, home, ["--thinking", "low"]);
+  await until(() => text().includes("dgrm 0.2.0 · first"), "the commander runs", text);
+  const { pid } = holder();
+  child.stdin.write("crash later\r");
+  await sleep(200);
+  clear();
+  child.stdin.write("half a text");
+  await until(() => /pi ended unexpectedly[^]*ended by SIGKILL/.test(text().replace(/\s+/g, " ")), "the window says why it was started again", text);
+  await until(() => text().includes("half a text"), "the text is in the box again", text);
+  await until(() => starts().length === 2, "pi runs again", text);
+  assert.equal(holder().pid, pid, "it is the same process");
+  const [before, after] = starts();
+  assert.deepEqual([before.renewed, before.crashed, after.renewed, after.crashed], [undefined, undefined, "1", "1"]);
+  assert.equal(after.args[after.args.indexOf("--session") + 1], join(r.dir, "session-1.jsonl"));
+  assert.equal(after.args[after.args.indexOf("--thinking") + 1], "low");
+
+  await sleep(300);
+  child.stdin.write("\x03");
+  await sleep(100);
+  child.stdin.write("crash\r");
+  assert.equal(await ended, 1, text());
+  // Read as it was written: what strips the colours takes the beginning of this line for one.
+  assert.match(raw(), /pi ended unexpectedly twice within ten minutes, so the commander stays closed[^]*exit status was 1\. made-up crash/);
+  assert.equal(starts().length, 2);
+  assert.equal(holder() ?? null, null);
+});
+
+test("crash: a pi that a signal asked to end does not come back", async (t) => {
+  const { home } = install(t, ["0.2.0"]);
+  const { child, ended, text, holder, starts } = start(t, home, []);
+  await until(() => text().includes("dgrm 0.2.0 · first"), "the commander runs", text);
+  child.stdin.write("end by signal\r");
+  assert.equal(await ended, 143, text());
+  assert.equal(starts().length, 1);
   assert.equal(holder() ?? null, null);
 });
 

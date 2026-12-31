@@ -155,3 +155,49 @@ export function takeHandover(file: string): { draft: string; renewed: boolean } 
     return undefined;
   }
 }
+
+/** How long after an unexpected end the next one keeps the commander closed, in milliseconds (owner's decision of 2026-12-31). */
+const CRASHED_WITHIN = 10 * 60_000;
+
+/** The exit statuses of a program that a signal asked to end: SIGHUP, SIGINT and SIGTERM. Whoever sent it wants no commander back. */
+const ASKED_TO_END = [129, 130, 143];
+
+/**
+ * Tells whether a pi that ended without the window asking for it crashed.
+ *
+ * @param status - its exit status; for one that a signal ended 128 and the number of the signal
+ * @returns false when it ended without an error or was asked to end from outside
+ */
+// TEST:resume.test.ts[crashed]
+export function crashed(status: number): boolean {
+  return status !== 0 && !ASKED_TO_END.includes(status);
+}
+
+/**
+ * Tells whether a commander that crashed is started again by itself. It may cost a turn, and one that crashes each time must not go on so.
+ *
+ * @param before - when it crashed the time before, in milliseconds; undefined when it did not
+ * @param now - the present time in milliseconds
+ * @returns whether that is long enough ago
+ */
+// TEST:resume.test.ts[crashed]
+export function comesBack(before: number | undefined, now = Date.now()): boolean {
+  return before === undefined || Math.abs(now - before) >= CRASHED_WITHIN;
+}
+
+/**
+ * Tells from the end of a conversation whether the model still had something to do when its pi crashed.
+ *
+ * @param last - the last message of the conversation, as pi keeps it; undefined when there is none
+ * @returns true when a turn was cut off or never began
+ */
+// TEST:resume.test.ts[cutOff]
+export function cutOff(last: unknown): boolean {
+  const { type, customType, details, message } = (last ?? {}) as Record<string, any>;
+  // News that was only shown began nothing. The reminder follows a message of the user, and the notes of a restart wait for an answer.
+  if (type === "custom_message") return customType === "agent-news" ? details?.wake !== false : ["commander-focus", "commander-renewed"].includes(customType);
+  if (type !== "message") return false;
+  // A model that failed would have been tried again. One that the user interrupted would not.
+  if (message?.role === "assistant") return message.stopReason === "toolUse" || message.stopReason === "error";
+  return message?.role === "user" || message?.role === "toolResult";
+}

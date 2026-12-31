@@ -376,6 +376,20 @@ under it, and several commanders of different spaces can run at once. So nothing
 | The change | The window closes pi, gives the space back and becomes the new version (`execve`): the same process in the same terminal. `handover.json`, next to the tasks, carries the text that was not sent. |
 | After it | The agents never stopped. News that came during the change wakes the commander, other than after an ordinary start, which only shows it. |
 
+**After a crash of pi** (owner's decision of 2026-12-31: it comes back by itself, although that can cost a turn, and once within ten
+minutes).
+
+| Part | How |
+|---|---|
+| What counts | pi had answered in this window and then ended by itself with an error or by a signal such as SIGKILL. SIGHUP, SIGINT and SIGTERM (also the statuses 129, 130 and 143) are a wish to end and do not count, and neither does closing the window. A pi that ends before it answered anything is handled as before: without the plugins, or not at all. |
+| The change | As after an update: the same process starts the installed version again, with the last conversation and the text that was not sent. The window says why pi ended. |
+| Going on | The model is told that it was cut off and that a call without a result may have been carried out. News wakes it as usual. Without news it is woken only when something was under way: a turn that was cut off, a decision or a question that is open, or an open goal that nobody works on. Not when the user stopped all work or a form waits for them. |
+| The second time | Within ten minutes of the first the window closes, and the terminal shows the reason. An update in between does not reset that time. |
+| Not covered | What the user sent while the model worked and pi had not taken up yet is lost with pi, as before. Without the window (no terminal) nothing is started again. |
+
+**Checked** on 2026-12-31 by `test/renew.test.ts` with the real start command in a real terminal and a stand-in for pi. Not checked: a crash
+of a real pi with a real model.
+
 **Releases** (2026-12-31). `tools/release.ts` checks what is about to be tagged: nothing uncommitted, a version above the highest tag, all of
 `main`, the English check, types, all tests, a clean installation from `git archive` whose `--check` passes, and the same check and the
 worker tests with the newest pi. By itself it only checks and works on any branch; with `--push`, only on `main`, it tags and pushes

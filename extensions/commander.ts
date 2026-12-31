@@ -17,7 +17,7 @@ import { FollowUp, MAX_WAKE_MINUTES, MAX_WAKE_STREAK, MIN_WAKE_MINUTES, formatTi
 import { type OpenQuestion, Reminders } from "../src/reminders.ts";
 import type { Undecided } from "../src/review.ts";
 import { overlap, within } from "../src/guard.ts";
-import { RENEWED_VAR, STOP_ALL, takeOver } from "../src/launch.ts";
+import { CRASHED_VAR, RENEWED_VAR, STOP_ALL, takeOver } from "../src/launch.ts";
 import {
   type Holder, type KnownLock, type Looker, NO_LOCK, type ReleaseNames, Taken, addLock, circleOf, claim, describeHolder, holdersOf, isNamed, knownLocks, noteRoot, ownLocks, projectLock,
   projectOf, readLocks, releaseLock, releaseNames, releaseOf, showLocks, takenFrom, waitersFor,
@@ -27,6 +27,7 @@ import { ANY, type Allowed, grantText } from "../src/grants.ts";
 import { HandedOn, installedPlugins, judgePlugin, listCall, pluginOf } from "../src/plugins.ts";
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
 import { purpose, purposeIn } from "../src/purpose.ts";
+import { cutOff } from "../src/resume.ts";
 import { ASK_PARAMETERS, ASK_USER, checkQuestions } from "../src/questions.ts";
 import { ALWAYS, NO, NOT_READ, SESSION, type VERBS, YES, changeButtons, isAlone } from "../src/unattended.ts";
 import { PLAIN_NAME } from "../src/review.ts";
@@ -140,6 +141,12 @@ const AGAIN = "Said again, because dgrm ended before it was sure that you got th
 
 /** What the model is told when a newer version took over before it could answer the last news. */
 const RENEWED = "[note of dgrm, not a message of the user] dgrm was restarted. Go on with the news above.";
+
+/** What the model is told when its pi crashed and was started again. */
+const CRASHED = `${NOTE}The program that runs you ended unexpectedly and was started again; your agents went on meanwhile. A call without a result may have been carried out or not: look with space_status before you repeat it.`;
+
+/** What wakes the model after that when no news does, but something was under way. */
+const GO_ON = `${NOTE}Go on with what was under way before the restart. When nothing is left to do, end your turn.`;
 
 /** What the model is told when the user went back to an earlier conversation. */
 const WENT_BACK =
@@ -610,6 +617,8 @@ export default function commander(pi: ExtensionAPI): void {
   let mistake = "";
   /** The last thing that kept the watch from looking, so that it is shown once as well. */
   let trouble = "";
+  /** How many messages about agents started a turn or were to go along with one. */
+  let woke = 0;
   /** The messages about agents that pi was given and did not write into the conversation yet. */
   const delivery = new Delivery();
   /** What the model was told and did not deal with yet. */
@@ -1580,6 +1589,7 @@ export default function commander(pi: ExtensionAPI): void {
   const bring = (ctx: ExtensionContext, wake: boolean, content: string, done: () => void, details?: object): void => {
     // One that starts nothing is written at once, unless the model works: then it goes along with the next step.
     const atOnce = !wake && ctx.isIdle();
+    if (wake) woke++;
     if (!atOnce) delivery.sent(content, done);
     pi.sendMessage({ customType: "agent-news", content, display: true, ...(details ? { details } : {}) }, wake ? { triggerTurn: true, deliverAs: "followUp" } : {});
     if (atOnce) done();
@@ -1618,6 +1628,15 @@ export default function commander(pi: ExtensionAPI): void {
     if (!wake) for (const line of locks) ctx.ui.notify(line, "info");
     locksUntold = `${NOTE}${AGAIN}${locks.join(" ")}`;
     undelivered.keep({ text: locksUntold });
+  };
+
+  /** Finds the open goals that nobody works on and nothing will wake the commander for. */
+  // TEST:extension.test.ts[goal_status, crashed]
+  const goalsLeft = ({ crew, followup, threads }: Parts): Thread[] => {
+    // One that waits for another thread or for a lock has nothing to go on with.
+    const open = threads.open.filter((each) => !threads.waitsFor(each).length && !onlyWaits(each));
+    if (!open.length || followup.scheduled.length || crew.list().some((agent) => agent.state === "working")) return [];
+    return open;
   };
 
   /** Finds the changes without a decision and the questions without an answer in the files of the tasks. A parked thread waits by itself. */
@@ -1726,6 +1745,13 @@ export default function commander(pi: ExtensionAPI): void {
     let name: string | undefined;
     /** Whether it was looked for what the commander before did not get told. */
     let back = false;
+    // TEST:extension.test.ts[renewed]
+    // What happened while no commander ran is only shown: opening one must not start work, or cost, by itself. After the change to
+    // a newer version the commander never stopped working, so it goes on with it, and so does one whose pi crashed.
+    const renewed = process.env[RENEWED_VAR] !== undefined && !reminders.halted;
+    const crashed = process.env[CRASHED_VAR] !== undefined;
+    delete process.env[RENEWED_VAR];
+    delete process.env[CRASHED_VAR];
     /** Whether a look is under way; opening a space can take longer than the time between two looks. */
     let looking = false;
     /** When to try again after a space could not be opened. */
@@ -1749,17 +1775,14 @@ export default function commander(pi: ExtensionAPI): void {
           if (event.reason === "new" || event.reason === "resume") parkAll(all, ctx);
           if (threads.lost && !toldBroken) ctx.ui.notify(`Some goals could not be read and are missing. Tell the commander what is still to do. The file: ${threads.lost}`, "warning");
           toldBroken = true;
-          // TEST:extension.test.ts[renewed]
-          // What happened while no commander ran is only shown: opening one must not start work, or cost, by itself. After the change to
-          // a newer version the commander never stopped working, so it goes on with it.
           if (!releases) await nameReleases(scope, ctx.cwd);
           for (const { text } of undecidedLocks(scope)) ctx.ui.notify(text, "warning");
-          const renewed = process.env[RENEWED_VAR] !== undefined && !reminders.halted;
-          delete process.env[RENEWED_VAR];
           // News that came while the older version closed may stand in the conversation without an answer.
           const last = renewed ? ctx.sessionManager.getBranch().findLast(({ type }) => type === "message" || type === "custom_message") : undefined;
           // Only once: when the look fails and is repeated, what it already brought is on its way.
           if (!back) {
+            // First of all, so that whatever starts a turn finds it in the conversation.
+            if (crashed) pi.sendMessage({ customType: "commander-crashed", content: CRASHED, display: false });
             takeBack(all, ctx, renewed);
             if (renewed) findOpen(all);
           }
@@ -1767,6 +1790,9 @@ export default function commander(pi: ExtensionAPI): void {
           look(found, all, ctx, renewed);
           if (last?.type === "custom_message" && (last.details as { wake?: boolean } | undefined)?.wake) {
             pi.sendMessage({ customType: "commander-renewed", content: RENEWED, display: false }, { triggerTurn: true, deliverAs: "followUp" });
+          } else if (crashed && renewed && !woke && !reminders.formOpen && (cutOff(last) || reminders.any || goalsLeft(all).length)) {
+            // TEST:extension.test.ts[crashed]
+            pi.sendMessage({ customType: "commander-renewed", content: GO_ON, display: false }, { triggerTurn: true, deliverAs: "followUp" });
           }
           name = found;
           nameSpace(process.env, scope.key, found);
@@ -1867,11 +1893,8 @@ export default function commander(pi: ExtensionAPI): void {
     } catch {
       return;
     }
-    const { crew, followup, threads } = current;
-    // One that waits for another thread or for a lock has nothing to go on with.
-    const open = threads.open.filter((each) => !threads.waitsFor(each).length && !onlyWaits(each));
-    if (!open.length || followup.scheduled.length) return;
-    if (crew.list().some((agent) => agent.state === "working")) return;
+    const open = goalsLeft(current);
+    if (!open.length) return;
     reminders.remindGoal();
     pi.sendMessage({ customType: "agent-news", content: open.length === 1 ? remindGoal(open[0]!.goal) : remindThreads(open), display: true }, { triggerTurn: true });
   });

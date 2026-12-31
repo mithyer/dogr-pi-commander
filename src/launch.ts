@@ -29,6 +29,9 @@ const VARS = {
 /** Set for a commander that took the place of an older version a moment ago: it goes on with what happened in between. */
 export const RENEWED_VAR = "DOGR_COMMANDER_RENEWED";
 
+/** Set for a commander whose pi ended unexpectedly a moment ago: what was under way there was cut off. */
+export const CRASHED_VAR = "DOGR_COMMANDER_CRASHED";
+
 /** The command of our extension that stops the commander and all of its agents. Only the window sends it. */
 export const STOP_ALL = "dgrm-stop-all";
 

@@ -10,8 +10,9 @@ import { findBridge, isAntigravity } from "../src/antigravity.ts";
 import { CHOOSE_VAR, RETENTION_VAR } from "../src/cache.ts";
 import { type Claim, claimSpace, releaseSpace } from "../src/claim.ts";
 import { processRuns } from "../src/crew.ts";
-import { OLDEST_PI, RENEWED_VAR, handOver, isSupportedPi, piArguments, toldUntested, untestedPi, withPreferred } from "../src/launch.ts";
+import { CRASHED_VAR, OLDEST_PI, RENEWED_VAR, handOver, isSupportedPi, piArguments, toldUntested, untestedPi, withPreferred } from "../src/launch.ts";
 import {
+  comesBack,
   conversationFile,
   conversationsPlace,
   handoverFile,
@@ -36,7 +37,10 @@ import { VERSION, newerInstalled, noteWorks, removeUnused, startProgram, useVers
 /** Holds what pi said when it did not start with the extensions of the user, for the start without them. */
 const FAILURE_VAR = "DOGR_COMMANDER_PLUGIN_FAILURE";
 
-/** How much of it is handed on, in characters. */
+/** Hold, for the start after a crash of pi, why it ended, and for every later start of this process when that was, in milliseconds. */
+const [CRASH_VAR, CRASHED_AT_VAR] = ["DOGR_COMMANDER_CRASH", "DOGR_COMMANDER_CRASHED_AT"];
+
+/** How much of either reason is handed on, in characters. */
 const LONGEST_FAILURE = 600;
 
 /** How long `--check` may take from the start of this process, in milliseconds. The windows of older versions wait 30 seconds for it. */
@@ -156,6 +160,10 @@ async function main(extra: string[]): Promise<number> {
   // Set by the start before this one when pi did not come up with the extensions of the user. It counts once.
   const failure = process.env[FAILURE_VAR];
   delete process.env[FAILURE_VAR];
+  const crash = process.env[CRASH_VAR];
+  const crashedAt = Number(process.env[CRASHED_AT_VAR]) || undefined;
+  delete process.env[CRASH_VAR];
+  delete process.env[CRASHED_AT_VAR];
   // The window takes the token of the terminal out of the environment. A newer version that takes over needs it again.
   const environment = { ...process.env };
   const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
@@ -195,7 +203,7 @@ async function main(extra: string[]): Promise<number> {
   const leave = useVersion();
   let renewing = false;
   /** What is added to the environment of the process that takes over. */
-  const added: NodeJS.ProcessEnv = {};
+  const added: NodeJS.ProcessEnv = crashedAt ? { [CRASHED_AT_VAR]: String(crashedAt) } : {};
   let status: number;
   try {
     // The older versions stay until pi has answered: when this one does not start, they are all that is left to work with.
@@ -230,6 +238,23 @@ async function main(extra: string[]): Promise<number> {
         const before = versionBefore();
         if (before) process.stderr.write(`dgrm ${VERSION} did not start. The version before is still there: ${join(before, "bin", "dgrm.js")}\n`);
       },
+      crashed: (why, draft) => {
+        if (!comesBack(crashedAt)) {
+          process.stderr.write(`pi ended unexpectedly twice within ten minutes, so the commander stays closed. Start it again with dgrm.\n${why}\n`);
+          return;
+        }
+        try {
+          leaveHandover(handover, draft);
+        } catch (error) {
+          // Without that file the next one would not go on with the work.
+          process.stderr.write(`pi ended unexpectedly, and the commander could not be started again: ${(error as Error).message}\n${why}\n`);
+          return;
+        }
+        added[CRASH_VAR] = why.slice(0, LONGEST_FAILURE);
+        added[CRASHED_AT_VAR] = String(Date.now());
+        renewing = true;
+      },
+      crash,
       failure,
       untested,
       ...(bridge || plugins.length
@@ -238,6 +263,7 @@ async function main(extra: string[]): Promise<number> {
               // Without a text there is nothing to hand over, and this start stays what it was: one that begins no work.
               if (left || draft) leaveHandover(handover, draft);
               added[FAILURE_VAR] = why.slice(0, LONGEST_FAILURE);
+              if (crash !== undefined) added[CRASH_VAR] = crash;
               renewing = true;
             },
           }
@@ -247,7 +273,7 @@ async function main(extra: string[]): Promise<number> {
       ...handOver(scope.home, mine.token),
       ...bridge?.env,
       [PRESET_VAR]: preset,
-      ...(left?.renewed ? { [RENEWED_VAR]: "1" } : {}),
+      ...(left?.renewed ? { [RENEWED_VAR]: "1", ...(crash === undefined ? {} : { [CRASHED_VAR]: "1" }) } : {}),
       // The commander waits for its agents and for the user, mostly longer than the five minutes that are usual. An hour is the safe
       // choice; its extension takes five minutes where pi can refresh the cache (see `keepCache`). An agent works without such breaks,
       // and for it the higher price of writing would not pay; these variables do not reach it.

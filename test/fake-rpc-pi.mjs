@@ -15,7 +15,7 @@ if (process.env.FAKE_BROKEN && process.argv.includes(process.env.FAKE_BROKEN)) {
   process.stderr.write(`Error: Failed to load extension "${process.env.FAKE_BROKEN}": made-up failure\n`);
   process.exit(1);
 }
-note({ args: process.argv.slice(2), renewed: process.env.DOGR_COMMANDER_RENEWED });
+note({ args: process.argv.slice(2), renewed: process.env.DOGR_COMMANDER_RENEWED, crashed: process.env.DOGR_COMMANDER_CRASHED });
 let rest = "";
 /** Says that the commander's own extension asks next, as it does before each of its questions. */
 const ours = (kind, title) => mark(JSON.stringify({ kind, title }));
@@ -119,6 +119,12 @@ process.stdin.on("data", (piece) => {
       const title = "made-up: tool\nMay the commander call it?";
       ours("plugin", title);
       send({ type: "extension_ui_request", id: "q2", method: "select", title, options });
+    } else if (record.type === "prompt" && record.message === "crash") {
+      process.stderr.write("made-up crash\n", () => process.exit(1));
+    } else if (record.type === "prompt" && record.message === "crash later") {
+      setTimeout(() => process.kill(process.pid, "SIGKILL"), 1_000);
+    } else if (record.type === "prompt" && record.message === "end by signal") {
+      process.kill(process.pid, "SIGTERM");
     } else if (record.type === "prompt" && record.message === "ask later") {
       later(card);
     } else if (record.type === "prompt" && record.message === "ask me") {

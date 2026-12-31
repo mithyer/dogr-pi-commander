@@ -6,7 +6,7 @@ import { type TestContext, test } from "node:test";
 import { FOCUS_REMINDER, describe, remindGoal, remindQuestions, tell } from "../extensions/commander.ts";
 import { type AgentFacts, Crew } from "../src/crew.ts";
 import { WAKE_UNIT_VAR } from "../src/followup.ts";
-import { RENEWED_VAR, STOP_ALL } from "../src/launch.ts";
+import { CRASHED_VAR, RENEWED_VAR, STOP_ALL } from "../src/launch.ts";
 import { nameSpace } from "../src/neighbors.ts";
 import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
@@ -380,6 +380,36 @@ test("found again: a commander that goes on is reminded of a question and a chan
   const stopped = { type: "custom_message", customType: "commander-stopped" };
   assert.deepEqual(await reminded(true, [{ type: "message", message: { role: "user" } }, stopped, { type: "custom_message", customType: "agent-news" }]), { lines: [], wake: false });
   assert.equal((await reminded(true, [stopped, { type: "message", message: { role: "user" } }])).wake, true);
+});
+
+test("crashed: the model is told, and it goes on only when something was under way", async (t) => {
+  const space = await inSpace(t, {});
+  const { call, handlers, ctx } = space;
+  await handlers.get("session_shutdown")!({});
+  const said = (role: string, more: object = {}) => ({ type: "message", message: { role, ...more } });
+  const rests = said("assistant", { stopReason: "stop" });
+  const form = said("toolResult", { toolName: "ask_user", details: { questions: [] } });
+  /** Opens the space after a crash, with this at the end of the conversation; gives whether the model goes on. */
+  const goesOn = async (...branch: object[]) => {
+    process.env[CRASHED_VAR] = "1";
+    const { messages, close } = await openAgain(t, space, true, branch);
+    assert.equal(process.env[CRASHED_VAR], undefined);
+    await close();
+    const [first, second, ...more] = messages;
+    assert.deepEqual([first.customType, first.display, more], ["commander-crashed", false, []]);
+    assert.match(first.content, /ended unexpectedly[^]*may have been carried out or not/);
+    if (second) assert.match(second.content, /Go on with what was under way/);
+    return second !== undefined;
+  };
+  assert.equal(await goesOn(said("user")), true);
+  assert.equal(await goesOn(rests), false, "it was at rest");
+  assert.equal(await goesOn(said("user"), form), false, "the user is asked something");
+  assert.equal(await goesOn(said("user"), { type: "custom_message", customType: "commander-stopped" }), false, "the user stopped it");
+  // An open goal that nobody works on would have been reminded of.
+  await handlers.get("session_start")!({}, ctx);
+  await call("goal_status", { state: "active", summary: "made-up goal" });
+  await handlers.get("session_shutdown")!({});
+  assert.equal(await goesOn(rests), true);
 });
 
 test("undelivered notes: a wake-up that was due and a lock that came free are told by the next commander as well", async (t) => {
