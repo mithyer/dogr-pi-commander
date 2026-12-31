@@ -294,7 +294,7 @@ it is on, a call of an agent that would wait for the commander runs at once, and
 |---|---|
 | Lets through | The network, also sending something out; reading and writing outside the folder; throwing away changes, branches, tags and stashes; amend, rebase, merge and switching the branch; installing programs; every tool of a plugin or an MCP server, also on a real phone |
 | Stays refused | A push, publishing, keys, rewriting the whole history, steering terminals, and changing the settings and files of `dgrm` itself |
-| Still waits for the commander | A planner's call that may change files, and a call that may change a folder with files of `dgrm` in it or the folder of pi |
+| Still waits for the commander | A planner's call that may change files, and a call that may change a folder with files of `dgrm` in it, the folder of pi, or a file that decides what runs later, such as `~/.zshrc`, the settings of git and `~/Library/LaunchAgents` |
 | Stays as it was | What is thrown away is kept before, and a device that another agent uses stays taken |
 
 Each call that ran this way stands in the exchange with the agent and in the report the commander reads. The switch counts from the next
@@ -303,7 +303,12 @@ tab, it asks you there as before. Agents that an older `dgrm` started go
 on asking until they are opened again.
 
 The rules catch mistakes and are **no sandbox**: a script that an agent writes and runs can do anything you can, also turn this switch on.
-Without the commander nobody looks at such a call. In the settings file it is `"allowAgentCalls": true`.
+A changed test or `package.json` that `npm test` runs is the same as such a script. Without the commander nobody looks at such a call.
+In the settings file it is `"allowAgentCalls": true`.
+
+Some ways around the rules have nothing to do with the switch and are there while it is off, too. A command that is hidden on purpose,
+behind a wrapper, a pipe, a here-document or an unusual form of `sh -c`, can run without a question and then reach what is refused
+otherwise. `~/.local/bin` is not protected: a program that is put there can run in the place of another one.
 
 ### Models of Antigravity
 

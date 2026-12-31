@@ -198,8 +198,9 @@ export interface Ask {
   /** The folders outside of the work folder, when reading them is all that has to be allowed. */
   reads?: string[];
   /**
-   * Set when the call may change something in a folder that holds files of dgrm, or in the one of pi, whose plugins run inside of dgrm. Plain
-   * code cannot tell what it reaches there, so such a call waits for the commander also when the user lets the others through.
+   * Set when the call may change something in a folder that holds files of dgrm, in the one of pi, whose plugins run inside of dgrm, or a file
+   * that decides what runs later. Plain code cannot tell what it does there, so such a call waits for the commander also when the user lets
+   * the others through.
    */
   near?: true;
 }
@@ -1442,10 +1443,11 @@ export function refuseCode(text: string, work: Work): string | undefined {
 }
 
 /** What is said about a call that may reach dgrm in a way that plain code cannot see. */
-const MAY_REACH = "What lies there can change dgrm itself.";
+const MAY_REACH = "What lies there can change dgrm itself or what runs later.";
 
 /**
- * Tells whether a path leads to a folder that holds something of dgrm, or into the folder of pi, whose plugins run inside of dgrm.
+ * Tells whether a path leads to something of dgrm, to the folder of pi, whose plugins run inside of dgrm, to a file that decides what runs
+ * later, or to a folder that holds one of them.
  *
  * @param path - the path from {@link whole}
  * @param wild - whether it can hold patterns
@@ -1453,11 +1455,13 @@ const MAY_REACH = "What lies there can change dgrm itself.";
  * @param work - the work
  */
 function mayReach(path: string, wild: boolean, own: string[], work: Work): boolean {
-  const pi = [join(homedir(), ".pi"), ...(work.pi ? [work.pi] : [])].map((each) => real(each));
+  const others = [...STARTUP.map((name) => join(homedir(), name)), ...(work.state ? [work.state] : []), ...(work.pi ? [work.pi] : [])];
+  const places = [...own, ...others.map((each) => real(each))];
+  const inside = (one: string, other: string) => one === other || one.startsWith(`${other.replace(/\/$/, "")}/`);
   return readings(path)
     .flatMap((each) => matches(each, wild))
     .map(realOf)
-    .some((target) => own.some((each) => each.startsWith(`${target.replace(/\/$/, "")}/`)) || pi.some((each) => target === each || target.startsWith(`${each}/`)));
+    .some((target) => places.some((each) => inside(target, each) || inside(each, target)));
 }
 
 /**
@@ -1478,7 +1482,7 @@ export function judgeText(text: string, work: Work): Verdict | undefined {
       const own = ownPaths(work);
       const refuse = refuseTarget(path, false, keptPaths(work), work, false) ?? refuseTarget(path, false, own, work, true);
       if (refuse) return { refuse };
-      if (/^([/~]|file:)/.test(text.trim()) && mayReach(path, false, own, work)) return { ask, near: true };
+      if (/^([/~]|file:|\.{1,2}(\/|$))/.test(text.trim()) && mayReach(path, false, own, work)) return { ask, near: true };
     } catch {
       // An address that is no path of this computer.
     }
@@ -1640,17 +1644,36 @@ function written(name: string, words: string[], index: number): boolean {
 }
 
 /**
- * Tells whether a command is known to do nothing but read, whatever the commands beside it hand to it. Git, shells and `find -exec` have
- * rules of their own and do not count.
+ * Tells whether a git command is known to only read, with the options before it. An option or a setting that is not known does not count.
+ *
+ * @param words - its words after `git`
+ * @returns false when it may change something or start another program
+ */
+// TEST:guard.test.ts[own files]
+function gitOnlyLooks(words: string[]): boolean {
+  let i = 0;
+  while (words[i]?.startsWith("-")) {
+    if (words[i] === "-C" || (words[i] === "-c" && PLAIN_SETTINGS.test(words[i + 1] ?? ""))) i += 2;
+    else if (/^(-P|--no-pager|--no-optional-locks|--version)$/.test(words[i]!)) i++;
+    else return false;
+  }
+  const [name = "", ...rest] = words.slice(i);
+  return (name !== "clean" || onlyShows(rest)) && gitLook(name, rest) === undefined;
+}
+
+/**
+ * Tells whether a command is known to do nothing but read, whatever the commands beside it hand to it. Shells and `find -exec` have rules
+ * of their own and do not count.
  *
  * @param words - the words of the command
  * @param defined - the functions that the same text defines
  * @returns false when it may change something
  */
 function onlyLooks(words: string[], defined: Set<string>): boolean {
-  const { from, inner } = program(words);
+  const { from, piped, inner } = program(words);
   const name = basename(words[from] ?? "");
-  if (inner !== undefined || name === "git" || name === "eval" || SHELLS.has(name)) return false;
+  if (inner !== undefined || name === "eval" || SHELLS.has(name)) return false;
+  if (name === "git" && (piped || !gitOnlyLooks(words.slice(from + 1)))) return false;
   return !(name === "find" && words.some((word) => FIND_RUNS.test(word))) && judgeLook(words, defined) === undefined;
 }
 
@@ -1686,7 +1709,7 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
   let named: string | undefined;
   /** The questions about a place from which dgrm can be changed. */
   const above: Ask[] = [];
-  const looks = !own.length || commands.every(({ words }) => onlyLooks(words, defined));
+  let looks = !own.length || commands.every(({ words }) => onlyLooks(words, defined));
   for (const { words, targets, patterns, texts = [] } of commands) {
     if (at !== undefined && within(at, folder)) visited.add(at);
     const { from, piped, inner } = program(words);
@@ -1694,6 +1717,9 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
     const rest = words.slice(from + 1);
     /** The folder before this command, which its own words start from. */
     const here = at;
+    // A file that is written and of which nobody can tell where it lies. Any other one is judged by its path.
+    const hidden = (word: string) => word.replace(/^\$(PWD\b|\{PWD\})/, ".").includes("$") || (here === undefined && !/^[/~]/.test(word));
+    if (own.length && targets.some(({ word, writes }) => writes && hidden(bare(word)))) looks = false;
     let reason: string | undefined;
     // What only goes into a file, such as a page that names the settings, changes nothing of dgrm.
     for (const each of texts) reason ??= toShell ? refuseShell(each, work, asks, here) : refusedCommand(each, { ...work, own: undefined });

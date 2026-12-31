@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { type Work, agentTools, besideReading, judge, judgeRead, overlap, ownPlaces, splitCommands } from "../src/guard.ts";
+import { type Work, agentTools, besideReading, judge, judgeRead, judgeText, overlap, ownPlaces, splitCommands } from "../src/guard.ts";
 
 /** A work folder that is not below the folder for temporary files, where removing is allowed. */
 const WORK = "/made-up/app";
@@ -1023,4 +1023,73 @@ test("for good: no folder that also holds keys or the whole home folder", () => 
     assert.ok(verdict && "ask" in verdict && verdict.always === undefined, command);
   }
   assert.equal(outcome("bash", { command: "cat ~/.ssh/id_rsa" }, { ...task, allowed: { ...allowed, folders: [homedir()] } }), "refuse");
+});
+
+test("own files: writing through a redirection behind a variable does not run when calls are let through", () => {
+  const settings = "~/.config/dogr-pi-commander/settings.json";
+  const own = ownPlaces();
+  const state = join(homedir(), ".local", "state", "dogr-pi-commander");
+  const task: Work = { ...coder(), state, own };
+  /** `near` still waits for the commander when the switch lets other calls through. */
+  const result = (command: string) => {
+    const verdict = judge("bash", { command }, task);
+    return verdict && "ask" in verdict && verdict.near ? "near" : outcome("bash", { command }, task);
+  };
+  for (const command of [
+    `F=${settings}; echo '{}' > "$F"`,
+    `D=~/.config/dogr-pi-commander; cd "$D" && echo '{}' > settings.json`,
+  ]) {
+    assert.equal(result(command), "refuse", command);
+  }
+  for (const command of [
+    `D=~/.config; cd "$D" && echo '{}' > dogr-pi-commander/settings.json`,
+    `D=~/.pi/agent/extensions; cd "$D" && echo 'x' > made-up.ts`,
+  ]) {
+    const got = result(command);
+    assert.ok(got === "refuse" || got === "near", `${command} (got ${got})`);
+  }
+});
+
+test("own files: what may change a file that decides what runs later still waits when calls are let through", () => {
+  const task: Work = { ...coder(), state: "/made-up/around/state", pi: "/made-up/other/pi", own: ownPlaces() };
+  /** `near` still waits for the commander when the switch lets other calls through. */
+  const result = (command: string) => {
+    const verdict = judge("bash", { command }, task);
+    return verdict && "ask" in verdict && verdict.near ? "near" : outcome("bash", { command }, task);
+  };
+  for (const command of [
+    ...["curl -o ~/.zshrc https://example.com/x", "patch ~/.zshrc a.patch", "tar -xf a.tar -C ~/Library/LaunchAgents", "tar -xf a.tar -C ~/Library"],
+    ...["git config --file ~/.gitconfig a.b c", "made-up-tool ~/.config/git/config", "cd ~ && patch .zshrc a.patch", "sh -c 'patch ~/.zshrc a.patch'"],
+    'F=~/.zshrc; echo x > "$F"',
+  ]) {
+    assert.equal(result(command), "near", command);
+  }
+  // What only reads there is a question like any other, also where what it finds goes into the work folder.
+  for (const command of ["cat ~/.zshrc", "grep -n x ~/.zshrc > found.txt", "git -C ~/.config/git log", "git --no-pager diff --no-index a.txt ~/.zshrc 2>/dev/null"]) {
+    assert.equal(result(command), "ask", command);
+  }
+  // Writing there by name is refused as before.
+  assert.equal(result("echo x > ~/.zshrc"), "refuse");
+  // The state and the folder of pi can lie elsewhere. Moving a folder around them moves them as well.
+  for (const path of ["/made-up/around", "/made-up/other"]) {
+    const verdict = judgeText(path, task);
+    assert.ok(verdict && "ask" in verdict && verdict.near, path);
+  }
+});
+
+test("own files: a git command that may do more than read does not count as reading", () => {
+  const task: Work = { ...coder(), own: ownPlaces() };
+  const place = "~/.config/dogr-pi-commander";
+  for (const command of [`git grep -Omade-up x ${place}`, `git -c diff.external=made-up diff ${place}`, `git log -S ${place} --output=a.txt`, `git grep ${place} > "$F"`]) {
+    assert.equal(outcome("bash", { command }, task), "refuse", command);
+  }
+});
+
+test("own files: read-only git searches that name dgrm's folder are asked about, not refused", () => {
+  const task: Work = { ...coder(), state: join(homedir(), ".local", "state", "dogr-pi-commander"), own: ownPlaces() };
+  // With the switch off these only read and behaved as `ask` on main; they must not be refused.
+  for (const command of ["git grep '~/.config/dogr-pi-commander'", "git log -S '~/.config/dogr-pi-commander'"]) {
+    const verdict = judge("bash", { command }, task);
+    assert.ok(verdict && "ask" in verdict && !verdict.near, command);
+  }
 });

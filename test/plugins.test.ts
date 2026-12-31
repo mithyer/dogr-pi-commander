@@ -414,3 +414,31 @@ test("devices: every one that a call names, in a list of steps and behind the ga
   assert.deepEqual(devicesOf({ tool: "x", args: "{ broken", device: "" }), []);
   assert.deepEqual(devicesOf({ text: "device", command: `simctl boot ${id}` }), []);
 });
+
+test("judge: refused commands in JSON string args of the MCP gateway stay refused when calls are let through", () => {
+  const gateway: Plugin = { id: "npm:pi-mcp-adapter", name: "pi-mcp-adapter", folder: "/made-up/gw", note: "", free: {} };
+  const agent: Work = { role: "coder", folder: "/made-up/app", state: "/made-up/state", own: [join(homedir(), ".config", "dogr-pi-commander")] };
+  // With the switch on, a plain ask lets the gateway call run without a commander check.
+  for (const command of ["git push", "dgrs shell kill t1", "git reset --hard", "echo {} > ~/.config/dogr-pi-commander/settings.json"]) {
+    const verdict = judgePlugin(gateway, "mcp", { server: "s", tool: "run", args: JSON.stringify({ command }) }, agent);
+    assert.ok(verdict && "refuse" in verdict, `gateway string args: ${command}`);
+  }
+});
+
+test("own files: relative paths to folders around dgrm or pi in a plugin call still wait when calls are let through", () => {
+  const plugin: Plugin = { id: "npm:x", name: "x", folder: "/made-up/x", note: "", free: {} };
+  const homeAgent: Work = { role: "coder", folder: join(homedir(), "made-up-app"), state: "/made-up/state", own: [join(homedir(), ".config", "dogr-pi-commander")] };
+  // With the switch on, only a refusal or a `near` question keeps the call from running by itself.
+  for (const path of ["../.config", "../.pi/agent/extensions/made-up.ts"]) {
+    const verdict = judgePlugin(plugin, "save", { path }, homeAgent);
+    assert.ok(verdict && ("refuse" in verdict || verdict.near === true), `relative path: ${path}`);
+  }
+});
+
+test("judge: a refused path later in fetch_content urls stays refused when calls are let through", (t) => {
+  const { env } = home(t, ["npm:pi-web-access"], [`${NPM}/pi-web-access`]);
+  const [web] = installedPlugins(env) as [Plugin];
+  const agent: Work = { role: "coder", folder: "/made-up/app", state: "/made-up/state", own: [join(homedir(), ".config", "dogr-pi-commander")] };
+  // With the switch on, returning an ask for the first local file lets the refused second path run.
+  assert.equal(outcome(web, "fetch_content", { urls: ["./README.md", "~/.ssh/id_made_up"] }, agent), "refuse");
+});

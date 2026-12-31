@@ -41,13 +41,14 @@ const LOCAL_FILE = /^(\/|\.{1,2}\/|~|file:)/i;
 
 /** Pages are free. A login of the user and files of this computer are not: the plugin can hand a file to a service on the internet. */
 const pages: Check = ({ url, urls, auth }, work) => {
-  for (const each of [url, ...(Array.isArray(urls) ? urls : [])]) {
-    if (typeof each !== "string" || !LOCAL_FILE.test(each.trim())) continue;
+  // Every address is looked at: a file that is refused can stand behind one that is only asked about.
+  const verdicts = [url, urls].flat().map((each): Verdict | undefined => {
+    if (typeof each !== "string" || !LOCAL_FILE.test(each.trim())) return undefined;
     const path = each.trim().replace(/^file:(\/\/)?/i, "");
     const verdict = judgeRead(path, work);
     return verdict && "refuse" in verdict ? verdict : { ask: `${path} is a file of this computer, and a service on the internet may get it.` };
-  }
-  return auth ? { ask: "The page would be read with a login from the user's browser." } : undefined;
+  });
+  return together([...verdicts, auth ? { ask: "The page would be read with a login from the user's browser." } : undefined]);
 };
 
 /** A search is free, unless it opens a page in the browser and waits for somebody there. */
@@ -284,6 +285,16 @@ function textsIn(value: unknown): string[] {
   return Object.entries(value).flatMap(([key, each]) => [key, ...textsIn(each)]);
 }
 
+/** Reads the parameters that the gateway hands on to its tool when they are written as a text; undefined when they are not, or cannot be read. */
+function writtenArgs({ args }: Record<string, unknown>): unknown {
+  try {
+    return typeof args === "string" ? JSON.parse(args) : undefined;
+  } catch {
+    // The gateway cannot read it either.
+    return undefined;
+  }
+}
+
 /**
  * Looks for keys and for the files of dgrm in what an agent hands to a tool that was not tried.
  *
@@ -294,13 +305,7 @@ function textsIn(value: unknown): string[] {
 // TEST:plugins.test.ts[own files]
 function reaches(input: Record<string, unknown>, work: Work): Verdict | undefined {
   if (!work.own) return undefined;
-  let args: unknown;
-  try {
-    // The gateway also takes the parameters of its tool as a text.
-    args = typeof input.args === "string" ? JSON.parse(input.args) : undefined;
-  } catch {
-    // The gateway cannot read it either.
-  }
+  const args = writtenArgs(input);
   // Everybody else may run a command, so what a planner may not do says nothing here.
   const shell: Work = work.role === "planner" ? { ...work, role: "coder" } : work;
   const near = (verdict: Verdict | undefined) => (verdict && "ask" in verdict && verdict.near ? verdict : undefined);
@@ -364,7 +369,7 @@ export function judgePlugin(plugin: Plugin, tool: string, input: Record<string, 
     if (verdict && "refuse" in verdict) return verdict;
   }
   // Nobody can allow a push, so a tool that runs commands must not bring one before somebody who might.
-  for (const text of commandsIn(input)) {
+  for (const text of commandsIn([input, writtenArgs(input)])) {
     const refuse = refusedCommand(text, work);
     if (refuse) return { refuse };
   }

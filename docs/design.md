@@ -1091,7 +1091,7 @@ that would wait for the commander. It is independent of the confirmations (secti
 |---|---|
 | Where it is decided | In the `tool_call` hook of the worker extension, after everything that refuses and after the locks. What is thrown away is kept first; when that fails, the call does not run. |
 | What stays refused | Everything that nobody can allow, a call too long to be judged, and a device in use. |
-| What still waits | A planner's call that changes or may change files (`writes`), refused as before while another agent works in the folder. A call that may change a folder with files of `dgrm` in it, or the folder of pi, whose plugins run inside of `dgrm` (`near`). In a run that the user began in the pane, the user is asked there as before. |
+| What still waits | A planner's call that changes or may change files (`writes`), refused as before while another agent works in the folder. A call that may change a folder with files of `dgrm` in it, the folder of pi, whose plugins run inside of `dgrm`, or a file that decides what runs later (`near`; the last one is the owner's decision): a command that is not known to only read and names one of `STARTUP` in `src/guard.ts`, such as `curl -o ~/.zshrc`. In a run that the user began in the pane, the user is asked there as before. |
 | When it counts | The agent reads the settings file anew for each call, so on and off count from the next one. A call that waits already stays with the commander. Nothing is remembered from a call that was let through. |
 | Where the file is | The commander writes its path into the task (`settings`), at the start and when it opens the agent again: the terminal of an agent has the environment of the backend. A variable would also hand the path to every command of the agent. An agent of an older version has no path and goes on asking. |
 | What is recorded | A note `passed` in the log of the agent with the tool, the call and the reason it would have been asked about. `task_report` shows the newest 30 since the last instruction, cut to 200 characters, and counts the older ones (`passedBefore`). The side with the agents shows each one. It wakes nobody. |
@@ -1103,14 +1103,20 @@ settings with the grants, the state with the tasks, answers and locks, and the i
 | Way | Rule |
 |---|---|
 | `write` and `edit` | Refused by where the path leads. |
-| A shell command that names them | Refused when it writes there, and also when any command of the same text is not known to only read. The variable with the folder of the task counts as such a name. |
+| A shell command that names them | Refused when it writes there, and also when any command of the same text is not known to only read. A redirection into a file of which nobody can tell where it lies (`> "$F"`, or a relative one behind `cd "$D"`) counts as writing. A git command that only reads counts as reading. The variable with the folder of the task counts as such a name. |
 | Code in the command (`python3 -c`, `node -e`) | Refused when it holds one of these paths or that variable. |
-| A tool of a plugin that nobody tried | Refused when a parameter is such a path or one of a key; a longer text that names them waits for the commander. |
+| A tool of a plugin that nobody tried | Refused when a parameter is such a path or one of a key; a longer text that names them waits for the commander. The parameters that the gateway takes as JSON text are read first, and a relative path counts from the work folder. |
 
 **What gets around it.** A script file that an agent writes and then runs, a path that code puts together from parts, a program that clicks
 in the window of the commander, a replaced `pi`, the state of a commander with another `XDG_STATE_HOME`, and a tool that does more than its
 parameters say. All of these run as the user, so only a sandbox of the system could stop them. The commander did not see through a
-script file before either, but it could wonder about the call.
+script file before either, but it could wonder about the call. A changed test or `package.json` that `npm test` runs is the same as a
+script file.
+
+**Limits that are older than the switch.** They are there while it is off, too, and were in the released versions before it. A command that
+is hidden behind a wrapper, a pipe, a here-document, a form of `sh -c` with other options or in another way on purpose can run without a
+question, and then reach what is refused otherwise. `~/.local/bin` is not protected: a program put there can take the place of another
+one. The rules are there for mistakes, so such forms are not chased one by one.
 
 ### What is not asked about any more (asked, 2026-12-29)
 
