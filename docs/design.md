@@ -367,18 +367,24 @@ under it, and several commanders of different spaces can run at once. So nothing
 |---|---|
 | Files | `install.sh` gives every version a folder and points the link `current` at the newest; `dgrm` on the `PATH` leads through it. |
 | `dgrm update` | Finds the highest tag `vX.Y.Z` and, when that is newer than the installed version, runs the `install.sh` of the tag for the same places. `main` is not looked at: it can hold work that is not released (owner's decision of 2026-12-25). `install.sh` without a name takes the same tag. It needs no space and touches no commander that runs. A clone is refused. Dogr Desktop looks for the highest tag, too, and offers it; by itself it updates only a `dgrm` that is older than it can work with, and it never puts an older version over a newer one (2026-12-26; before, it installed one commit it was made for). |
-| Who uses a version | `dgrm` and every agent leave a file named after their process id in `users` of the version they run from. Their names in `ps` do not tell: pi sets its own. An older version goes when none of these processes runs. |
+| Who uses a version | `dgrm` and every agent leave a file named after their process id in `users` of the version they run from. Their names in `ps` do not tell: pi sets its own. An older version goes when none of these processes runs, but only after the pi of the new version has answered for the first time (2026-12-31; before, it went earlier, and a version that did not start left nothing to go back to). The newest older version whose commander once answered (the file `worked` in its folder) always stays; when a new one does not start, `dgrm` prints the path of that one. |
+| The same version again | While a process uses its folder, `install.sh` puts the copy beside it as `X.Y.Z-2` (then `-3`) and only moves `current`. Without such a process it takes the place of the old copy. Only the three numbers are compared, so these folders go with their version. |
 | Notice | The window looks when it starts and when the user comes back to it: the first key or use of the mouse after five seconds without any (owner's decision of 2026-12-27; before, it read the installed version every five seconds and never asked on the network). Each time it reads the installed version, and it asks GitHub for the tags when the last question is at least ten minutes ago. No timer does it. Without a network, with `PI_OFFLINE` or `PI_SKIP_VERSION_CHECK`, and in a clone nothing is told. One line above the box names the newer version, with the button "Restart dgrm (Ctrl+R)" when it is installed and "Update and restart (Ctrl+R)" when it is only published. Its word and its button are red (asked, 2026-12-25: blue was tried and is too easy to overlook). An older installed version is no news. |
 | Update from the window | The button runs `dgrm update` beside the window, which can be used meanwhile, and then goes on as with an installed version. When it fails the old version stays and the conversation says why. Nothing is installed without the button. |
-| Restart | The new version is tried first (`dgrm --check` with the same Node.js); when it does not start, the old one stays and says why. While the commander works or a question is open the button waits, and a second press takes it back. |
+| Restart | The new version is tried first (`dgrm --check` with the same Node.js); when it does not start, the old one stays and says why. The check has the real pi load both extensions, each in a process of its own, with scratch folders and without the user's plugins (`src/probe.ts`, 2026-12-31). It calls no model and opens no space. It gives up after 20 seconds, because the windows of older versions wait 30. An overloaded computer can therefore refuse a good version; the button can be pressed again. While the commander works or a question is open the button waits, and a second press takes it back. |
 | The change | The window closes pi, gives the space back and becomes the new version (`execve`): the same process in the same terminal. `handover.json`, next to the tasks, carries the text that was not sent. |
 | After it | The agents never stopped. News that came during the change wakes the commander, other than after an ordinary start, which only shows it. |
+
+**Releases** (2026-12-31). `tools/release.ts` checks what is about to be tagged: nothing uncommitted, a version above the highest tag, all of
+`main`, the English check, types, all tests, a clean installation from `git archive` whose `--check` passes, and the same check and the
+worker tests with the newest pi. By itself it only checks and works on any branch; with `--push`, only on `main`, it tags and pushes
+both at once. The commander uses it without: an agent runs the check, and the commander tags and pushes with its own git steps.
 
 Version 0.1.0 has no button and lay in the folder itself; its files stay there. Every change that users get raises the version in
 `package.json`, because the version is all that Dogr Desktop and a running commander compare.
 
 **Checked** on 2026-12-25 by `test/renew.test.ts` with the real start command in a real terminal and stand-ins for pi and `dgrs`: a
-damaged version is refused, a good one takes over with the same process id, and the old folders are gone. Not checked: the change with
+damaged version is refused, a good one takes over with the same process id, and the old folders are gone except the one to go back to. Not checked: the change with
 a real model and real agents.
 
 ### The prompt cache (asked, 2026-12-26)

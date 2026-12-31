@@ -1,4 +1,5 @@
-// Runs the worker extension in the real pi of node_modules, with a stand-in for the model.
+// Runs the worker extension in the real pi of node_modules, with a stand-in for the model. DGRM_TEST_PI names another pi:
+// tools/release.ts tries the newest one.
 import assert from "node:assert/strict";
 import { type ChildProcess, execFileSync, spawn } from "node:child_process";
 import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
@@ -51,7 +52,7 @@ async function agent(t: TestContext, answers: Answer[], models: Choice[] = [{ mo
   /** Starts pi for the task; with the file of a conversation it goes on with that one. */
   const open = (session?: string): ChildProcess => {
     const [program, ...args] = agentCommand(
-      { pi: at("../node_modules/.bin/pi"), extension: at("../extensions/worker.ts"), prompts: [at("../prompts/agent.md"), at("../prompts/coder.md")], role: "coder", task: folder.path, choice: models[0]!, plugins, session },
+      { pi: process.env.DGRM_TEST_PI || at("../node_modules/.bin/pi"), extension: at("../extensions/worker.ts"), prompts: [at("../prompts/agent.md"), at("../prompts/coder.md")], role: "coder", task: folder.path, choice: models[0]!, plugins, session },
       { PATH: process.env.PATH, PI_CODING_AGENT_DIR: join(dir, "pi") },
     );
     // RPC mode is pi without a screen. It stays open like the normal one, and its prompt command counts as typed by a person.
