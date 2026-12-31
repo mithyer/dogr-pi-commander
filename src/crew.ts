@@ -14,7 +14,7 @@ import { type Said, findingOf, keepsFailing, saidBy, skipsOf } from "./recheck.t
 import { type Unchecked, type Work, commandFor, runsOf, sharesThread, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
 import { type Choice, type Limits, type Role, settingsFile } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
-import { type Note, type Order, type Report, type Rest, type Kept, type Task, TaskFolder, isFailure, lastInstruction, tasksPlace, type Question, openQuestions, sinceOpened, waits } from "./tasks.ts";
+import { type Note, type Order, type Report, type Rest, type Kept, type Seen, type Task, TaskFolder, isFailure, lastInstruction, tasksPlace, type Question, openQuestions, sinceOpened, waits } from "./tasks.ts";
 import { type CacheState, cacheOf, neededSoon } from "./warm.ts";
 
 /** How long an agent may take to come up, in milliseconds. */
@@ -292,6 +292,8 @@ export class Crew {
   readonly #ending = new Set<string>();
   /** The ids of the tasks whose agent is coming up. `start` itself says how that went, so it is no news. */
   readonly #starting = new Set<string>();
+  /** For each task how far the commander had got before each of its news that is not known to have reached the model, the oldest first. */
+  readonly #untold = new Map<string, Omit<Seen, "untold">[]>();
 
   /**
    * @param scope - the space
@@ -547,7 +549,7 @@ export class Crew {
       }
       kept.save({ ...task, claiming, settings: settingsFile(this.#parts.env), models: wanted.models, ...(wanted.set ? { set: wanted.set } : {}), ...(bridge ? { bridge: true as const } : {}) });
       kept.note({ kind: "reopened", orders: kept.orders().length, at: Date.now() });
-      kept.markSeen({ notes: kept.notes().length, gone: false });
+      this.#mark(kept, { notes: kept.notes().length, gone: false });
       return { ...(await this.#bringUp(kept, { ...task, ...wanted }, brief, plugins, bridge, session)), ...(spare ? { closed: spare } : {}) };
     } finally {
       unclaim(kept);
@@ -593,7 +595,7 @@ export class Crew {
     } catch (error) {
       // Nothing is known to run, so the task must not count as open. Should a pi have come up all the same, the order closes it.
       kept.order({ kind: "end" });
-      kept.markSeen({ notes: 0, gone: true });
+      this.#mark(kept, { notes: 0, gone: true });
       keepSessionsOf(kept);
       throw error;
     }
@@ -606,7 +608,7 @@ export class Crew {
     // Its screen says why, for example that the model has no login. It is read before the terminal is closed.
     const screen = await this.#scope.readAgent(terminal).catch(() => "");
     await this.#scope.killAgent(terminal).catch(() => undefined);
-    kept.markSeen({ notes: 0, gone: true });
+    this.#mark(kept, { notes: 0, gone: true });
     keepSessionsOf(kept);
     throw new Error(`The agent did not start. Its screen, as data:\n${screen.split("\n").slice(-20).join("\n")}`);
   }
@@ -998,7 +1000,7 @@ export class Crew {
       }
       const { terminal } = folder.task();
       if (factsOfTask(folder).state !== "gone" && terminal) await this.#scope.killAgent(terminal);
-      folder.markSeen({ notes: folder.notes().length, gone: true });
+      this.#mark(folder, { notes: folder.notes().length, gone: true });
       keepSessionsOf(folder);
     } finally {
       this.#ending.delete(id);
@@ -1056,7 +1058,8 @@ export class Crew {
   }
 
   /**
-   * Collects what happened since the last call and remembers that it was told.
+   * Collects what happened since the last call and remembers that it was told. The file of the task keeps from where on until `delivered`
+   * says for each piece of news that it reached the model.
    *
    * @param minutes - how long an agent may work on one instruction
    * @returns the agents that came to rest, are gone, or take too long. A rest after a run the user began is not news: the user was there.
@@ -1072,6 +1075,55 @@ export class Crew {
         return [];
       }
     });
+  }
+
+  /**
+   * The oldest news of a task that was on its way stands in the conversation of the commander now.
+   *
+   * @param id - the id of the task
+   */
+  // TEST:crew.test.ts[untold]
+  delivered(id: string): void {
+    const waiting = this.#untold.get(id);
+    if (!waiting?.length) return;
+    waiting.shift();
+    try {
+      const folder = this.#find(id);
+      this.#mark(folder, folder.seen());
+    } catch {
+      // Its files are gone by now, or cannot be read. Then the news comes once more, which is better than never.
+    }
+  }
+
+  /**
+   * Goes back to before the news that a commander collected and that is not known to have reached its model, so that `news` finds it again.
+   * It is for the beginning of a conversation: what is on its way to another one never arrives.
+   */
+  // TEST:crew.test.ts[untold], extension.test.ts[undelivered]
+  takeBack(): void {
+    this.#untold.clear();
+    for (const folder of TaskFolder.all(this.#place)) {
+      const { untold } = folder.seen();
+      if (untold) folder.markSeen(untold);
+    }
+  }
+
+  /**
+   * Writes how far the commander got with a task.
+   *
+   * @param folder - the files of the task
+   * @param seen - how far it got
+   * @param before - given when this look found news: how far it had got before that
+   */
+  #mark(folder: TaskFolder, seen: Seen, before?: Seen): void {
+    const id = basename(folder.path);
+    const { untold: _, ...now } = seen;
+    if (before) {
+      const { untold: _, ...from } = before;
+      this.#untold.set(id, [...(this.#untold.get(id) ?? []), from]);
+    }
+    const [untold] = this.#untold.get(id) ?? [];
+    folder.markSeen({ ...now, ...(untold ? { untold } : {}) });
   }
 
   /** Collects what happened in one task since the last call, see `news`. */
@@ -1090,7 +1142,7 @@ export class Crew {
     const owed = began > notes.findLastIndex((note) => note.kind === "rest");
     if (agent.state === "working" && owed && taken && seen.late !== taken.order && Date.now() - taken.at > minutes * 60_000) {
       // Told once per instruction. The notes stay unread, so that what comes next is still news.
-      folder.markSeen({ ...seen, late: taken.order });
+      this.#mark(folder, { ...seen, late: taken.order }, seen);
       return [{ agent, late: minutes }];
     }
     // Its commander died before it wrote the instruction, so no pi was started: with one the agent does not count as gone yet. It is told
@@ -1098,15 +1150,17 @@ export class Crew {
     const { claiming } = folder.task();
     if (gone && !seen.gone && claiming && Date.now() - claiming.at < COMING_UP && !sinceOpened(notes).length) return [];
     if (fresh.length === 0 && !gone) return [];
-    folder.markSeen({ ...seen, notes: notes.length, gone });
-    if (gone) keepSessionsOf(folder);
     const questions = (agent.asks ?? []).flatMap(({ id }) => (fresh.some((note) => note.kind === "ask" && note.question.id === id) ? [id] : []));
-    if (questions.length) return [{ agent, questions }];
     const restAt = notes.findLastIndex((note) => note.kind === "rest" && note.why !== "user");
     const rest = restAt >= seen.notes ? (notes[restAt] as Extract<Note, { kind: "rest" }>) : undefined;
     // With more work of the commander under way the agent comes to rest again. That the user took over in the meantime is no such
     // work: the result of the commander's instruction is told now, or it would never be.
-    if (!gone && (!rest || began > restAt || waits(notes, orders))) return [];
+    const nothing = !questions.length && !gone && (!rest || began > restAt || waits(notes, orders));
+    // Written at once with the place to go back to, so that nothing can come in between.
+    this.#mark(folder, { ...seen, notes: notes.length, gone }, nothing ? undefined : seen);
+    if (gone) keepSessionsOf(folder);
+    if (nothing) return [];
+    if (questions.length) return [{ agent, questions }];
     // A worker writes its report, what it changed and its rest apart. A look in between saw the first of them and had nothing to tell
     // yet, so the part of this run that was seen before belongs to the news as well.
     const runs = Math.max(began, notes.slice(0, seen.notes).findLastIndex((note) => note.kind === "rest")) + 1;

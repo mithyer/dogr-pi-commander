@@ -570,6 +570,45 @@ test("news: told once, for a report, for silence and for a crash", async (t) => 
   await assert.rejects(again.send("c1", "x"), /gone/);
 });
 
+test("untold: news is found again until it reached the model, also of an agent that is closed or gone by now", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  await crew.start(wanted(r, "report"));
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  /** What a commander that was started again finds. */
+  const again = async () => {
+    const { crew } = await crewOf(r);
+    crew.takeBack();
+    return { crew, news: crew.news(30).map(({ agent, outcome }) => [agent.task, agent.state, outcome]) };
+  };
+  await next(crew);
+  assert.deepEqual(crew.news(30), []);
+  assert.deepEqual(folder.seen().untold?.gone, false);
+  assert.deepEqual((await again()).news, [["c1", "report", "done"]]);
+  const later = await again();
+  assert.deepEqual(later.news, [["c1", "report", "done"]], "until somebody says that it arrived");
+  later.crew.delivered("c1");
+  assert.equal(folder.seen().untold, undefined);
+  assert.deepEqual((await again()).news, []);
+
+  // The first of two arrived and the second did not.
+  const { crew: last } = await again();
+  await last.send("c1", "report");
+  assert.equal((await next(last)).outcome, "done");
+  const between = folder.notes().length;
+  await last.send("c1", "silent");
+  assert.equal((await next(last)).agent.state, "silent");
+  last.delivered("c1");
+  assert.equal(folder.seen().untold?.notes, between);
+  // The commander closes it, and the model still has not heard of it.
+  await last.end("c1");
+  const closed = await again();
+  assert.deepEqual(closed.news.map(([task, state]) => [task, state]), [["c1", "gone"]]);
+  closed.crew.delivered("c1");
+  assert.deepEqual([(await again()).news, folder.seen().gone], [[], true]);
+  closed.crew.delivered("made-up");
+});
+
 test("report: the claim, the refusals of this round, and whether the user typed", async (t) => {
   const r = crewRig(t);
   const { crew } = await crewOf(r);

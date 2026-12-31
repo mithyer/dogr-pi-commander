@@ -2,7 +2,7 @@ import assert from "node:assert/strict";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
-import { test } from "node:test";
+import { type TestContext, test } from "node:test";
 import { FOCUS_REMINDER, describe, remindGoal, remindQuestions, tell } from "../extensions/commander.ts";
 import { type AgentFacts, Crew } from "../src/crew.ts";
 import { WAKE_UNIT_VAR } from "../src/followup.ts";
@@ -269,6 +269,9 @@ test("renewed: a commander that took over from an older version goes on; one tha
     await until(() => sent.length);
     assert.match(sent[0]!, /handed in/);
     assert.equal(details[0].wake, renewed);
+    // pi took it into the conversation.
+    for (const content of sent) await handlers.get("message_end")!({ message: { role: "custom", customType: "agent-news", content } }, ctx);
+    await handlers.get("message_start")!({ message: {} }, ctx);
   }
 
   const news = { type: "custom_message", details: { wake: true } };
@@ -279,6 +282,89 @@ test("renewed: a commander that took over from an older version goes on; one tha
     await again(renewed, ...branch);
     assert.deepEqual(sent, []);
   }
+});
+
+/** Opens the space once more with an extension of its own, as after its pi ended. `renewed`: whether it goes on with the work. */
+async function openAgain(t: TestContext, { ctx }: Pick<Awaited<ReturnType<typeof inSpace>>, "ctx">, renewed: boolean, branch: object[] = []) {
+  const pi = load();
+  if (renewed) process.env[RENEWED_VAR] = "1";
+  const here = { ...ctx, sessionManager: { getBranch: () => branch } };
+  await pi.handlers.get("session_start")!({ reason: "startup" }, here);
+  const close = () => pi.handlers.get("session_shutdown")!({});
+  t.after(close);
+  /** Does what pi does when a message comes into the conversation: it writes the message after this event and before the next one. */
+  const arrive = async (message: { content: string }) => {
+    await pi.handlers.get("message_end")!({ message: { role: "custom", ...message } }, here);
+  };
+  return { ...pi, close, arrive, next: () => pi.handlers.get("message_start")!({ message: {} }, here) };
+}
+
+test("undelivered: news that only waited in the memory of pi when it ended is told by the next commander", async (t) => {
+  const space = await inSpace(t, {});
+  const { start, handlers, messages, sent, user, r, scope } = space;
+  const task = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  user.idle = false;
+  await start("coder", "report", { fresh: "made-up" });
+  await until(() => sent.some((line) => line.includes("handed in")));
+  // The conversation never got it: pi ends while the model still works.
+  await handlers.get("session_shutdown")!({});
+  user.idle = true;
+
+  const second = await openAgain(t, space, true);
+  assert.deepEqual(second.sent, sent);
+  assert.equal(second.details[0].wake, true);
+  // It arrives, but pi ends before it has written it.
+  await second.arrive(second.messages[0]);
+  await second.close();
+  const third = await openAgain(t, space, true);
+  assert.deepEqual(third.sent, sent);
+  await third.arrive(messages[0]);
+  await third.next();
+  assert.equal(task.seen().untold, undefined);
+  await third.close();
+  const fourth = await openAgain(t, space, true);
+  assert.deepEqual(fourth.sent, []);
+  await fourth.close();
+
+  // What is only shown is written at once.
+  task.note({ kind: "rest", why: "silent", at: Date.now() });
+  const shown = await openAgain(t, space, false);
+  assert.deepEqual([shown.sent.length, shown.details[0].wake, task.seen().untold], [1, false, undefined]);
+});
+
+test("undelivered notes: a wake-up that was due and a lock that came free are told by the next commander as well", async (t) => {
+  const unit = process.env[WAKE_UNIT_VAR];
+  process.env[WAKE_UNIT_VAR] = "1";
+  t.after(() => (unit === undefined ? delete process.env[WAKE_UNIT_VAR] : (process.env[WAKE_UNIT_VAR] = unit)));
+  const space = await inSpace(t, {});
+  const { call, handlers, sent, notified, r, scope } = space;
+  const file = join(tasksPlace(r.env, scope.key), "undelivered.json");
+  await call("wake_after", { minutes: 1, reason: "look at the build" });
+  await until(() => sent.some((line) => line.includes("look at the build")));
+  await handlers.get("session_shutdown")!({});
+  const note = "[note of dgrm, not a message of the user] made-up is free now.";
+  const kept = JSON.parse(readFileSync(file, "utf8"));
+  writeFileSync(file, JSON.stringify({ ...kept, notes: [...kept.notes, { text: note }] }));
+
+  const second = await openAgain(t, space, true);
+  const text = second.sent.join("\n");
+  assert.match(text, /wake-up is due: look at the build/);
+  assert.match(text, /Said again[^\n]*: made-up is free now\./);
+  await second.close();
+  // Told a third time it is still introduced once.
+  const third = await openAgain(t, space, true);
+  assert.equal(third.sent.join("\n").split("Said again").length, 2);
+  for (const message of third.messages) await third.arrive(message);
+  await third.next();
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).notes, []);
+  await third.close();
+
+  // Opened cold, a wake-up is over, and nothing starts a turn.
+  writeFileSync(file, JSON.stringify(kept));
+  const cold = await openAgain(t, space, false);
+  assert.deepEqual(cold.sent, []);
+  assert.match(notified.at(-1)!, /Not carried out, because dgrm was closed: .*look at the build/);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).notes, []);
 });
 
 test("went back: an earlier conversation is told that the space may have changed, and nothing starts by itself", async (t) => {

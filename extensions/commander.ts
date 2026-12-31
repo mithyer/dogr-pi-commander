@@ -11,6 +11,7 @@ import { type Named, askChoice, askYesNo } from "../src/ask.ts";
 import { keepCache, prepareRequests } from "../src/cache.ts";
 import { holdsSpace } from "../src/claim.ts";
 import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, usualAgentDir } from "../src/conversation.ts";
+import { Delivery, Undelivered } from "../src/delivery.ts";
 import { type AgentFacts, Crew, type Experienced, type News, type PlanMode, checksPlan, onlyReads } from "../src/crew.ts";
 import { FollowUp, MAX_WAKE_MINUTES, MAX_WAKE_STREAK, MIN_WAKE_MINUTES, formatTime } from "../src/followup.ts";
 import { type OpenQuestion, Reminders } from "../src/reminders.ts";
@@ -62,6 +63,8 @@ interface Parts {
   followup: FollowUp;
   /** Its threads: the goals that stand side by side. */
   threads: Threads;
+  /** The notes that did not reach the conversation yet. */
+  undelivered: Undelivered;
 }
 
 /** Every tool the commander has. Adding one that changes anything means updating the tool table in docs/design.md. */
@@ -125,6 +128,12 @@ const OPEN_AGAIN_AFTER = 5_000;
 
 /** How long wake-ups wait at least for the turn on a message of the user, in milliseconds, before a commander at rest counts as done with it. */
 const ANSWER_LIMIT = 10_000;
+
+/** Stands before what the program itself tells the model. */
+const NOTE = "[note of dgrm, not a message of the user] ";
+
+/** Stands before notes that are told once more. */
+const AGAIN = "Said again, because dgrm ended before it was sure that you got this; look with space_status whether it still holds: ";
 
 /** What the model is told when a newer version took over before it could answer the last news. */
 const RENEWED = "[note of dgrm, not a message of the user] dgrm was restarted. Go on with the news above.";
@@ -585,6 +594,8 @@ export default function commander(pi: ExtensionAPI): void {
   let mistake = "";
   /** The last thing that kept the watch from looking, so that it is shown once as well. */
   let trouble = "";
+  /** The messages about agents that pi was given and did not write into the conversation yet. */
+  const delivery = new Delivery();
   /** What the model was told and did not deal with yet. */
   const reminders = new Reminders();
   /** The tasks of other commanders beside which the user let this one work, by `Neighbor.key`. Only in memory: a new one asks again. */
@@ -1431,7 +1442,7 @@ export default function commander(pi: ExtensionAPI): void {
     // Somebody who found this commander closed may be about to have one of its locks. What is not decided in time the watch and
     // space_status say.
     if ([...threads.open, ...threads.parked].some(({ locks }) => locks)) await decided(scope);
-    return { scope, crew, trees: new Worktrees(scope, process.env), followup, threads };
+    return { scope, crew, trees: new Worktrees(scope, process.env), followup, threads, undelivered: new Undelivered(process.env, scope.key) };
   };
 
   /** Gives the space and its agents. A try that failed is forgotten, so that the next call tries again. */
@@ -1537,12 +1548,76 @@ export default function commander(pi: ExtensionAPI): void {
     if (!wake) for (const line of lost) ctx.ui.notify(line, "info");
     const said = [...lost, ...news.map(({ text }) => text)];
     if (said.length && wake) reminders.busy();
-    return said.length ? `[note of dgrm, not a message of the user] ${said.join(" ")}` : "";
+    return said.length ? `${NOTE}${said.join(" ")}` : "";
+  };
+
+  /**
+   * Tells the model something and notes when it stands in the conversation. While the model works the message waits in the memory of pi.
+   *
+   * @param ctx - whether the model works
+   * @param wake - whether it starts a turn
+   * @param content - the text
+   * @param done - called once pi has written it
+   * @param details - facts for the window, and for others that read the conversation
+   */
+  // TEST:extension.test.ts[undelivered]
+  const bring = (ctx: ExtensionContext, wake: boolean, content: string, done: () => void, details?: object): void => {
+    // One that starts nothing is written at once, unless the model works: then it goes along with the next step.
+    const atOnce = !wake && ctx.isIdle();
+    if (!atOnce) delivery.sent(content, done);
+    pi.sendMessage({ customType: "agent-news", content, display: true, ...(details ? { details } : {}) }, wake ? { triggerTurn: true, deliverAs: "followUp" } : {});
+    if (atOnce) done();
+  };
+
+  /** Notes what pi has written by now. A conversation in which nobody spoke yet is not in a file, so nothing counts there. */
+  const written = (ctx: ExtensionContext | undefined): void => {
+    if (!delivery.pending) return;
+    const file = ctx?.sessionManager?.getSessionFile?.();
+    if (file === undefined || existsSync(file)) delivery.written();
+  };
+  for (const name of ["message_start", "turn_end", "agent_end", "agent_settled"] as const) pi.on(name as "message_start", async (_event, ctx) => written(ctx));
+  pi.on("message_end", async ({ message }, ctx) => {
+    written(ctx);
+    if (message.role === "custom" && message.customType === "agent-news") delivery.arrived(message.content);
+  });
+
+  /**
+   * Finds what the commander before noted as told although it is not known to have reached the model.
+   *
+   * @param parts - the space
+   * @param ctx - the window
+   * @param wake - whether the commander goes on. Only then a wake-up still counts
+   */
+  // TEST:extension.test.ts[undelivered notes]
+  const takeBack = ({ crew, undelivered }: Parts, ctx: ExtensionContext, wake: boolean): void => {
+    delivery.forget();
+    crew.takeBack();
+    const notes = undelivered.take();
+    for (const { text } of notes.filter((note) => note.wake)) {
+      if (wake) wakeWith(undelivered, ctx, text);
+      else ctx.ui.notify(`Not carried out, because dgrm was closed: ${text}`, "info");
+    }
+    const locks = notes.filter((note) => !note.wake).map(({ text }) => text.replace(NOTE, "").replace(AGAIN, ""));
+    if (!locks.length) return;
+    if (!wake) for (const line of locks) ctx.ui.notify(line, "info");
+    locksUntold = `${NOTE}${AGAIN}${locks.join(" ")}`;
+    undelivered.keep({ text: locksUntold });
+  };
+
+  /** Wakes the model for scheduled wake-ups that are due, with the sentence that names them. */
+  const wakeWith = (undelivered: Undelivered, ctx: ExtensionContext, said: string, more = ""): void => {
+    reminders.busy();
+    undelivered.keep({ text: said, wake: true });
+    const content = `${NOTE}${said} Check current status (space_status / task_report) and continue.${more && `\n\n${more}`}`;
+    bring(ctx, true, content, () => {
+      undelivered.drop(said);
+      if (more) undelivered.drop(more);
+    });
   };
 
   /** Shows the agents in the footer and wakes the model when one of them or a scheduled wake-up needs it. */
   const look = (name: string, all: Parts, ctx: ExtensionContext, wake: boolean) => {
-    const { crew, followup, threads } = all;
+    const { crew, followup, threads, undelivered } = all;
     let { minutes } = LATE_WITHOUT_SETTINGS;
     try {
       const { limits, lost, presets } = settingsNow();
@@ -1560,14 +1635,18 @@ export default function commander(pi: ExtensionAPI): void {
     // What the locks bring goes along with the first message: a second one would come only after the turn that the first one starts.
     let failed: { error: unknown } | undefined;
     try {
-      locksUntold ||= lockNews(all, ctx, wake);
+      if (!locksUntold) {
+        locksUntold = lockNews(all, ctx, wake);
+        // It is noted with the threads that this was told.
+        if (locksUntold) undelivered.keep({ text: locksUntold });
+      }
     } catch (error) {
       // The news of the agents is told only once, so it goes out first.
       failed = { error };
     }
-    /** Adds that to a message, once. */
-    const withLocks = (content: string): string => {
-      const text = locksUntold ? `${content}\n\n${locksUntold}` : content;
+    /** Takes that out, to go along with one message. */
+    const takeLocks = (): string => {
+      const text = locksUntold;
       locksUntold = "";
       return text;
     };
@@ -1578,10 +1657,12 @@ export default function commander(pi: ExtensionAPI): void {
       const question = questions?.[0];
       // The content is written for the model; the window of the commander words these facts for the user.
       const details = { task: agent.task, role: agent.role, title: agent.title, thread: agent.thread, state: agent.state, outcome, late, question, wake };
-      pi.sendMessage(
-        { customType: "agent-news", content: withLocks(tell(news, toName(threads, agent), questions || late ? [] : sharedFiles(all, agent))), display: true, details },
-        wake ? { triggerTurn: true, deliverAs: "followUp" } : {},
-      );
+      const line = tell(news, toName(threads, agent), questions || late ? [] : sharedFiles(all, agent));
+      const locks = takeLocks();
+      bring(ctx, wake, locks ? `${line}\n\n${locks}` : line, () => {
+        crew.delivered(agent.task);
+        if (locks) undelivered.drop(locks);
+      }, details);
     }
     if (!wake) {
       // Opening a commander cold must not start work or spend tokens on a wake-up that expired while closed.
@@ -1596,25 +1677,16 @@ export default function commander(pi: ExtensionAPI): void {
         ctx.ui.notify(`${MAX_WAKE_STREAK} automatic wake-ups ran without a message from you. The next ones wait until you write.`, "info");
       }
       if (due) {
-        reminders.busy();
         // Those that are due at the same time are told together: they cost one turn.
         const reasons = [due, ...(due.more ?? [])].map((each) => wakeText(each, threads));
         const said = reasons.length === 1 ? `Your scheduled wake-up is due: ${reasons[0]}` : `${reasons.length} of your scheduled wake-ups are due: ${reasons.join(" | ")}`;
         for (const reason of reasons) ctx.ui.notify(`Scheduled wake-up: ${reason}`, "info");
-        pi.sendMessage(
-          {
-            customType: "agent-news",
-            content: withLocks(`[note of dgrm, not a message of the user] ${said} Check current status (space_status / task_report) and continue.`),
-            display: true,
-          },
-          { triggerTurn: true, deliverAs: "followUp" },
-        );
+        wakeWith(undelivered, ctx, said, takeLocks());
       }
     }
     if (locksUntold) {
-      const content = locksUntold;
-      locksUntold = "";
-      pi.sendMessage({ customType: "agent-news", content, display: true }, wake ? { triggerTurn: true, deliverAs: "followUp" } : {});
+      const locks = takeLocks();
+      bring(ctx, wake, locks, () => undelivered.drop(locks));
     }
     if (failed) throw failed.error;
     const agents = crew.list().map((agent) => `${agent.task} ${agent.asks ? "asks" : agent.state}`);
@@ -1628,6 +1700,8 @@ export default function commander(pi: ExtensionAPI): void {
     reminders.begin(hasOpenForm(ctx.sessionManager?.getBranch?.() ?? []));
     /** The name of the space, once it was looked at for the first time. */
     let name: string | undefined;
+    /** Whether it was looked for what the commander before did not get told. */
+    let back = false;
     /** Whether a look is under way; opening a space can take longer than the time between two looks. */
     let looking = false;
     /** When to try again after a space could not be opened. */
@@ -1660,6 +1734,9 @@ export default function commander(pi: ExtensionAPI): void {
           delete process.env[RENEWED_VAR];
           // News that came while the older version closed may stand in the conversation without an answer.
           const last = renewed ? ctx.sessionManager.getBranch().findLast(({ type }) => type === "message" || type === "custom_message") : undefined;
+          // Only once: when the look fails and is repeated, what it already brought is on its way.
+          if (!back) takeBack(all, ctx, renewed);
+          back = true;
           look(found, all, ctx, renewed);
           if (last?.type === "custom_message" && (last.details as { wake?: boolean } | undefined)?.wake) {
             pi.sendMessage({ customType: "commander-renewed", content: RENEWED, display: false }, { triggerTurn: true, deliverAs: "followUp" });

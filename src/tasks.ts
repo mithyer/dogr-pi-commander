@@ -6,7 +6,7 @@
 //   notes.jsonl   written by the agent's worker extension: what happened; the commander adds one line when it opens a closed agent
 //                 again, at a time when no agent is there to write
 //   answers.jsonl written by the commander: whether a tool call that waits may run
-//   seen.json     written by the commander: how many notes it already dealt with
+//   seen.json     written by the commander: how many notes it already dealt with, and from where on its model may not have heard of them
 //   using.json    written by the agent's worker extension: the devices it uses in its present run
 
 import { appendFileSync, copyFileSync, existsSync, mkdirSync, readFileSync, readdirSync, renameSync, rmSync, writeFileSync } from "node:fs";
@@ -273,6 +273,11 @@ export interface Seen {
   gone: boolean;
   /** The number of the instruction for which it already heard that the agent takes long. */
   late?: number;
+  /**
+   * How far it had got before the oldest news that is not known to stand in its conversation. The next commander begins there again. Versions
+   * before 0.9.53 leave it as it is and do not use it.
+   */
+  untold?: Omit<Seen, "untold">;
 }
 
 /**

@@ -1218,6 +1218,13 @@ How it works:
 - **Orders and reports are files**, in `$XDG_STATE_HOME/dogr-pi-commander/<space>/<task>/` (`~/.local/state` without the variable),
   readable by the user only. Each file has one writer: the commander writes `task.json`, `orders.jsonl` and `seen.json`, the agent
   `notes.jsonl`. So nothing is lost when one of them restarts. A backend can set `XDG_STATE_HOME` for its terminals; the files are then there.
+- **What the commander is told counts as told once pi has written it** (2026-12-31, `src/delivery.ts`). While its model works a message waits
+  in the memory of pi, and a crash took it away although it was noted as dealt with. Now `seen.json` keeps in `untold` how far the commander
+  had got before the oldest news that is still on its way; the message has arrived with `message_end`, and with the next event of pi it is
+  written. The next commander goes back to `untold`, so news can come twice but is not lost; an older version ignores the field. Notes about
+  locks and due wake-ups are noted as told where they come from, so their texts stand in `undelivered.json` until then. When a commander is
+  only opened, such a wake-up is over and the user is shown it. News that is only shown counts at once. Not covered: a conversation in
+  which nobody spoke yet is in no file, so what is only shown there does not come again.
 - **Instructions are not typed into the terminal.** The worker extension hands them to pi. A text with several lines stays one message,
   it cannot mix with what the user is typing, and the log can tell the two apart.
 - **News names facts only.** The line that wakes the commander's model holds no text of the agent, because it stands where the user's words
