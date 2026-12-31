@@ -99,6 +99,8 @@ At the right stands a card for each agent: how long it works, what came of it, a
 answered (`←`), the newest at the bottom. With several goals side by side, the agents of each one stand below a line with its name. Click one, or press Ctrl+T and choose, to read everything in a floating window. Drag the line between the two sides to give one of them more room; two clicks on it bring
 it back. In a window of less than 100 columns the button "Agents" shows them instead.
 
+The last line shows the numbers of the commander's own session as pi writes them (tokens, cache, cost, context in use) and what plugins tell.
+
 It tells the terminal whether it works, waits for you or is done, and it counts as working as long as one of its agents does. A terminal
 that understands the Program Status Protocol (OSC 7501), such as those of Dogr Desktop, can so call you once for all of them.
 

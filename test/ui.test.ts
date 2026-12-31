@@ -27,7 +27,7 @@ class Memory implements Terminal {
   written = "";
   press: (data: string) => void = () => {};
   columns = 80;
-  readonly rows = 30;
+  rows = 30;
   /** Tells the window that the size changed. */
   resized: () => void = () => {};
   readonly kittyProtocolActive = false;
@@ -967,6 +967,9 @@ test("settings: a click beside the window closes it", async (t) => {
 
 test("window: only what has the keys shows a cursor", async (t) => {
   const { terminal, told } = open(t);
+  // High enough that the settings do not cover the box.
+  terminal.rows = 44;
+  terminal.resized();
   await until(() => told().length > 1, "pi listens");
   /** The box with its hint behind a cursor. */
   const cursor = /\x1b\[7m \x1b\[27m[^\n]{0,30}\/ for commands/;
@@ -1655,4 +1658,25 @@ test("spinner: it turns while an agent works, although the commander rests, and 
   terminal.written = "";
   await sleep(500);
   assert.equal(pictures().size, 0);
+});
+
+test("footer: the numbers of the session and the words of plugins stand in the last line and follow the conversation", async (t) => {
+  const { terminal, told, write } = open(t);
+  await until(() => terminal.text.includes("↑1.0k $0.500 12.3%/200k"), "the numbers are drawn");
+  write("plugin status");
+  await until(() => terminal.text.includes("12.3%/200k · MCP: 3 servers enabled"), "the words of a plugin follow them");
+  const asked = () => ofType(told, "get_session_stats").length;
+  const before = asked();
+  write("hello");
+  await until(() => terminal.text.includes("Heard hello.") && asked() > before, "an answer of the model has them asked for anew");
+  // Drawn as a whole: the line stands at the very bottom, in a narrow window, too.
+  terminal.columns = 24;
+  terminal.written = "";
+  terminal.resized();
+  await until(() => /\$0\.500[^\n]*\.\.\./.test(terminal.text), "it is cut to the width");
+  terminal.columns = 80;
+  terminal.resized();
+  terminal.written = "";
+  write("/new");
+  await until(() => terminal.text.includes("2.0k"), "the numbers are those of the new conversation");
 });

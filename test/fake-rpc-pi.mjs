@@ -54,6 +54,12 @@ process.stdin.on("data", (piece) => {
     if (record.type === "get_messages") send({ type: "response", command: "get_messages", success: true, data: { messages: session ? [{ role: "user", content: `Said in ${basename(session)}` }] : [] } });
     else if (record.type === "get_state") {
       send({ type: "response", command: "get_state", success: true, data: { sessionFile: session ?? join(process.env.FAKE_DIR, `session-${sessions}.jsonl`), model, thinkingLevel: "high" } });
+    } else if (record.type === "get_session_stats") {
+      // The input tells which conversation is counted.
+      const tokens = { input: session ? 7_000 : sessions * 1_000, output: 0, cacheRead: 0, cacheWrite: 0 };
+      send({ type: "response", command: "get_session_stats", success: true, data: { tokens, cost: 0.5, contextUsage: { contextWindow: 200_000, percent: 12.34 } } });
+    } else if (record.type === "prompt" && record.message === "plugin status") {
+      send({ type: "extension_ui_request", id: "s2", method: "setStatus", statusKey: "mcp", statusText: "MCP: 3 servers enabled" });
     } else if (record.type === "new_session") {
       sessions++;
       session = undefined;

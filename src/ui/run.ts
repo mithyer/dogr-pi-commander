@@ -210,6 +210,16 @@ export function runUi(
       if (terminal) terminal.write(report);
       else process.stdout.write(report);
     };
+    /** Whether pi has not yet answered the last question for its numbers. */
+    let counting = false;
+    /** Asks pi for the numbers of the session when they changed, one question at a time: it reads the whole conversation for each. */
+    // TEST:ui.test.ts[footer]
+    const askNumbers = () => {
+      if (counting || !screen.footer.stale) return;
+      counting = true;
+      screen.footer.stale = false;
+      send({ id: "numbers", type: "get_session_stats" });
+    };
     /** Asks pi which conversation runs and with which model. */
     const askState = () => send({ id: "state", type: "get_state" });
     /** Says under the logo what runs here. pi works in the folder of a conversation it goes on with, wherever this program started. */
@@ -420,6 +430,7 @@ export function runUi(
         conversations: () => (resume ? conversationsOf(resume.conversations, remembered) : []),
         resume: (path) => {
           declineAll();
+          screen.footer.leaving();
           send({ id: "resume", type: "switch_session", sessionPath: path });
         },
         shorten: () => {
@@ -430,6 +441,7 @@ export function runUi(
         restart: () => {
           declineAll();
           talk.clear();
+          screen.footer.leaving();
           send({ id: "new", type: "new_session" });
           screen.update();
         },
@@ -527,9 +539,14 @@ export function runUi(
         if (record.type === "agent_start" || (record.command === "prompt" && !record.success)) asked = false;
         // First of all and with every record, see there.
         const reply = talk.apply(record);
+        screen.footer.take(record);
+        // A pi that does not know the question leaves the numbers out, and nobody has to be told.
+        const numbers = record.type === "response" && record.command === "get_session_stats";
+        if (numbers) counting = false;
+        askNumbers();
         if (record.type === "response") {
           heard = true;
-          if (forSettings(record) || forCommands(record)) {
+          if (numbers || forSettings(record) || forCommands(record)) {
             // Done there.
           } else if (!record.success) talk.note(`Not done: ${clean(record.error)}`, "error");
           else if (record.command === "get_messages") talk.load(record.data.messages);
