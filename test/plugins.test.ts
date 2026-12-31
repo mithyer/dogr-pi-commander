@@ -5,6 +5,7 @@ import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { pathToFileURL } from "node:url";
 import type { Work } from "../src/guard.ts";
 import { agentCommand, piArguments } from "../src/launch.ts";
 import { HandedOn, type Plugin, devicesOf, installedPlugins, judgePlugin, listCall, pluginOf, pluginsFor, repeatOf } from "../src/plugins.ts";
@@ -287,6 +288,51 @@ test("judge: any other tool is asked about, and brings nothing that nobody can a
   assert.equal(outcome(plugin, "constructor"), "ask");
 });
 
+test("judge: a plugin tool in the place of pi's own may use other parameter names", () => {
+  const plugin: Plugin = { id: "npm:x", name: "x", folder: "/made-up/x", note: "", free: {} };
+  const agent: Work = { ...work, own: [join(homedir(), ".config", "dogr-pi-commander")] };
+  for (const [tool, input] of [
+    ["bash", { cmd: "ls" }],
+    ["read", { file: "src/a.ts" }],
+    ["read", { paths: ["src/a.ts"] }],
+  ] as const) {
+    assert.equal(outcome(plugin, tool, input, agent), "ask", `${tool} ${JSON.stringify(input)}`);
+  }
+  // Commands and keys stay refused through the plugin's own checks, and `edit`/`write` without `path` keep their earlier refusals.
+  assert.equal(outcome(plugin, "bash", { cmd: "git push" }, agent), "refuse");
+  assert.equal(outcome(plugin, "read", { file: "~/.git-credentials" }, agent), "refuse");
+  for (const [tool, input] of [
+    ["edit", { file: "src/a.ts", old: "a", new: "b" }],
+    ["write", { file: "src/a.ts", content: "x" }],
+    ["write", { file: ".git/config", content: "x" }],
+    ["write", { file: "~/.zshrc", content: "x" }],
+  ] as const) {
+    assert.equal(outcome(plugin, tool, input, agent), "refuse", `${tool} ${JSON.stringify(input)}`);
+  }
+  assert.equal(outcome(plugin, "write", { file: "src/a.ts", content: "x" }, { ...agent, readOnly: true }), "refuse");
+  assert.equal(outcome(plugin, "edit", { file: "src/a.ts" }, { ...agent, role: "debugger", planCheck: true }), "refuse");
+  assert.equal(outcome(plugin, "write", { file: "src/a.ts", content: "x" }, { ...work, role: "planner" }), "refuse");
+});
+
+test("judge: a plugin's bash without a command that can be found is refused, other paths count as before", () => {
+  const plugin: Plugin = { id: "npm:x", name: "x", folder: "/made-up/x", note: "", free: {} };
+  for (const input of [{}, { line: "git push" }, { cmd: "" }, { cmd: " " }, { command: null }]) assert.equal(outcome(plugin, "bash", input), "refuse", JSON.stringify(input));
+  assert.equal(outcome(plugin, "bash", { steps: [{ cmd: "ls" }] }), "ask");
+  assert.equal(outcome(plugin, "grep", { path: ["src"] }), "ask");
+  for (const tool of ["grep", "read"]) assert.equal(outcome(plugin, tool, { path: ["~/.ssh/id_made_up"] }), "refuse", tool);
+});
+
+test("judge: fetch_content refuses percent-encoded file URLs to browser data with spaces", (t) => {
+  const { env } = home(t, ["npm:pi-web-access"], [`${NPM}/pi-web-access`]);
+  const [web] = installedPlugins(env) as [Plugin];
+  for (const place of [
+    "Library/Application Support/Google/Chrome/Local State",
+    "Library/Application Support/Microsoft Edge/Default/Cookies",
+  ]) {
+    assert.equal(outcome(web, "fetch_content", { url: pathToFileURL(join(homedir(), place)).href }), "refuse", place);
+  }
+});
+
 test("always: a tool can be allowed for good, but no command, no tool of pi and no gateway as a whole", () => {
   const always = (name: string, tool: string, input: Record<string, unknown> = {}) => {
     const plugin = { id: `npm:${name}`, name, folder: "/made-up/x", note: "", free: {} };
@@ -303,7 +349,7 @@ test("always: a tool can be allowed for good, but no command, no tool of pi and 
   // The next command is another one.
   assert.equal(always("x", "run", { command: "ls" }), undefined);
   assert.equal(always("x", "run", { steps: [{ code: "1" }] }), undefined);
-  assert.equal(always("x", "bash", {}), undefined);
+  assert.equal(always("x", "bash", { command: "ls" }), undefined);
   assert.equal(always("x", "write", { path: "/made-up/app/a" }), undefined);
   assert.equal(always("x", "two\nlines"), undefined);
   // One tool behind the gateway is not all of them.

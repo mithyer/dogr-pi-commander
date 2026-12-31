@@ -1,0 +1,193 @@
+{
+  "about": "The question that is open in the window of a commander. Each sample is the whole file, which lies in the folder that the claim names, with the token of that claim. The ids are random UUIDs. In `closed` and `replies` the newest is the last.",
+  "file": "ask.json",
+  "samples": {
+    "nothing": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "closed": []
+    },
+    "buttons": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "open": {
+        "id": "00000000-0000-4000-a000-000000000001",
+        "kind": "card",
+        "answersAt": 1798000300000,
+        "answersWith": 1,
+        "title": "made-up: note",
+        "message": "The commander wants to use a tool of a plugin.",
+        "buttons": [
+          { "label": "Always allow", "phone": false },
+          { "label": "Yes", "phone": true },
+          { "label": "No", "phone": true }
+        ]
+      },
+      "closed": []
+    },
+    "buttons of a plugin": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "open": {
+        "id": "00000000-0000-4000-a000-000000000002",
+        "kind": "card",
+        "title": "Go on?",
+        "message": "A plugin asks this by itself.",
+        "buttons": [
+          { "label": "Yes", "phone": false },
+          { "label": "No", "phone": false }
+        ]
+      },
+      "closed": []
+    },
+    "form": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "open": {
+        "id": "00000000-0000-4000-a000-000000000003",
+        "kind": "form",
+        "aside": false,
+        "answersAt": 1798000300000,
+        "questions": [
+          {
+            "id": "00000000-0000-4000-b000-000000000001",
+            "topic": "format",
+            "question": "Which format does the export have?",
+            "background": "The made-up report is opened in a spreadsheet.",
+            "several": false,
+            "options": [
+              {
+                "label": "CSV",
+                "what": "One plain file.",
+                "pros": ["Every program opens it"],
+                "cons": ["No colors"],
+                "recommended": "It is enough for a spreadsheet."
+              },
+              {
+                "label": "PDF",
+                "what": "A page to print.",
+                "pros": [],
+                "cons": ["Nobody can calculate with it", "It takes longer"]
+              }
+            ]
+          },
+          {
+            "id": "00000000-0000-4000-b000-000000000002",
+            "topic": "columns",
+            "question": "Which columns are in it?",
+            "several": true,
+            "options": [
+              { "label": "Date", "what": "The day of each entry.", "pros": ["Can be sorted"], "cons": [] },
+              { "label": "Note", "what": "The text of each entry.", "pros": [], "cons": [] }
+            ]
+          }
+        ]
+      },
+      "closed": []
+    },
+    "form put aside": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "open": {
+        "id": "00000000-0000-4000-a000-000000000003",
+        "kind": "form",
+        "aside": true,
+        "questions": [
+          {
+            "id": "00000000-0000-4000-b000-000000000001",
+            "topic": "format",
+            "question": "Which format does the export have?",
+            "background": "The made-up report is opened in a spreadsheet.",
+            "several": false,
+            "options": [
+              {
+                "label": "CSV",
+                "what": "One plain file.",
+                "pros": ["Every program opens it"],
+                "cons": ["No colors"],
+                "recommended": "It is enough for a spreadsheet."
+              },
+              {
+                "label": "PDF",
+                "what": "A page to print.",
+                "pros": [],
+                "cons": ["Nobody can calculate with it", "It takes longer"]
+              }
+            ]
+          },
+          {
+            "id": "00000000-0000-4000-b000-000000000002",
+            "topic": "columns",
+            "question": "Which columns are in it?",
+            "several": true,
+            "options": [
+              { "label": "Date", "what": "The day of each entry.", "pros": ["Can be sorted"], "cons": [] },
+              { "label": "Note", "what": "The text of each entry.", "pros": [], "cons": [] }
+            ]
+          }
+        ]
+      },
+      "closed": []
+    },
+    "local": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "open": { "id": "00000000-0000-4000-a000-000000000004", "kind": "local" },
+      "closed": []
+    },
+    "how questions ended": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "closed": [
+        { "id": "00000000-0000-4000-a000-000000000005", "how": "computer", "button": 1 },
+        {
+          "id": "00000000-0000-4000-a000-000000000006",
+          "how": "phone",
+          "request": "00000000-0000-4000-9000-000000000001",
+          "button": 0
+        },
+        { "id": "00000000-0000-4000-a000-000000000007", "how": "alone", "button": 0 },
+        { "id": "00000000-0000-4000-a000-000000000008", "how": "replaced" },
+        { "id": "00000000-0000-4000-a000-000000000009", "how": "gone" }
+      ],
+      "replies": [{ "request": "00000000-0000-4000-9000-000000000001", "outcome": "taken" }]
+    },
+    "what became of requests": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "open": {
+        "id": "00000000-0000-4000-a000-000000000011",
+        "kind": "card",
+        "title": "made-up: note",
+        "message": "The commander wants to use a tool of a plugin.",
+        "buttons": [
+          { "label": "Always allow", "phone": false },
+          { "label": "Yes", "phone": true },
+          { "label": "No", "phone": true }
+        ]
+      },
+      "closed": [
+        {
+          "id": "00000000-0000-4000-a000-000000000010",
+          "how": "phone",
+          "request": "00000000-0000-4000-9000-000000000001",
+          "button": 0
+        }
+      ],
+      "replies": [
+        { "request": "00000000-0000-4000-9000-000000000001", "outcome": "taken" },
+        { "request": "00000000-0000-4000-9000-000000000002", "outcome": "refused", "why": "file" },
+        { "request": "00000000-0000-4000-9000-000000000003", "outcome": "refused", "why": "large" },
+        { "request": "00000000-0000-4000-9000-000000000004", "outcome": "refused", "why": "schema" },
+        { "request": "00000000-0000-4000-9000-000000000005", "outcome": "refused", "why": "invalid" },
+        { "request": "00000000-0000-4000-9000-000000000006", "outcome": "refused", "why": "token" },
+        { "request": "00000000-0000-4000-9000-000000000007", "outcome": "refused", "why": "late" },
+        { "request": "00000000-0000-4000-9000-000000000008", "outcome": "refused", "why": "closed" },
+        { "request": "00000000-0000-4000-9000-000000000009", "outcome": "refused", "why": "covered" },
+        { "request": "00000000-0000-4000-9000-000000000010", "outcome": "refused", "why": "unknown" },
+        { "request": "00000000-0000-4000-9000-000000000011", "outcome": "refused", "why": "computer" },
+        { "request": "00000000-0000-4000-9000-000000000012", "outcome": "refused", "why": "unfit" }
+      ]
+    }
+  }
+}

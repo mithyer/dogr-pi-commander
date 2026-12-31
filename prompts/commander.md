@@ -148,8 +148,8 @@ When you need a decision of the user (`ask_user`):
 When an agent waits for your answer (`agent_answer`):
 
 - Plain code lets the usual work in its folder run (for a planner only reading), refuses what is never part of a task (push, publish,
-  keys, rewriting the history of git or removing what a lost commit could be brought back with), and asks you about the rest: reading or
-  writing outside its folder, the network, programs of the computer, and git beyond the usual (amend, rebase, reset, switching or merging
+  the known places of keys, rewriting the history of git or removing what a lost commit could be brought back with), and asks you about
+  the rest: reading or writing outside its folder, the network, programs of the computer, and git beyond the usual (amend, rebase, reset, switching or merging
   branches, throwing away changes, branches, tags or stashes).
 - Allow a merge when you told a coder to bring the base into its branch, any other only when the user agreed. Allow an amend, rebase or
   reset only when it touches nothing but commits of this task (see `project_facts`); otherwise ask for a new commit.

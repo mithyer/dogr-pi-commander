@@ -45,8 +45,15 @@ const pages: Check = ({ url, urls, auth }, work) => {
   const verdicts = [url, urls].flat().map((each): Verdict | undefined => {
     if (typeof each !== "string" || !LOCAL_FILE.test(each.trim())) return undefined;
     const path = each.trim().replace(/^file:(\/\/)?/i, "");
-    const verdict = judgeRead(path, work);
-    return verdict && "refuse" in verdict ? verdict : { ask: `${path} is a file of this computer, and a service on the internet may get it.` };
+    const paths = [path];
+    try {
+      // The plugin reads such an address as one, in which `%20` is a space.
+      if (/^file:/i.test(each.trim())) paths.push(fileURLToPath(each.trim()));
+    } catch {
+      // The plugin cannot read it either, so only the text counts.
+    }
+    const refused = paths.map((one) => judgeRead(one, work)).find((verdict) => verdict && "refuse" in verdict);
+    return refused ?? { ask: `${path} is a file of this computer, and a service on the internet may get it.` };
   });
   return together([...verdicts, auth ? { ask: "The page would be read with a login from the user's browser." } : undefined]);
 };
@@ -363,13 +370,15 @@ function lasting({ name }: Plugin, tool: string, input: Record<string, unknown>)
 // TEST:plugins.test.ts[judge]
 export function judgePlugin(plugin: Plugin, tool: string, input: Record<string, unknown>, work: Work): Verdict | undefined {
   if (Object.hasOwn(plugin.free, tool)) return plugin.free[tool]!(input, work);
-  // A plugin may put its own tool in the place of one of pi. What is refused there stays refused.
+  const commands = commandsIn([input, writtenArgs(input)]);
+  // A plugin may put its own tool in the place of one of pi. What is refused there stays refused. Only the names of its parameters may be
+  // others: the call is asked about like any of a plugin, and the checks below look at every text in it. A command has to be found, or nobody would look for a push in it.
   if (OF_PI.includes(tool)) {
-    const verdict = judge(tool, input, work);
+    const verdict = judge(tool, input, work, tool !== "bash" || commands.some((text) => text.trim()));
     if (verdict && "refuse" in verdict) return verdict;
   }
   // Nobody can allow a push, so a tool that runs commands must not bring one before somebody who might.
-  for (const text of commandsIn([input, writtenArgs(input)])) {
+  for (const text of commands) {
     const refuse = refusedCommand(text, work);
     if (refuse) return { refuse };
   }

@@ -108,7 +108,7 @@ Then say what you want. A small change goes to one coder; for a larger one a pla
 coder starts. Each agent opens in a new tab. Before a coder or a debugger starts next to uncommitted changes, you choose
 once whether to commit them first or to leave them; next to a working agent of yours the task gets a worktree. Every question begins
 with what the step is for. A `git push` of an agent, other risky commands and git commands that rewrite the history are refused, and nobody can allow
-reaching for keys and logins. Git commands beyond the usual work, such as amend, rebase, reset, switching or merging branches, wait
+reaching for the known places of keys and logins. Git commands beyond the usual work, such as amend, rebase, reset, switching or merging branches, wait
 for the commander. So does what throws changes, a branch, a tag or a stash away; the files, except those that git ignores, and the commits
 are kept before in the store of git, for about two weeks.
 Reading or writing outside the folder and using the network wait until the commander allows the call;
@@ -294,9 +294,14 @@ it is on, a call of an agent that would wait for the commander runs at once, and
 | | |
 |---|---|
 | Lets through | The network, also sending something out; reading and writing outside the folder; throwing away changes, branches, tags and stashes; amend, rebase, merge and switching the branch; installing programs; every tool of a plugin or an MCP server, also on a real phone |
-| Stays refused | A push, publishing, keys, rewriting the whole history, steering terminals, and changing the settings and files of `dgrm` itself |
+| Stays refused | A push, publishing, the known places of keys and logins (below), rewriting the whole history, steering terminals, and changing the settings and files of `dgrm` itself |
 | Still waits for the commander | A planner's call that may change files, and a call that may change a folder with files of `dgrm` in it, the folder of pi, or a file that decides what runs later, such as `~/.zshrc`, the settings of git and `~/Library/LaunchAgents` |
 | Stays as it was | What is thrown away is kept before, and a device that another agent uses stays taken |
+
+The known places of keys and logins are a list and not every key: among them `~/.ssh`, `~/.aws`, `~/.netrc`, `~/.git-credentials`, the logins of
+cloud programs, package managers and coding agents, the keychain, the histories of `zsh` and `bash`, and the data of the usual browsers. A key
+that lies anywhere else, such as in a `.env` file or in another hidden folder of your home folder, can be read while the switch is on. So can
+what a command finds in a folder around such a place without naming it, such as `grep -r` in the whole home folder.
 
 Each call that ran this way stands in the exchange with the agent and in the report the commander reads. The switch counts from the next
 call, on and off, without a restart. A call that waits already is still answered by the commander, and when you type to an agent in its own

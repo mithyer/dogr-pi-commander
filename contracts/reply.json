@@ -1,0 +1,40 @@
+{
+  "about": "Answers from the phone. Each sample is one whole file, which lies beside ask.json under the name in `file`; <request> is a UUID in small letters that the writer makes. They answer the questions in ask.json here: `button` the one named buttons, the others the one named form. What became of a request stands in the `replies` of ask.json.",
+  "file": "replies/<request>.json",
+  "samples": {
+    "button": {
+      "schema": "dogr-pi-commander.reply/1",
+      "at": 1798000000000,
+      "token": "00000000-0000-4000-8000-000000000001",
+      "ask": "00000000-0000-4000-a000-000000000001",
+      "button": 1
+    },
+    "answers": {
+      "schema": "dogr-pi-commander.reply/1",
+      "at": 1798000000000,
+      "token": "00000000-0000-4000-8000-000000000001",
+      "ask": "00000000-0000-4000-a000-000000000003",
+      "answers": [
+        { "question": "00000000-0000-4000-b000-000000000001", "chosen": [0] },
+        { "question": "00000000-0000-4000-b000-000000000002", "chosen": [0, 1], "own": "The name of who wrote it" }
+      ]
+    },
+    "own words, and a question left open": {
+      "schema": "dogr-pi-commander.reply/1",
+      "at": 1798000000000,
+      "token": "00000000-0000-4000-8000-000000000001",
+      "ask": "00000000-0000-4000-a000-000000000003",
+      "answers": [
+        { "question": "00000000-0000-4000-b000-000000000001", "chosen": [], "own": "Both, in two files" },
+        { "question": "00000000-0000-4000-b000-000000000002", "chosen": [] }
+      ]
+    },
+    "more time": {
+      "schema": "dogr-pi-commander.reply/1",
+      "at": 1798000000000,
+      "token": "00000000-0000-4000-8000-000000000001",
+      "ask": "00000000-0000-4000-a000-000000000003",
+      "touch": true
+    }
+  }
+}

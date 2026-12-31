@@ -128,7 +128,7 @@ export interface AgentFacts {
   state: "working" | "gone" | Rest;
   /** The outcome of the last report when `state` is `report`. */
   outcome?: Report["outcome"];
-  /** The error of the model, when that is why it rests. */
+  /** The error, when that is why it rests, or why it rested last before it was gone. */
   error?: string;
   /** When it came to rest, in milliseconds; missing while it works. */
   rested?: number;
@@ -1442,7 +1442,8 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
     ...(task.startCommit ? { startCommit: task.startCommit } : {}),
     state,
     ...(state === "report" && report ? { outcome: report.outcome } : {}),
-    ...(state === "error" && rest?.error ? { error: rest.error } : {}),
+    // An agent whose guard failed closes itself right after this rest, so the reason has to be told of one that is gone as well.
+    ...((state === "error" || (gone && nowAt("rest") > nowAt("busy"))) && rest?.error ? { error: rest.error } : {}),
     ...(state !== "working" && rest?.at ? { rested: rest.at } : {}),
     ...(rest?.context ? { context: rest.context } : {}),
     // Only a new instruction makes the pane the commander's again; an interrupt does not.

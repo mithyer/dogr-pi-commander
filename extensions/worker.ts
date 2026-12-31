@@ -168,6 +168,13 @@ export default function worker(pi: ExtensionAPI): void {
   const waiting = new Set<() => void>();
   /** The size of the conversation after the last run, in tokens; missing when it is not known. */
   let context: number | undefined;
+  /**
+   * How often a call with an id came by the guard and has no result yet. They are counted because nothing keeps a provider from giving
+   * two calls the same id. One that was refused never has a result and stays here, which can hide a call and never raises a false alarm.
+   */
+  const seen = new Map<string, number>();
+  /** Why this agent has to close: a call ran that the guard did not see. */
+  let broken: string | undefined;
   /** The name of the task as the session has it. */
   let named = task.title;
 
@@ -403,7 +410,8 @@ export default function worker(pi: ExtensionAPI): void {
 
   /** Takes the orders that were not taken yet. The log says which, so an order is never carried out twice. */
   const takeOrders = (ctx: ExtensionContext) => {
-    if (settling) return;
+    // It is about to close, and whatever it began now would run without the guard.
+    if (settling || broken) return;
     if (starting !== undefined) {
       // While pi compacts the session it is not idle, and the run still comes.
       if (Date.now() < starting || !ctx.isIdle()) return;
@@ -537,6 +545,8 @@ export default function worker(pi: ExtensionAPI): void {
       starting = Date.now() + START_WAIT;
       pi.sendUserMessage(text);
     };
+    // Before everything else: also after a report, or in a run of the user, somebody has to know why the agent is gone.
+    if (broken) return rest("error", broken);
     if (reported) return rest("report");
     if (by === "user" && !owed) return rest("user");
     if (aborted) return rest("stopped");
@@ -578,6 +588,9 @@ export default function worker(pi: ExtensionAPI): void {
   pi.on("cache_warming_decision", async () => (busy || by === "user" ? undefined : { action: neededSoon(folder) ? "warm" : "stop" }));
 
   pi.on("tool_call", async (event, ctx) => {
+    seen.set(event.toolCallId, (seen.get(event.toolCallId) ?? 0) + 1);
+    // The tool of a plugin can go on with calls of its own after the run was interrupted.
+    if (broken) return { block: true, reason: broken };
     const input = event.input as Record<string, unknown>;
     if (event.toolName === "write" || event.toolName === "edit") written.add(absolute(String(input.path ?? ""), task.folder));
     // The files of the commander for all spaces lie two folders above the one of this task.
@@ -651,6 +664,25 @@ export default function worker(pi: ExtensionAPI): void {
     if (answer?.allow) return run();
     const why = answer ? `The commander did not allow it${answer.reason ? `: ${answer.reason}` : ""}.` : "Nobody allowed it.";
     return block(`${verdict.ask} ${why}`);
+  });
+
+  // pi tells about a result only when the call ran, and it ran only after `tool_call` (tried with pi 1.11.0 for every way a call can end). One
+  // that did not come by there was judged by nobody, and neither will be the next ones. To refuse them is not enough, because refusing needs
+  // `tool_call` as well. What ran already cannot be taken back.
+  // TEST:worker.test.ts[seen, unseen]
+  pi.on("tool_result", async (event, ctx) => {
+    const count = seen.get(event.toolCallId);
+    if (count) {
+      if (count > 1) seen.set(event.toolCallId, count - 1);
+      else seen.delete(event.toolCallId);
+      return;
+    }
+    if (broken) return;
+    broken = `A call of \`${oneLine(event.toolName)}\` ran and the guard of dgrm did not see it before. So this agent was closed: nothing would hold back its next calls.`;
+    // The end of the run writes the reason down. Without a run nothing else would.
+    if (busy) ctx.abort();
+    else rest("error", broken);
+    ctx.shutdown();
   });
 
   // It comes for every call, also for one that something else refused after it was allowed here.
