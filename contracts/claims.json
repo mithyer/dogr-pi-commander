@@ -1,0 +1,51 @@
+{
+  "about": "The document of the backend that says which spaces have a commander. Each sample is the whole value of the document. A claim has no folder when its commander has no window, or is older than the question file.",
+  "document": "dogr-pi-commander",
+  "samples": {
+    "with a window": {
+      "schema": "dogr-pi-commander.claims/1",
+      "spaces": {
+        "sp-home": {
+          "terminal": "t1",
+          "pid": 4242,
+          "token": "00000000-0000-4000-8000-000000000001",
+          "since": 1798000000000,
+          "folder": "/made-up/state/dogr-pi-commander/0123456789abcdef"
+        }
+      }
+    },
+    "without a window": {
+      "schema": "dogr-pi-commander.claims/1",
+      "spaces": {
+        "sp-home": {
+          "terminal": "t1",
+          "pid": 4242,
+          "token": "00000000-0000-4000-8000-000000000001",
+          "since": 1798000000000
+        }
+      }
+    },
+    "two spaces": {
+      "schema": "dogr-pi-commander.claims/1",
+      "spaces": {
+        "sp-home": {
+          "terminal": "t1",
+          "pid": 4242,
+          "token": "00000000-0000-4000-8000-000000000001",
+          "since": 1798000000000,
+          "folder": "/made-up/state/dogr-pi-commander/0123456789abcdef"
+        },
+        "sp-other": {
+          "terminal": "t4",
+          "pid": 4343,
+          "token": "00000000-0000-4000-8000-000000000002",
+          "since": 1798000060000
+        }
+      }
+    },
+    "nobody any more": {
+      "schema": "dogr-pi-commander.claims/1",
+      "spaces": {}
+    }
+  }
+}
