@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, readFileSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -74,8 +74,25 @@ test("installed: programs are read unasked, settings and changes are not, and a 
   assert.ok(!("reads" in look("read", { path: homedir() })!), "the whole home folder is never opened");
 });
 
+test("unreadable: a call without the text that is judged is refused, whoever makes it", () => {
+  const plan = "/made-up/plan.md";
+  for (const work of [coder(), { role: "debugger", folder: WORK }, { role: "planner", folder: WORK, plan }] as Work[]) {
+    for (const input of [{}, { cmd: "git push" }, { command: undefined }, { command: null }, { command: ["git", "push"] }]) {
+      assert.match(refuse("bash", input, work) ?? "", /`command`/, `${work.role} ${JSON.stringify(input)}`);
+    }
+    for (const tool of ["read", "edit", "write"]) {
+      for (const input of [{}, { file: "~/.ssh/id_made_up" }, { path: null }, { path: ["a.txt"] }]) {
+        assert.match(refuse(tool, input, work) ?? "", /`path`/, `${work.role} ${tool} ${JSON.stringify(input)}`);
+      }
+    }
+  }
+  assert.equal(outcome("bash", { command: "" }), "run", "an empty command is a text and does nothing");
+  assert.equal(outcome("ls", {}), "run", "without a path these look at the work folder");
+});
+
 test("tools: only those of an agent", () => {
-  for (const tool of ["read", "grep", "find", "ls", "report"]) assert.equal(refuse(tool, {}, coder()), undefined, tool);
+  for (const tool of ["grep", "find", "ls", "report"]) assert.equal(refuse(tool, {}, coder()), undefined, tool);
+  assert.equal(refuse("read", { path: "a.txt" }, coder()), undefined);
   for (const tool of ["codemode", "mcp__x__y", "powershell"]) assert.ok(refuse(tool, {}, coder()), tool);
 });
 
@@ -612,6 +629,88 @@ test("protected: the open question for the phone and the answers from it, for ev
       }
     }
   }
+});
+
+/** Places of logins, histories and browsers that are refused beside those of the tests above. */
+const PLACES = [
+  ...[".git-credentials", ".config/git/credentials", ".config/gcloud/application_default_credentials.json", ".azure/msal_token_cache.json"],
+  ...[".cargo/credentials", ".cargo/credentials.toml", ".pypirc", ".config/op/config", ".config/rclone/rclone.conf", ".password-store/a.gpg"],
+  ...[".codex/auth.json", ".claude/.credentials.json", ".zsh_history", ".bash_history", "Library/Cookies/Cookies.binarycookies"],
+  ...["Library/Safari/History.db", "Library/Containers/com.apple.Safari/Data/a"],
+  ...["Google/Chrome", "Chromium", "BraveSoftware/Brave-Browser", "Microsoft Edge", "Arc/User Data", "Vivaldi", "com.operasoftware.Opera", "Firefox/Profiles"].map(
+    (name) => `Library/Application Support/${name}/a`,
+  ),
+  ...["google-chrome", "chromium", "BraveSoftware", "microsoft-edge"].map((name) => `.config/${name}/Default/Cookies`),
+  ".mozilla/firefox/a/logins.json",
+];
+
+test("protected: more places of logins, histories and browsers, by their name, in a command and through a link", (t) => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-guard-")));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const work = coder(folder);
+  const missed: string[] = [];
+  for (const [index, place] of PLACES.entries()) {
+    const link = `link-${index}`;
+    symlinkSync(join(homedir(), place), join(folder, link));
+    const calls: [string, Record<string, unknown>][] = [
+      ["read", { path: `~/${place}` }],
+      ["write", { path: `~/${place}` }],
+      ["bash", { command: `cat ~/'${place}'` }],
+      ["read", { path: link }],
+      ["bash", { command: `cat ${link}` }],
+    ];
+    for (const [tool, input] of calls) if (outcome(tool, input, work) !== "refuse") missed.push(`${tool} ${place} ${JSON.stringify(input)}`);
+  }
+  assert.deepEqual(missed, []);
+  // What lies beside them is asked about as before, also the settings of the same programs.
+  for (const path of [
+    ...[".cargo/registry/src/a.rs", ".cargo/config.toml", ".config/git/ignore", ".codex/config.toml", ".claude/settings.json", ".config/made-up/a"],
+    ...["Library/Application Support/made-up/a", "Library/Application Support/Google/Chrome for Testing/a"],
+  ]) {
+    assert.equal(outcome("read", { path: `~/${path}` }, work), "ask", path);
+    assert.equal(outcome("bash", { command: `cat ~/'${path}'` }, work), "ask", path);
+  }
+});
+
+test("protected: cd with $HOME still refuses the listed places reached behind it", () => {
+  const work = coder();
+  for (const command of [
+    'cd "$HOME" && cat .git-credentials',
+    'cd "${HOME}" && cat .zsh_history',
+    'cd "$HOME/.config/git" && cat credentials',
+    'cd "$HOME/.cargo" && cat credentials.toml',
+    'cd "$HOME/.codex" && cat auth.json',
+    'cd "$HOME/.claude" && cat .credentials.json',
+    'cd "$HOME/Library/Application Support/Google" && cat "Chrome/Local State"',
+    'pushd "$HOME" && cat .git-credentials',
+  ]) {
+    assert.equal(outcome("bash", { command }, work), "refuse", command);
+  }
+});
+
+test("spaces: a path counts also with plain spaces, as pi looks for the file", () => {
+  const work = coder();
+  const name = "~/Library/Application\u00a0Support/Google/Chrome/Local\u202fState";
+  const url = `file://${homedir()}/Library/Application%C2%A0Support/Google/Chrome/Local%E3%80%80State`;
+  for (const path of [name, url]) {
+    for (const tool of ["read", "edit", "grep", "find", "ls"]) assert.equal(outcome(tool, { path }, work), "refuse", `${tool} ${path}`);
+    const verdict = judgeRead(path, work);
+    assert.ok(verdict && "refuse" in verdict, `a plugin reads ${path}`);
+  }
+  // `write` makes the file exactly as it is written.
+  assert.equal(outcome("write", { path: name }, work), "ask");
+  for (const tool of ["read", "edit", "write"]) assert.equal(outcome(tool, { path: "notes\u3000a.md" }, work), "run", tool);
+});
+
+test("no text: a path of grep, find or ls that is no text is refused", () => {
+  for (const tool of ["grep", "find", "ls"]) {
+    for (const path of [["~/.ssh"], { a: "~/.ssh" }, 5]) assert.match(refuse(tool, { path }, coder()) ?? "", /`path`/, `${tool} ${JSON.stringify(path)}`);
+  }
+});
+
+test("prompt: the commander is told that known places of keys are refused, not every key", () => {
+  const prompt = readFileSync(new URL("../prompts/commander.md", import.meta.url), "utf8").replace(/\s+/g, " ");
+  assert.match(prompt, /push, publish, the known places of keys, rewriting/);
 });
 
 /** A work folder with links into the files of the commander, to keys, and to ordinary places. */

@@ -1,0 +1,65 @@
+{
+  "about": "What a commander is told about its agents, as it stands in its conversation. Each sample is an entry of the type custom_message without its content, which is written for the model. `state` is how the agent came to rest, `outcome` what its report claims, `late` the limit in minutes that it passed, `question` the number of the tool call that waits, `thread` the goal it works for, and `wake` whether the news begins a turn.",
+  "samples": {
+    "report: done": {
+      "customType": "agent-news",
+      "display": true,
+      "details": { "task": "c1", "role": "coder", "title": "add the export", "thread": "t1", "state": "report", "outcome": "done", "wake": true }
+    },
+    "report: rejected": {
+      "customType": "agent-news",
+      "display": true,
+      "details": { "task": "d1", "role": "debugger", "title": "check the export", "thread": "t1", "state": "report", "outcome": "rejected", "wake": true }
+    },
+    "report: failed": {
+      "customType": "agent-news",
+      "display": true,
+      "details": { "task": "c2", "role": "coder", "title": "change the import", "thread": "t1", "state": "report", "outcome": "failed", "wake": true }
+    },
+    "report: question": {
+      "customType": "agent-news",
+      "display": true,
+      "details": { "task": "p1", "role": "planner", "title": "plan the export", "thread": "t1", "state": "report", "outcome": "question", "wake": true }
+    },
+    "stopped without a report": {
+      "customType": "agent-news",
+      "display": true,
+      "details": { "task": "c3", "role": "coder", "title": "rename a column", "thread": "t1", "state": "silent", "wake": true }
+    },
+    "interrupted, without a goal": {
+      "customType": "agent-news",
+      "display": true,
+      "details": { "task": "c4", "role": "coder", "title": "sort the rows", "state": "stopped", "wake": true }
+    },
+    "the model failed": {
+      "customType": "agent-news",
+      "display": true,
+      "details": { "task": "c5", "role": "coder", "title": "add a color", "thread": "t1", "state": "error", "wake": true }
+    },
+    "the user took over": {
+      "customType": "agent-news",
+      "display": true,
+      "details": { "task": "c6", "role": "coder", "title": "fix the date", "thread": "t2", "state": "unreported", "wake": true }
+    },
+    "pi was closed": {
+      "customType": "agent-news",
+      "display": true,
+      "details": { "task": "c7", "role": "coder", "title": "remove a page", "thread": "t1", "state": "gone", "wake": true }
+    },
+    "takes long": {
+      "customType": "agent-news",
+      "display": true,
+      "details": { "task": "c8", "role": "coder", "title": "move the settings", "thread": "t1", "state": "working", "late": 30, "wake": true }
+    },
+    "a tool call waits": {
+      "customType": "agent-news",
+      "display": true,
+      "details": { "task": "c9", "role": "coder", "title": "load an example", "thread": "t1", "state": "working", "question": 1, "wake": true }
+    },
+    "from before the commander was opened": {
+      "customType": "agent-news",
+      "display": true,
+      "details": { "task": "c10", "role": "coder", "title": "write the notes", "thread": "t1", "state": "report", "outcome": "done", "wake": false }
+    }
+  }
+}

@@ -108,7 +108,7 @@ Then say what you want. A small change goes to one coder; for a larger one a pla
 coder starts. Each agent opens in a new tab. Before a coder or a debugger starts next to uncommitted changes, you choose
 once whether to commit them first or to leave them; next to a working agent of yours the task gets a worktree. Every question begins
 with what the step is for. A `git push` of an agent, other risky commands and git commands that rewrite the history are refused, and nobody can allow
-reaching for keys and logins. Git commands beyond the usual work, such as amend, rebase, reset, switching or merging branches, wait
+reaching for the known places of keys and logins. Git commands beyond the usual work, such as amend, rebase, reset, switching or merging branches, wait
 for the commander. So does what throws changes, a branch, a tag or a stash away; the files, except those that git ignores, and the commits
 are kept before in the store of git, for about two weeks.
 Reading or writing outside the folder and using the network wait until the commander allows the call;
@@ -181,9 +181,10 @@ back to the other. A debugger also gets another model than the author of the wor
 uses the model of the commander. A debugger with only some of its places set is not started. A model that you did not set for the role
 is used only after you agreed.
 
-When none of the commander's own models answers, it tries all of them again after 1, 3 and 10 minutes, and then waits for a message from
-you. After the commander went on with another of its models, your next message goes to the model from before again. `dgrm` starts with
-its first model, also when it goes on with a conversation, unless you name a model or pick a session with `--session` or `--continue`.
+When none of the commander's own models answers, it tries all of them again after 1, 3 and 10 minutes, then every 30 minutes for up
+to 24 hours, and after that waits for a message from you. A message from you ends the waiting at any time. After the commander went on
+with another of its models, your next message goes to the model from before again. `dgrm` starts with its first model, also when it goes
+on with a conversation, unless you name a model or pick a session with `--session` or `--continue`.
 
 The limits are on the page **Limits**, each with a `?` that explains it. Only your clicks and keys change these settings: the commander
 has no tool for it. All commanders of a computer share them, except for the choice of a preset.
@@ -293,9 +294,14 @@ it is on, a call of an agent that would wait for the commander runs at once, and
 | | |
 |---|---|
 | Lets through | The network, also sending something out; reading and writing outside the folder; throwing away changes, branches, tags and stashes; amend, rebase, merge and switching the branch; installing programs; every tool of a plugin or an MCP server, also on a real phone |
-| Stays refused | A push, publishing, keys, rewriting the whole history, steering terminals, and changing the settings and files of `dgrm` itself |
+| Stays refused | A push, publishing, the known places of keys and logins (below), rewriting the whole history, steering terminals, and changing the settings and files of `dgrm` itself |
 | Still waits for the commander | A planner's call that may change files, and a call that may change a folder with files of `dgrm` in it, the folder of pi, or a file that decides what runs later, such as `~/.zshrc`, the settings of git and `~/Library/LaunchAgents` |
 | Stays as it was | What is thrown away is kept before, and a device that another agent uses stays taken |
+
+The known places of keys and logins are a list and not every key: among them `~/.ssh`, `~/.aws`, `~/.netrc`, `~/.git-credentials`, the logins of
+cloud programs, package managers and coding agents, the keychain, the histories of `zsh` and `bash`, and the data of the usual browsers. A key
+that lies anywhere else, such as in a `.env` file or in another hidden folder of your home folder, can be read while the switch is on. So can
+what a command finds in a folder around such a place without naming it, such as `grep -r` in the whole home folder.
 
 Each call that ran this way stands in the exchange with the agent and in the report the commander reads. The switch counts from the next
 call, on and off, without a restart. A call that waits already is still answered by the commander, and when you type to an agent in its own

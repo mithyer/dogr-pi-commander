@@ -1,0 +1,26 @@
+{
+  "about": "The labels on the terminal of an agent. `dogr.commander` is the id of the space of its commander, also when the agent works in a worktree, which is a space of its own. `herdr.space` and `herdr.tab` say where Dogr Desktop shows it.",
+  "samples": {
+    "in the space of the commander": {
+      "herdr.space": "sp-home",
+      "herdr.tab": "tb-1a2a126bc00-c1",
+      "dogr.commander": "sp-home",
+      "dogr.role": "coder",
+      "dogr.task": "c1"
+    },
+    "in a worktree": {
+      "herdr.space": "sp-home.w1",
+      "herdr.tab": "tb-1a2a126bc00-d1",
+      "dogr.commander": "sp-home",
+      "dogr.role": "debugger",
+      "dogr.task": "d1"
+    },
+    "a planner": {
+      "herdr.space": "sp-home",
+      "herdr.tab": "tb-1a2a126bc00-p1",
+      "dogr.commander": "sp-home",
+      "dogr.role": "planner",
+      "dogr.task": "p1"
+    }
+  }
+}

@@ -4,8 +4,19 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import type { Choice } from "./roles.ts";
 import { oneLine } from "./world.ts";
 
-/** The pauses before all models are tried once more, in milliseconds. After the last one the user has to say something. */
+/** The first pauses before all models are tried once more, in milliseconds. After them the tries go on as {@link SLOW} says. */
 const PAUSES = [1, 3, 10].map((minutes) => minutes * 60_000);
+
+/** How the tries go on when the first pauses did not help. After that the user has to say something. */
+interface Slow {
+  /** The pause between two tries, in milliseconds. */
+  every: number;
+  /** How long this goes on, in milliseconds. */
+  lasts: number;
+}
+
+/** An outage of some hours, for example over night, must not stop the work for good (owner's decision of 2026-12-31). */
+const SLOW: Slow = { every: 30 * 60_000, lasts: 24 * 60 * 60_000 };
 
 /** Sent to the model that goes on. The conversation so far stays, so nothing has to be repeated. */
 const GO_ON =
@@ -58,16 +69,19 @@ export function failureOf(messages: any[]): string | undefined {
  *
  * @param pi - the interface of pi
  * @param choices - gives the models, the preferred one first; with an empty list only the present one is tried again
- * @param pauses - the pauses in milliseconds; only tests give others
+ * @param pauses - the first pauses in milliseconds; only tests give others
+ * @param slow - how the tries go on after these pauses; only tests give something else
  */
 // TEST:recovery.test.ts
-export function keepGoing(pi: ExtensionAPI, choices: () => Choice[], pauses = PAUSES): void {
+export function keepGoing(pi: ExtensionAPI, choices: () => Choice[], pauses = PAUSES, slow = SLOW): void {
   /** Why the last run failed, if it did. */
   let error: string | undefined;
   /** The models that failed since the last answer or pause. */
   const failed = new Set<string>();
   /** How many pauses there were since the last answer. */
   let paused = 0;
+  /** When the slow tries end, once they have begun. It is a time and not a number of tries, because failing news of agents are tries too. */
+  let end: number | undefined;
   /** Ends the present pause. */
   let timer: NodeJS.Timeout | undefined;
   /** Counts what makes a retry needless, so that one that is already under way notices it. */
@@ -92,6 +106,7 @@ export function keepGoing(pi: ExtensionAPI, choices: () => Choice[], pauses = PA
   const reset = () => {
     failed.clear();
     paused = 0;
+    end = undefined;
   };
 
   /** Switches to the first model that did not fail yet. */
@@ -139,17 +154,29 @@ export function keepGoing(pi: ExtensionAPI, choices: () => Choice[], pauses = PA
     if (ctx.model) failed.add(`${ctx.model.provider}/${ctx.model.id}`);
     const model = await next(ctx);
     if (model) {
-      ctx.ui.notify(`The model failed: ${error} Now ${model} goes on.`, "warning");
+      // During the slow tries the user was told what goes on; the same lines twice an hour would only bury the conversation.
+      if (end === undefined) ctx.ui.notify(`The model failed: ${error} Now ${model} goes on.`, "warning");
       return goOn();
     }
     failed.clear();
-    const pause = pauses[paused++];
-    if (pause === undefined) {
-      paused = 0;
-      ctx.ui.notify("Still no model answers. Write a message to go on.", "error");
-      return;
+    let pause = pauses[paused++];
+    if (pause !== undefined) {
+      ctx.ui.notify(`No model answers. The next try is in ${Math.ceil(pause / 60_000)} minute(s), or when you write a message.`, "warning");
+    } else {
+      const hours = Math.ceil(slow.lasts / 3_600_000);
+      if (end === undefined) {
+        end = Date.now() + slow.lasts;
+        const minutes = Math.ceil(slow.every / 60_000);
+        ctx.ui.notify(`Still no model answers. From now on there is a try every ${minutes} minutes for up to ${hours} hours, or when you write a message.`, "warning");
+      }
+      // The last try is at the end of the time, also when the runs before it took a while.
+      pause = Math.min(slow.every, end - Date.now());
+      if (pause <= 0) {
+        reset();
+        ctx.ui.notify(`No model answered for another ${hours} hours. Write a message to go on.`, "error");
+        return;
+      }
     }
-    ctx.ui.notify(`No model answers. The next try is in ${Math.ceil(pause / 60_000)} minute(s), or when you write a message.`, "warning");
     timer = setTimeout(() => {
       const before = dropped;
       // Switching takes time. A run, a message or the end of the session in the meantime must not be followed by the retry.

@@ -1,12 +1,13 @@
 // The settings of the user: which models each role may use, in which order, and the limits. Plain code applies them, not the model.
 
 import { randomBytes } from "node:crypto";
-import { existsSync, mkdirSync, readFileSync, renameSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, readFileSync, renameSync, rmSync, statSync, writeFileSync } from "node:fs";
 import { homedir } from "node:os";
 import { dirname, join } from "node:path";
 import type { Env } from "./backend.ts";
 import type { Wait } from "./unattended.ts";
 import { type Allowed, isCommand, isFolder, isGrant, isToolName } from "./grants.ts";
+import { processRuns } from "./processes.ts";
 
 /** The roles, in the order of the work. */
 export const ROLES = ["planner", "coder", "debugger"] as const;
@@ -443,8 +444,93 @@ export function labelOf(template: Template, all: Template[]): string {
   return twin ? `${short(template)} (${template.model.slice(0, template.model.indexOf("/"))})` : short(template);
 }
 
+/** How long a change waits for the one of another process, in milliseconds. A change takes a few of them, and the window stands still meanwhile. */
+const LOCK_WAIT = 1_000;
+
+/** After which time a lock without a readable owner counts as left behind, in milliseconds. It is without one only while it is created. */
+const LOCK_BLANK = 10_000;
+
 /**
- * Changes the settings and leaves the rest of the file as it is.
+ * Tells whether a lock was left behind by a process that is gone.
+ *
+ * @param lock - the path of the lock
+ * @returns false also when the lock is not there
+ */
+function isLeft(lock: string): boolean {
+  let created: number;
+  let text: string;
+  try {
+    created = statSync(lock).mtimeMs;
+    text = readFileSync(lock, "utf8");
+  } catch {
+    return false;
+  }
+  try {
+    const { pid, at } = JSON.parse(text);
+    if (Number.isInteger(pid) && pid > 0 && typeof at === "number") return !processRuns(pid, at);
+  } catch {
+    // Its owner is writing it, or died while doing so.
+  }
+  return Date.now() - created > LOCK_BLANK;
+}
+
+/**
+ * Removes a lock that was left behind. Of several processes that see it only one may remove it: a second one would hit the new lock of the
+ * first. So a mark is needed for it, and whoever has the mark looks once more.
+ *
+ * @param lock - the path of the lock
+ */
+function removeLeft(lock: string): void {
+  const mark = `${lock}.gone`;
+  try {
+    writeFileSync(mark, "", { flag: "wx", mode: 0o600 });
+  } catch (error) {
+    if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    // The mark is there for a moment only. An old one is from a process that died right then.
+    if (isLeft(mark)) rmSync(mark, { force: true });
+    return;
+  }
+  try {
+    if (isLeft(lock)) rmSync(lock, { force: true });
+  } finally {
+    rmSync(mark, { force: true });
+  }
+}
+
+/**
+ * Does something while no other process changes the settings. An older `dgrm` does not know the lock and does not wait.
+ *
+ * @param file - the path of the settings
+ * @param work - what to do
+ * @returns what it gives back
+ * @throws Error when another process does not let go of the lock in time; nothing is done then
+ */
+// TEST:roles.test.ts[lock]
+function whileLocked<T>(file: string, work: () => T): T {
+  const lock = `${file}.lock`;
+  const until = Date.now() + LOCK_WAIT;
+  mkdirSync(dirname(file), { recursive: true });
+  for (;;) {
+    try {
+      writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() }), { flag: "wx", mode: 0o600 });
+      break;
+    } catch (error) {
+      if ((error as NodeJS.ErrnoException).code !== "EEXIST") throw error;
+    }
+    if (Date.now() >= until) throw new Error(`Another dgrm is changing the settings just now. Nothing was saved, try it again. (${lock})`);
+    if (isLeft(lock)) removeLeft(lock);
+    // Nobody can wait for a promise here. The times differ, so that two that wait do not keep meeting.
+    else Atomics.wait(new Int32Array(new SharedArrayBuffer(4)), 0, 0, 5 + Math.random() * 10);
+  }
+  try {
+    return work();
+  } finally {
+    rmSync(lock, { force: true });
+  }
+}
+
+/**
+ * Changes the settings and leaves the rest of the file as it is. Changes of several processes come one after the other, so none is lost.
  *
  * @param file - the path
  * @param change - any of: `template` (`{id?, model, thinking?, name?}`: without an id a new one, with an id that one is replaced),
@@ -457,10 +543,15 @@ export function labelOf(template: Template, all: Template[]): string {
  *   commander may do these things without a question)
  * @param chosen - the id of the preset that the space uses, as in {@link readSettings}
  * @returns the settings that count from now on
- * @throws Error when the change or the file has a mistake; nothing is written then
+ * @throws Error when the change or the file has a mistake, or when another process holds the lock; nothing is written then
  */
-// TEST:roles.test.ts[write, direct choice], preset.test.ts[write]
+// TEST:roles.test.ts[write, direct choice, lock], preset.test.ts[write]
 export function writeSettings(file: string, change: any, chosen?: string): Settings {
+  return whileLocked(file, () => changeSettings(file, change, chosen));
+}
+
+/** Does the work of {@link writeSettings}, with the same parameters and result, while the lock is held. */
+function changeSettings(file: string, change: any, chosen?: string): Settings {
   // Reading checks the file first: a file with a mistake is not overwritten.
   const before = readSettings(file, chosen);
   const wrong = (what: string) => new Error(`the change: ${what}`);
@@ -572,8 +663,7 @@ export function writeSettings(file: string, change: any, chosen?: string): Setti
     const fresh = SEATS.find((seat) => trouble[seat] && !known[seat]);
     if (fresh) throw wrong(`in the preset "${name}", ${trouble[fresh]}`);
   }
-  mkdirSync(dirname(file), { recursive: true });
-  // A name of its own: two commanders may write at the same time.
+  // A name of its own: an older `dgrm` may write at the same time, it does not know the lock.
   const draft = `${file}.${process.pid}.new`;
   writeFileSync(draft, `${JSON.stringify(next, null, 2)}\n`);
   renameSync(draft, file);

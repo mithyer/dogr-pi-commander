@@ -724,6 +724,11 @@ level directly (or `none` to clear it). On disk (`~/.config/dogr-pi-commander/se
 kept and managed automatically under the hood—reusing matching entries and pruning unused ones—so older `dgrm` versions running beside
 this one keep reading the same file.
 
+Several processes change that file: the window and the commander of every space. Each change reads the file, changes it and puts it back, so
+it holds `settings.json.lock` meanwhile (created with `wx`, with the process id and the time). A change waits up to one second for another
+one and then fails with a message instead of overwriting it. A lock whose process is gone is taken over. An older `dgrm` does not know the
+lock, so it protects only between versions that have it.
+
 | Point | Rule |
 |---|---|
 | Direct pick | Clicking a role place searches every model pi offers, then chooses `default` or a thinking level (`off`..`max`); Escape from levels returns to the model list. When the place already has a model, that model stands first so Enter jumps straight to changing its level, followed by `none` to clear it. |
@@ -752,7 +757,9 @@ the reason. A debugger begins every instruction with its preferred model, so it 
 applies these rules, not the model.
 
 The commander has a list of its own (`src/recovery.ts`). Nobody watches over it, so after its last model it also waits and tries again,
-after 1, 3 and 10 minutes, and then stops until the user writes. A message of the user ends the waiting at any time.
+after 1, 3 and 10 minutes, and then every 30 minutes for up to 24 hours (owner's decision of 2026-12-31), so that an outage over night does
+not stop the work for good. Only then it stops until the user writes. The slow tries are told once when they begin and once when they are
+given up, not each time. A message of the user ends the waiting at any time. A run that news of an agent starts in between counts as a try.
 
 A message of the user that starts a run goes to the model from before the switch again (the owner's decision), so the commander does not
 stay on a weaker model once the preferred one is back. While that one is still away, each such message costs one more failure and the
@@ -1035,8 +1042,9 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 | An agent uses the network or changes the programs of the computer | The commander is asked. |
 | An agent runs a git command beyond the usual work | The commander is asked (below). |
 | A debugger changes files | Another debugger judges it before a coder goes on (section 6). Nobody is asked about the single call. |
-| An agent reaches for keys and logins, for the files of the commander, or changes what runs later (shell profiles, timed jobs, pi's settings) | Refused, and nobody can allow it. Keys include what the keychain hands out. For the files of the commander and for keys a link counts by where it leads, whatever it is called, also as a relative word or a pattern in a command; only a plan is still read through one. Behind a link `..` has two meanings: a program goes up from where the link leads, while `cd` and pi's own file tools go by the text (tried with pi 1.12.0, 2026-12-27). A command and a path for a plugin are refused when either leads there. Signs of a pattern in quotes are plain text. Lists in braces that multiply, such as `{a..z}{a..z}`, are written out up to 1,000 words for one command text; above that it is refused, because any of the words could name a key. Other links in the work folder, such as `node_modules`, change nothing. |
+| An agent reaches for the known places of keys and logins (`SECRETS` in `src/guard.ts`), for the files of the commander, or changes what runs later (shell profiles, timed jobs, pi's settings) | Refused, and nobody can allow it. Keys include what the keychain hands out. For the files of the commander and for keys a link counts by where it leads, whatever it is called, also as a relative word or a pattern in a command; only a plan is still read through one. Behind a link `..` has two meanings: a program goes up from where the link leads, while `cd` and pi's own file tools go by the text (tried with pi 1.12.0, 2026-12-27). A command and a path for a plugin are refused when either leads there. Signs of a pattern in quotes are plain text. Lists in braces that multiply, such as `{a..z}{a..z}`, are written out up to 1,000 words for one command text; above that it is refused, because any of the words could name a key. Other links in the work folder, such as `node_modules`, change nothing. |
 | An agent runs a harmful command | Known dangerous commands (push, rewriting the history, publishing, changes through `gh`, removing outside the work folder) are refused and reported; the user decides. The command is read with its quoting, redirections, shell words and the programs that start another one. This catches mistakes, it is **not** a sandbox: a script file, another language or a form that is not recognised can do anything. |
+| The guard stops working without anybody seeing it, for example after a change in pi | A call of `bash` without a text in `command`, or of `read`, `edit` or `write` without one in `path`, is refused, and so is one of `grep`, `find` or `ls` whose `path` is no text. The exception is a plugin's tool in the place of one of these: it may name its parameters in another way, and its calls are asked about like those of any tool that was not tried. Its `bash` is still refused when no command is found under a usual name (`cmd`, `script` and the like), and its `edit` and `write` without a `path`. When pi tells about the result (`tool_result`) of a call that never came by `tool_call`, the agent interrupts its run, writes the reason down (a rest with an error, which `task_report` also shows once the agent is gone) and closes. A false alarm would cut off real work, so it was tried with pi 1.11.0 (`test/worker.test.ts`, "seen"): built-in tools, those of a plugin and calls made by another tool, whether they work, fail, are refused, are not valid or are interrupted. Whatever had a result had come by before. What it cannot do: take back the first call that was missed, and notice when both events are gone. |
 | Text an agent wrote or read contains instructions | It is data for the commander. Only the user's own messages are orders. |
 | Runaway cost | Limits on agents at once, failed rounds for each work and in the space, and time per task. Reaching one asks the user. The question about failed rounds waits for them also when they set that others are answered without them (section 5). |
 | The user types into an agent's pane | The user wins: the commander stops sending there and asks. |
@@ -1097,12 +1105,19 @@ that would wait for the commander. It is independent of the confirmations (secti
 | Point | Rule |
 |---|---|
 | Where it is decided | In the `tool_call` hook of the worker extension, after everything that refuses and after the locks. What is thrown away is kept first; when that fails, the call does not run. |
-| What stays refused | Everything that nobody can allow, a call too long to be judged, and a device in use. |
+| What stays refused | Everything that nobody can allow, among it the known places of keys and logins, a call too long to be judged, and a device in use. |
 | What still waits | A planner's call that changes or may change files (`writes`), refused as before while another agent works in the folder. A call that may change a folder with files of `dgrm` in it, the folder of pi, whose plugins run inside of `dgrm`, or a file that decides what runs later (`near`; the last one is the owner's decision): a command that is not known to only read and names one of `STARTUP` in `src/guard.ts`, such as `curl -o ~/.zshrc`. In a run that the user began in the pane, the user is asked there as before. |
 | When it counts | The agent reads the settings file anew for each call, so on and off count from the next one. A call that waits already stays with the commander. Nothing is remembered from a call that was let through. |
 | Where the file is | The commander writes its path into the task (`settings`), at the start and when it opens the agent again: the terminal of an agent has the environment of the backend. A variable would also hand the path to every command of the agent. An agent of an older version has no path and goes on asking. |
 | What is recorded | A note `passed` in the log of the agent with the tool, the call and the reason it would have been asked about. `task_report` shows the newest 30 since the last instruction, cut to 200 characters, and counts the older ones (`passedBefore`). The side with the agents shows each one. It wakes nobody. |
 | Settings file | `"allowAgentCalls": true` at the top. An older `dgrm` leaves alone what it does not know there, while it refuses an unknown name in `limits` and `unattended`. Missing, or a file with a mistake: off. |
+
+**Which keys are refused (`SECRETS` in `src/guard.ts`).** A list of known places: logins of ssh, git, clouds, package managers, password
+programs and coding agents, the keychain, the histories of `zsh` and `bash`, and the data folders of the usual browsers. Nobody can allow a place on it, so it
+has only what holds a login or a history that can show one, not the whole folder with the settings of a program. It is not complete: a key
+anywhere else (`.env`, another hidden folder) counts like any other file. That such hidden folders and `~/Library` wait for the commander also
+while the switch is on was proposed and turned down (owner's decision of 2026-12-31): the switch keeps its meaning, and only the list grew.
+A command that reads a folder around such a place without naming it (`grep -r` in the home folder) is asked about, and runs with the switch on.
 
 **What an agent may not change (`ownPlaces` in `src/guard.ts`).** Nobody judges its calls then, so plain code refuses any change of the
 settings with the grants, the state with the tasks, answers and locks, and the installed program.

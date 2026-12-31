@@ -144,9 +144,9 @@ const CALLS_TEXT = {
     "What an agent would ask the commander about runs at once, and nobody looks at it before. That lets through: the network, also sending " +
     "something out; reading and writing outside its folder; throwing away changes that are not committed, branches, tags and stashes, which are kept before as " +
     "always; amend, rebase, merge and switching the branch; installing programs and changing services or the keychain; and every tool of a plugin or an MCP server, also on a real phone. " +
-    "Refused as before: a push, publishing, reading keys, rewriting the whole history, steering terminals, and changing the settings or files of dgrm. " +
+    "Refused as before: a push, publishing, the known places of keys, logins and browser data, rewriting the whole history, steering terminals, and changing the settings or files of dgrm. " +
     "A planner still asks before it changes files, and so does a call that may change a folder with files of dgrm in it, the folder of pi, or a file that decides what runs later, such as ~/.zshrc. A device in use stays taken. " +
-    "These rules catch mistakes and are no sandbox: a script can get around them. What ran is listed with the agent. The switch counts from the next call; a call that waits already is " +
+    "A key that lies anywhere else can be read. These rules catch mistakes and are no sandbox: a script can get around them. What ran is listed with the agent. The switch counts from the next call; a call that waits already is " +
     "still answered by the commander. Agents that an older dgrm started go on asking until they are opened again.",
 };
 
