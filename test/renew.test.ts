@@ -76,7 +76,9 @@ function start(t: TestContext, home: string, options: string[], prepare: (dir: s
   t.after(() => r.remove());
   const pi = join(r.dir, "pi");
   const fake = fileURLToPath(new URL("fake-rpc-pi.mjs", import.meta.url));
-  writeFileSync(pi, `#!/bin/sh\n[ "$1" = --version ] && echo 1.11.0 && exit\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o755 });
+  const check = fileURLToPath(new URL("fake-check.mjs", import.meta.url));
+  const checked = `case "$PI_CODING_AGENT_DIR" in *dgrm-check-*) exec "${process.execPath}" "${check}" ;; esac`;
+  writeFileSync(pi, `#!/bin/sh\n[ "$1" = --version ] && echo 1.11.0 && exit\n${checked}\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o755 });
   writeFileSync(join(r.dir, "session-1.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "made-up", cwd: r.dir })}\n`);
   // GitHub is never asked by a test. `prepare` can put another stand-in for curl there.
   const tools = join(r.dir, "tools");

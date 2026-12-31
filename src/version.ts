@@ -106,6 +106,15 @@ export function useVersion(root = ROOT): () => void {
 }
 
 /**
+ * Takes back the note of another process that has ended and could not do it itself.
+ *
+ * @param pid - the id of the process
+ * @param root - the folder of the running version
+ */
+// TEST:probe.test.ts[check: the real pi]
+export const forgetUser = (pid: number, root = ROOT): void => rmSync(join(root, USERS, String(pid)), { force: true });
+
+/**
  * Removes the versions that are older than the installed one and that nobody uses any more.
  *
  * @param runs - tells whether a process that ran at a time still runs

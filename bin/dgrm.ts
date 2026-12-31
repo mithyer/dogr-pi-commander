@@ -22,6 +22,7 @@ import {
   takeNew,
   withConversation,
 } from "../src/resume.ts";
+import { loadExtensions } from "../src/probe.ts";
 import { PRESET_VAR, chosenPreset, presetFile } from "../src/preset.ts";
 import { readSettings, settingsFile } from "../src/roles.ts";
 import { pluginsFor } from "../src/plugins.ts";
@@ -37,6 +38,9 @@ const FAILURE_VAR = "DOGR_COMMANDER_PLUGIN_FAILURE";
 /** How much of it is handed on, in characters. */
 const LONGEST_FAILURE = 600;
 
+/** How long `--check` may take from the start of this process, in milliseconds. The windows of older versions wait 30 seconds for it. */
+const CHECK_WITHIN = 20_000;
+
 /** Printed for `--help`. */
 const HELP = `Usage: dgrm [--provider NAME] [--model PATTERN] [--thinking LEVEL] [--new | --session ID | --continue]
        dgrm update
@@ -51,7 +55,8 @@ commands: /setting has the models, the limits and the plugins of your pi that co
 combination of models. When a newer version is out or installed, a red button there goes on with it.
 
 update installs the newest version when there is one. A commander that runs is not touched and offers the restart itself.
---version prints the version. --check says whether everything is there to start, and starts nothing.
+--version prints the version. --check says whether everything is there to start. It has pi load the
+extensions in a folder of their own, calls no model and starts no commander.
 
 Environment:
   DOGR_DGRS               path of dgrs, when it is not found by itself
@@ -97,12 +102,13 @@ async function ownWindow(): Promise<typeof runUi> {
 /**
  * Makes sure that pi can be started and is new enough.
  *
+ * @param within - how long it may take to tell its version, in milliseconds
  * @returns the program
  * @throws Error when it is not
  */
-function supportedPi(): string {
+function supportedPi(within = 20_000): string {
   const program = process.env.DOGR_PI || "pi";
-  const asked = spawnSync(program, ["--version"], { encoding: "utf8", timeout: 20_000 });
+  const asked = spawnSync(program, ["--version"], { encoding: "utf8", timeout: within });
   if (asked.error) throw new Error(`pi cannot be started: ${asked.error.message}`);
   if (!isSupportedPi(`${asked.stdout}${asked.stderr}`)) throw new Error(`pi ${OLDEST_PI} or newer is needed.`);
   return program;
@@ -138,8 +144,9 @@ async function main(extra: string[]): Promise<number> {
     return update(process.env);
   }
   if (extra[0] === "--check") {
-    supportedPi();
+    const program = supportedPi(CHECK_WITHIN - 2_000);
     await ownWindow();
+    await loadExtensions(program, process.env, CHECK_WITHIN - performance.now());
     return 0;
   }
   // Set by the start before this one when pi did not come up with the extensions of the user. It counts once.

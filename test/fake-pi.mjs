@@ -6,6 +6,8 @@ import { join } from "node:path";
 
 if (process.argv.includes("--version")) {
   process.stdout.write(`${process.env.FAKE_PI_VERSION ?? "1.11.0"}\n`);
+} else if (process.env.PI_CODING_AGENT_DIR?.includes("dgrm-check-")) {
+  await import("./fake-check.mjs");
 } else {
   const dir = process.env.FAKE_DIR;
   const { DOGR_COMMANDER_SPACE: space, DOGR_COMMANDER_MACHINE: machine, DOGR_COMMANDER_TOKEN: token, PI_CACHE_RETENTION: cache } = process.env;
