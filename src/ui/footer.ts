@@ -1,7 +1,9 @@
-// The last line of the window: the numbers of the commander's own session and what plugins tell, which pi shows in two lines of its own.
+// The last line of the window: the buttons, and behind them the numbers of the commander's own session and what plugins tell, which pi
+// shows in two lines of its own.
 
-import { type Component, truncateToWidth } from "@earendil-works/pi-tui";
+import { type Component, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
 import { OURS } from "../unattended.ts";
+import type { Buttons } from "./buttons.ts";
 import { grey, ink } from "./colors.ts";
 import { type PiRecord, oneLine } from "./talk.ts";
 
@@ -10,6 +12,12 @@ export const SPACE_STATUS = "commander";
 
 /** From which share of the context pi warns, in percent, and from which it shows it in red. */
 const [WARN_ABOVE, RED_ABOVE] = [70, 90];
+
+/** The empty columns between the buttons and the numbers. */
+const GAP = 2;
+
+/** The least room behind the buttons in which the numbers still say something, in columns. */
+const LEAST = 12;
 
 /**
  * Writes a number of tokens the way pi does.
@@ -111,6 +119,47 @@ export class Footer implements Component {
     const said = [...this.#statuses].sort(([a], [b]) => a.localeCompare(b)).map(([, { text }]) => text);
     const parts = [this.#numbers().join(" "), said.length ? grey(said.join(" ")) : ""].filter(Boolean);
     return [truncateToWidth(parts.join(grey(" · ")), width)];
+  }
+
+  invalidate(): void {}
+}
+
+/**
+ * The buttons with the footer behind them. Both share one line: a line of the buttons alone would be empty most of the time, and one that
+ * comes and goes would move the box under the hands of the user.
+ */
+// TEST:footer.test.ts[LastLine]
+export class LastLine implements Component {
+  readonly #buttons: Buttons;
+  readonly #footer: Footer;
+  readonly #hint: () => string | undefined;
+
+  /**
+   * @param buttons - the buttons; they come first and go on in further lines when they do not fit
+   * @param footer - gets the room that the buttons leave in their last line
+   * @param hint - tells what stands in place of everything else, already colored; undefined when there is nothing to say
+   */
+  constructor(buttons: Buttons, footer: Footer, hint: () => string | undefined) {
+    this.#buttons = buttons;
+    this.#footer = footer;
+    this.#hint = hint;
+  }
+
+  render(width: number): string[] {
+    const hint = this.#hint();
+    if (hint !== undefined) return [truncateToWidth(hint, width)];
+    // The buttons begin in the first column, so the places at which they take a click stay right.
+    const lines = this.#buttons.render(width);
+    const last = lines.pop() ?? "";
+    const taken = visibleWidth(last);
+    if (!taken) return [...lines, ...this.#footer.render(width)];
+    const room = width - taken - GAP;
+    return [...lines, room < LEAST ? last : `${last}${" ".repeat(GAP)}${this.#footer.render(room)[0] ?? ""}`];
+  }
+
+  handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
+    // The buttons are not to be seen behind a hint.
+    return this.#hint() === undefined ? this.#buttons.handleMouse(event) : undefined;
   }
 
   invalidate(): void {}

@@ -4,7 +4,8 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { OURS } from "../src/unattended.ts";
-import { Footer, tokens } from "../src/ui/footer.ts";
+import { Buttons } from "../src/ui/buttons.ts";
+import { Footer, LastLine, tokens } from "../src/ui/footer.ts";
 
 /** An answer of pi. */
 const answer = (command: string, data: unknown) => ({ type: "response", command, success: true, data });
@@ -83,6 +84,30 @@ test("follows: a message, a compaction and another model make the numbers stale"
   assert.ok(stale(answer("get_state", { model: { contextWindow: 1_000 } })));
   assert.ok(!stale(answer("get_session_stats", STATS)));
   assert.ok(!stale({ type: "message_update" }));
+});
+
+test("LastLine: the buttons and the numbers share a line, and without buttons nothing is empty", () => {
+  const pressed: number[] = [];
+  const buttons = new Buttons([], (at) => pressed.push(at), false);
+  let hint: string | undefined;
+  const line = new LastLine(buttons, opened(), () => hint);
+  const lines = (width: number) => line.render(width).map((text) => stripTerminalSequences(text));
+  const click = (x: number, y: number) => line.handleMouse({ type: "click", button: "left", x, y } as any);
+  assert.equal(lines(100).length, 1);
+  assert.match(lines(100)[0]!, /^↑28k .*\(auto\)$/);
+  buttons.labels = ["Stop (Esc)", "Agents (Ctrl+T)"];
+  assert.equal(lines(120).length, 1);
+  assert.match(lines(120)[0]!, /Stop \(Esc\).*Agents \(Ctrl\+T\)\W*  ↑28k .*\(auto\)$/);
+  click(2, 0);
+  assert.deepEqual(pressed, [0]);
+  assert.equal(click(100, 0), undefined, "the numbers are no button");
+  // Too narrow for the buttons beside each other: the numbers stand behind the last one, or nowhere.
+  assert.match(lines(33)[1]!, /Agents.*  ↑28k.*\.\.\.$/);
+  assert.ok(!lines(22).join("").includes("↑"));
+  for (let width = 1; width <= 120; width++) for (const text of line.render(width)) assert.ok(visibleWidth(text) <= width, `${width}`);
+  hint = "Nothing to stop.";
+  assert.deepEqual(lines(100), ["Nothing to stop."]);
+  assert.equal(click(2, 0), undefined, "a button behind the hint is not pressed");
 });
 
 test("follows: another conversation takes neither the numbers nor the old words of plugins along", () => {

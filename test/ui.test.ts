@@ -1662,6 +1662,11 @@ test("spinner: it turns while an agent works, although the commander rests, and 
 
 test("footer: the numbers of the session and the words of plugins stand in the last line and follow the conversation", async (t) => {
   const { terminal, told, write } = open(t);
+  const after = async (act: () => void, look: () => boolean, what: string) => {
+    terminal.written = "";
+    act();
+    await until(look, what);
+  };
   await until(() => terminal.text.includes("↑1.0k $0.500 12.3%/200k"), "the numbers are drawn");
   write("plugin status");
   await until(() => terminal.text.includes("12.3%/200k · MCP: 3 servers enabled"), "the words of a plugin follow them");
@@ -1669,7 +1674,10 @@ test("footer: the numbers of the session and the words of plugins stand in the l
   const before = asked();
   write("hello");
   await until(() => terminal.text.includes("Heard hello.") && asked() > before, "an answer of the model has them asked for anew");
-  // Drawn as a whole: the line stands at the very bottom, in a narrow window, too.
+  // Drawn as a whole: without buttons the numbers stand right below the box.
+  const below = /\x1b\[29;1H[^]*╯[^]*\x1b\[30;1H[^]*↑\d/;
+  await after(() => ((terminal.columns = 70), terminal.resized()), () => below.test(terminal.written), "nothing is between the box and the numbers");
+  // The line stands at the very bottom, in a narrow window, too.
   terminal.columns = 24;
   terminal.written = "";
   terminal.resized();

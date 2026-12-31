@@ -44,7 +44,7 @@ import {
 import { Buttons } from "./buttons.ts";
 import { type Command, CommandList, typed } from "./commands.ts";
 import type { Exchange } from "./exchange.ts";
-import { Footer } from "./footer.ts";
+import { Footer, LastLine } from "./footer.ts";
 import { Form } from "./form.ts";
 import { FRAME, Inset, frame, pill, thumbStyle } from "./frame.ts";
 import { logo } from "./logo.ts";
@@ -59,9 +59,6 @@ import type { ShareStore } from "./view.ts";
 
 /** How long a new question ignores keys and clicks, in milliseconds: somebody who was typing must not answer it by accident. */
 const ARM_AFTER = 500;
-
-/** The least height of a window that has room for the footer, in lines. */
-const FOOTER_FROM = 12;
 
 /** After how long without a key or the mouse the user counts as coming back, in milliseconds. */
 const BREAK = 5000;
@@ -664,13 +661,11 @@ export class Screen {
   /** The settings or the list of conversations while they are open, and what hides them. A question covers them until it is answered. */
   #steps?: Steps;
   #stepsFloat?: OverlayHandle;
-  /** Why the last command did nothing. It stands in the place of the buttons until the text in the box changes. */
+  /** Why the last command did nothing. It stands in the place of the last line until the text in the box changes. */
   #hint?: string;
   readonly #status: Component;
-  /** The last line: the numbers of the session and what plugins tell. It gets every record of pi. */
+  /** The numbers of the session and what plugins tell, behind the buttons. It gets every record of pi. */
   readonly footer = new Footer();
-  /** The footer in its place. */
-  readonly #foot: Component;
   /** When the user last pressed a key here or used the mouse. */
   #usedAt = Date.now();
   /** Set while there is a newer version than the one that runs. */
@@ -680,7 +675,7 @@ export class Screen {
   /** The line inside of it. */
   readonly #update: UpdateLine;
   readonly #buttons: Buttons;
-  /** The buttons in their place. */
+  /** The last line in its place: the buttons and the footer. */
   readonly #row: Component;
   /** What each of the buttons does. */
   #presses: (() => void)[] = [];
@@ -802,16 +797,9 @@ export class Screen {
     };
     // What stands on a small block has an empty column of its own before its text.
     this.#status = new Inset(status, BAR - 1);
-    const row: Component = {
-      // A hint takes the line of the buttons, so that the box does not move under the hands of the user.
-      render: (width) => (this.#hint === undefined ? this.#buttons.render(width) : [truncateToWidth(` ${ink("yellow")(this.#hint)}`, width)]),
-      handleMouse: (event) => (this.#hint === undefined ? this.#buttons.handleMouse(event) : undefined),
-      invalidate: () => {},
-    };
-    this.#row = new Inset(row, BAR - 1);
-    // In a low window the conversation needs the line more.
-    const foot: Component = { render: (width) => (terminal.rows < FOOTER_FROM ? [] : this.footer.render(width)), invalidate: () => {} };
-    this.#foot = new Inset(foot, BAR - 1);
+    // A hint takes the last line, so that the box does not move under the hands of the user.
+    const hint = () => (this.#hint === undefined ? undefined : ` ${ink("yellow")(this.#hint)}`);
+    this.#row = new Inset(new LastLine(this.#buttons, this.footer, hint), BAR - 1);
     const height = () => terminal.rows;
     this.#cards = new AgentCards((task) => this.#openAgent(task), height);
     this.#head = new Head(() => this.#leaveAgents());
@@ -936,7 +924,6 @@ export class Screen {
     }
     this.#bottom.addChild(this.#box);
     this.#bottom.addChild(this.#row);
-    this.#bottom.addChild(this.#foot);
     if (!this.#exchanges.length) this.#atAgents = false;
     const keys = this.#atAgents;
     this.#head.label = split ? undefined : "Back (Esc)";
