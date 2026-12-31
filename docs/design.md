@@ -242,7 +242,8 @@ after `/stop` no model was asked.
 **The agents beside the conversation** (owner's decision of 2026-12-25). The user asked for the conversation at the left and, at the
 right, a card for each agent with what the commander and it said to each other; a click opens a floating window.
 
-- A card has a frame in the color of its state, with the agent, its role and its model at the left and the state at the right. It has 14
+- A card has a frame in the color of its state, with the agent, its role and its model in the upper line and the state in the middle of
+  the lower one (asked, 2026-12-31; before that at the right of the upper line, where a long state cut the name and the model). It has 14
   lines inside, fewer in a low window (asked, 2026-12-28: twice as high). They show the title; how long the agent works,
   or when it was done and how long it took; the changed files, commits and passed checks; then what was said, the oldest at the top and the
   newest at the bottom (asked, 2026-12-30; before that the newest came first): the rounds before in grey, then the last round with its

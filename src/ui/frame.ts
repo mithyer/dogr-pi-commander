@@ -29,6 +29,8 @@ export interface FrameParts {
   foot?: string;
   /** Stands in the lower edge, at the right. */
   footEnd?: string;
+  /** Stands in the middle of the lower edge, in place of `foot` and `footEnd`. It is left out when it needs more than {@link middleRoom}. */
+  footMiddle?: string;
   /** Draws the frame with heavy lines. */
   heavy?: boolean;
   /** Tells for a line whether the right side is heavy there, which makes a scroll bar of it. */
@@ -59,6 +61,22 @@ function edge(paint: (text: string) => string, corners: string, across: string, 
 }
 
 /**
+ * Tells how much room there is for a text in the middle of an edge.
+ *
+ * @param width - the width of the frame
+ * @returns the columns of the text; a piece of the line, a space and the corner stay visible at each side of it
+ */
+export const middleRoom = (width: number): number => Math.max(0, width - 6);
+
+/** Draws an edge with a text in its middle. A column that cannot be halved goes to the right of it. */
+function middleEdge(paint: (text: string) => string, corners: string, across: string, width: number, middle: string): string {
+  if (visibleWidth(middle) > middleRoom(width)) return edge(paint, corners, across, width);
+  const line = width - 4 - visibleWidth(middle);
+  const left = Math.floor(line / 2);
+  return `${paint(corners[0]! + across.repeat(left))} ${middle} ${paint(across.repeat(line - left) + corners[1]!)}`;
+}
+
+/**
  * Draws a frame around lines.
  *
  * @param hue - the color of the frame
@@ -67,7 +85,7 @@ function edge(paint: (text: string) => string, corners: string, across: string, 
  * @param parts - what it shows besides
  * @returns two lines more than there were. Where not even a letter fits into a frame there is none.
  */
-// TEST:frame.test.ts[frame]
+// TEST:frame.test.ts[frame, middle]
 export function frame(hue: Hue, lines: string[], width: number, parts: FrameParts = {}): string[] {
   const inner = width - FRAME;
   if (inner < 1) return lines.map((line) => truncateToWidth(line, Math.max(1, width), ""));
@@ -80,7 +98,7 @@ export function frame(hue: Hue, lines: string[], width: number, parts: FramePart
       const right = paint(parts.thumb?.(at) ? THUMB : side);
       return `${paint(side)} ${text}${" ".repeat(Math.max(0, inner - visibleWidth(text)))} ${right}`;
     }),
-    edge(paint, bottom, across, width, parts.foot, parts.footEnd),
+    parts.footMiddle ? middleEdge(paint, bottom, across, width, parts.footMiddle) : edge(paint, bottom, across, width, parts.foot, parts.footEnd),
   ];
 }
 

@@ -22,6 +22,16 @@ test("frame: every line has the same width, and the texts of the edges give way"
   assert.equal(plain(frame("blue", [], 12, { title: "a long title", end: "working" }))[0], "╭─ a lon… ─╮");
 });
 
+test("middle: a text stands in the middle of the lower edge, or is left out", () => {
+  const last = (width: number, more = {}) => plain(frame("blue", ["text"], width, { footMiddle: "done", ...more })).at(-1);
+  assert.equal(last(20), "╰────── done ──────╯");
+  assert.equal(last(21), "╰────── done ───────╯");
+  assert.equal(last(20, { heavy: true }), "┗━━━━━━ done ━━━━━━┛");
+  assert.equal(last(10), "╰─ done ─╯");
+  assert.equal(last(9), "╰───────╯");
+  for (let width = 5; width < 30; width++) assert.equal(visibleWidth(last(width)!), width, `${width}`);
+});
+
 test("frame: heavy lines and a scroll bar", () => {
   const lines = plain(frame("blue", ["a", "b"], 7, { heavy: true }));
   assert.deepEqual(lines, ["┏━━━━━┓", "┃ a   ┃", "┃ b   ┃", "┗━━━━━┛"]);

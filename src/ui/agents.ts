@@ -15,7 +15,7 @@ import {
 import { bright } from "./beat.ts";
 import { BAR, type Hue, SEAT_HUES, bold, ink, inverse, pale } from "./colors.ts";
 import { type Exchange, type Glance, type Turn, glance } from "./exchange.ts";
-import { CROSS, FRAME, frame, onCross, pill, thumbStyle } from "./frame.ts";
+import { CROSS, FRAME, frame, middleRoom, onCross, pill, thumbStyle } from "./frame.ts";
 import { Scroll } from "./scroll.ts";
 import { clean, oneLine } from "./talk.ts";
 import { STATES, markdown, marked, named, wrapped } from "./text.ts";
@@ -38,7 +38,7 @@ const [LINES, EARLIER_LINES] = [4, 2];
 /** What a debugger's card says whose finding was repaired without another look. */
 const UNCHECKED = "repaired, not re-checked";
 
-/** The columns a frame needs beside the text at the end of its edge; with fewer it leaves that text out. */
+/** The columns the floating window needs in its upper edge beside the state and the cross; with fewer the frame leaves both out. */
 const BESIDE = 12;
 
 const grey = ink("grey");
@@ -80,12 +80,12 @@ export function stateOf({ agent, turns, repair }: Exchange): { word: string; hue
 /** Tells whether an agent is at work now. One that waits for an answer is not. */
 const works = ({ agent }: Exchange): boolean => agent.state === "working" && !agent.asks;
 
-/** Writes the state of an agent on a small block. That of an agent at work blinks slowly: every other second its word is a little pale. In a card too narrow for the longest word a shorter one stands. */
-// TEST:agents.test.ts[blink]
-function badge(exchange: Exchange, width = Infinity): string {
+/** Writes the state of an agent on a small block. That of an agent at work blinks slowly: every other second its word is a little pale. Where the longest word needs more than `room` columns, a shorter one stands. */
+// TEST:agents.test.ts[blink, badge]
+function badge(exchange: Exchange, room: number): string {
   const { word, hue } = stateOf(exchange);
   const drawn = pill(hue, word, works(exchange) && !bright() ? pale : ink);
-  return word === UNCHECKED && visibleWidth(drawn) + BESIDE > width ? pill(hue, "not re-checked") : drawn;
+  return word === UNCHECKED && visibleWidth(drawn) > room ? pill(hue, "not re-checked") : drawn;
 }
 
 /** Writes the name of an agent's work in one line. */
@@ -245,7 +245,7 @@ function areaLine({ thread, goal }: Area, width: number): string {
 }
 
 /** The cards of all agents, those of each thread in an area of their own. */
-// TEST:agents.test.ts[cards, threads]
+// TEST:agents.test.ts[cards, badge, threads]
 export class AgentCards implements Component, Focusable {
   /** Whether the keys belong to the cards. */
   focused = false;
@@ -335,7 +335,7 @@ export class AgentCards implements Component, Focusable {
         const { task, role, model } = exchange.agent;
         const { hue } = stateOf(exchange);
         const title = `${named(task)} ${grey(`${role} · ${clean(model.slice(model.indexOf("/") + 1))}`)}`;
-        const parts = { title, end: badge(exchange, size), heavy: stands(task) };
+        const parts = { title, footMiddle: badge(exchange, middleRoom(size)), heavy: stands(task) };
         return frame(hue, filled(face(exchange, Math.max(1, size - FRAME), height), height), size, parts);
       });
       row.forEach(({ agent: { task } }, i) => {
@@ -441,7 +441,7 @@ export class AgentWindow implements Component, Focusable {
     const { hue } = stateOf(this.#exchange);
     return frame(hue, filled(lines.slice(top, top + room), room), width, {
       title: `${named(agent.task)} ${bold(clean(agent.title).replace(/\s+/g, " "))}`,
-      end: `${badge(this.#exchange, width - visibleWidth(CROSS) - 1)} ${CROSS}`,
+      end: `${badge(this.#exchange, width - visibleWidth(CROSS) - 1 - BESIDE)} ${CROSS}`,
       foot: grey("Esc closes · ↑↓ scroll · ←→ other agents"),
       footEnd: grey(this.place),
       thumb: (line) => this.#scroll.thumb(line),

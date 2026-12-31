@@ -4,6 +4,7 @@ import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import type { AgentFacts } from "../src/crew.ts";
+import { setTerminalColors } from "../src/ui/colors.ts";
 import { AgentCards, AgentWindow, stateOf, titleLine } from "../src/ui/agents.ts";
 import type { Exchange, Turn } from "../src/ui/exchange.ts";
 
@@ -46,7 +47,7 @@ test("cards: beside each other where there is room, and a click opens the one un
 
   const wide = plain(cards.render(100));
   assert.equal(wide.length, 20, "the empty part takes the wheel, too");
-  assert.match(wide[0]!, /^╭─ c1 coder · b ─+ working ─╮ ╭─ c2 coder · b ─+ done ─╮/);
+  assert.match(wide[0]!, /^╭─ c1 coder · b ─+╮ ╭─ c2 coder · b ─+╮/);
   assert.match(wide[1]!, /^│ title of c1 +│ │ title of c2 +│/);
   assert.match(wide[2]!, /^│ +│ │ +│/);
   // The newest comes last, without the marks of Markdown. A long instruction takes four lines, however long it is.
@@ -54,10 +55,13 @@ test("cards: beside each other where there is room, and a click opens the one un
   assert.match(wide[6]!, /^│ [^│]*… +│ │ [^│]*… +│/);
   assert.match(wide[7]!, /^│ +│ │ ← Done\. 14 tests pass\. +│/);
   // All cards are of one height, whatever they hold.
-  assert.match(wide[15]!, /^╰─+╯ ╰─+╯/);
+  assert.match(wide[15]!, /^╰─+ working ─+╯ ╰─+ done ─+╯/);
   assert.deepEqual(wide.slice(17, 19).map((line) => line.trimEnd().replace(/ {2,}/g, "  ")), ["  Closed", "  c3 title of c3  done"]);
   for (const [x, y] of [[2, 1], [60, 0], [5, 18]] as const) click(x, y);
   assert.deepEqual(opened, ["c1", "c2", "c3"]);
+  // The line at the bottom belongs to its card, also where the state stands.
+  for (const word of ["working", "done"]) click(wide[15]!.indexOf(word), 15);
+  assert.deepEqual(opened.splice(3), ["c1", "c2"]);
   // The gap between two cards belongs to neither.
   assert.equal(click(wide[0]!.indexOf("╮") + 1, 0), undefined);
 
@@ -282,13 +286,49 @@ test("state: a finding that was repaired does not look as if it were still there
   // The tag fits the narrowest card.
   const cards = new AgentCards(() => {}, () => 20);
   cards.exchanges = [debuggerOf("report", "waiting")];
-  assert.match(plain(cards.render(42)).join("\n"), /d1.*repaired, not re-checked/);
-  const lines = plain(cards.render(36));
-  assert.match(lines.join("\n"), /d1.* not re-checked/);
-  assert.ok(lines.every((line) => visibleWidth(line) <= 36));
+  assert.match(plain(cards.render(42)).join("\n"), /╰─+ repaired, not re-checked ─+╯/);
   // The floating window keeps its cross.
   for (const width of [36, 38, 40, 60]) {
     const top = plain(new AgentWindow(debuggerOf("report", "waiting"), () => 20, {} as any).render(width))[0]!;
     assert.match(top, /not re-checked.*✕/, String(width));
+  }
+});
+
+test("badge: the state stands in the middle of the lower line of a card, at every width", (t) => {
+  t.after(() => setTerminalColors({} as any));
+  const [found, asks] = [{ ...REPORT, verdict: "attention", word: "found problems" } as Turn, [{ id: 1, tool: "bash", what: "x", reason: "made-up" }]];
+  const model = "a/a-model-with-a-long-name";
+  const all: Exchange[] = [
+    exchange("c1", "working", [], { model }),
+    exchange("c2", "working", [], { asks, model }),
+    exchange("c3", "report", [REPORT], { model }),
+    exchange("c4", "report", [found], { model }),
+    { ...exchange("c5", "report", [found], { model }), repair: "waiting" },
+    { ...exchange("c6", "report", [found], { model }), repair: "passed" },
+    ...(["silent", "stopped", "error", "user", "unreported"] as const).map((state, at) => exchange(`c${at + 7}`, state, [], { model })),
+  ];
+  for (const colors of [{}, { background: { r: 0, g: 0, b: 0 } }]) {
+    setTerminalColors(colors as any);
+    const pad = "background" in colors ? 2 : 0;
+    // From 86 columns on there are two beside each other; the scroll bar takes one column.
+    for (const width of [24, 31, 32, 33, 34, 35, 36, 42, 43, 60, 85, 86, 87, 110]) {
+      const cards = new AgentCards(() => {}, () => 20);
+      const size = width < 86 ? width - 1 : Math.floor((width - 2) / 2);
+      for (const shown of all) {
+        cards.exchanges = [shown, shown];
+        const lines = plain(cards.render(width));
+        const { word } = stateOf(shown);
+        const label = word === "repaired, not re-checked" && word.length + pad + 6 > size ? "not re-checked" : word;
+        const foot = lines.find((line) => line.startsWith("╰"))!.slice(0, size);
+        const [, left, said, right] = /^╰(─+) +(.*?) +(─+)╯$/.exec(foot) ?? [];
+        assert.equal(said, label, `${width}`);
+        assert.ok([0, 1].includes(right!.length - left!.length), `${width}: ${foot}`);
+        assert.equal(visibleWidth(foot), size);
+        // The upper line has the name and the model only, and cuts them no earlier than its end.
+        const head = lines[0]!.slice(0, size);
+        assert.ok(!head.includes(label));
+        if (size >= 47) assert.match(head, / coder · a-model-with-a-long-name ─+╮$/);
+      }
+    }
   }
 });
