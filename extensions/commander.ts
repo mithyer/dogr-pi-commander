@@ -13,6 +13,7 @@ import { holdsSpace } from "../src/claim.ts";
 import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, usualAgentDir } from "../src/conversation.ts";
 import { type AgentFacts, Crew, type Experienced, type News, type PlanMode, checksPlan, onlyReads } from "../src/crew.ts";
 import { FollowUp, MAX_WAKE_MINUTES, MAX_WAKE_STREAK, MIN_WAKE_MINUTES, formatTime } from "../src/followup.ts";
+import { type OpenQuestion, Reminders } from "../src/reminders.ts";
 import type { Undecided } from "../src/review.ts";
 import { overlap, within } from "../src/guard.ts";
 import { RENEWED_VAR, STOP_ALL, takeOver } from "../src/launch.ts";
@@ -310,16 +311,6 @@ export function remind(changes: Undecided[]): string {
   ].join(" ");
 }
 
-/** An agent that still waits for the commander to answer tool-call permissions or a report question. */
-export interface OpenQuestion {
-  /** The agent. */
-  agent: Pick<AgentFacts, "task" | "role">;
-  /** The tool-call question numbers still waiting for `agent_answer`, if any. */
-  asks?: number[];
-  /** Whether the agent rests on a report with the outcome `question`. */
-  report?: true;
-}
-
 /**
  * Writes the reminder when the commander ends its turn while agents still wait on unanswered questions.
  *
@@ -594,24 +585,10 @@ export default function commander(pi: ExtensionAPI): void {
   let mistake = "";
   /** The last thing that kept the watch from looking, so that it is shown once as well. */
   let trouble = "";
-  /** The coders whose change the model was told of and that it was not reminded of since. */
-  const toDecide = new Set<string>();
-  /** The agents whose report had the outcome `question` and that the model was not reminded of since. */
-  const toAnswer = new Set<string>();
-  /** The tool-call questions (`task:number`) that the model was told of and not reminded of since. */
-  const toReply = new Set<string>();
-  /** Questions already tracked when the commander opened `ask_user`, held until the user replies so the open form is not interrupted. */
-  const waitingUser = new Set<string>();
+  /** What the model was told and did not deal with yet. */
+  const reminders = new Reminders();
   /** The tasks of other commanders beside which the user let this one work, by `Neighbor.key`. Only in memory: a new one asks again. */
   const beside = new Set<string>();
-  /** Whether the model failed in the last run, so that it could not decide anything. */
-  let unanswered = false;
-  /** Whether the user stopped everything. Until they write again no news starts a turn, or the work would go on by itself. */
-  let halted = false;
-  /** Whether an `ask_user` form waits for the user's answer, so an active goal does not nag while waiting. */
-  let formOpen = false;
-  /** Whether the commander was already reminded once about its open goals during the current idle spell. */
-  let goalReminded = false;
 
   /** The file with the settings of the user. */
   const file = settingsFile(process.env);
@@ -1457,9 +1434,6 @@ export default function commander(pi: ExtensionAPI): void {
     return { scope, crew, trees: new Worktrees(scope, process.env), followup, threads };
   };
 
-  /** What the model has to deal with in the present run: a question of an agent as `task:number`, everything else as "other". */
-  let errands: string[] = [];
-
   /** Gives the space and its agents. A try that failed is forgotten, so that the next call tries again. */
   // TEST:extension.test.ts[opened later]
   const parts = (): Promise<Parts> => {
@@ -1562,10 +1536,7 @@ export default function commander(pi: ExtensionAPI): void {
     for (const { shows } of news.filter(({ free }) => free || !wake)) ctx.ui.notify(shows, "info");
     if (!wake) for (const line of lost) ctx.ui.notify(line, "info");
     const said = [...lost, ...news.map(({ text }) => text)];
-    if (said.length && wake) {
-      goalReminded = false;
-      errands.push("other");
-    }
+    if (said.length && wake) reminders.busy();
     return said.length ? `[note of dgrm, not a message of the user] ${said.join(" ")}` : "";
   };
 
@@ -1584,7 +1555,6 @@ export default function commander(pi: ExtensionAPI): void {
       if (mistake !== (error as Error).message) ctx.ui.notify((mistake = (error as Error).message), "error");
     }
     const batch = crew.news(minutes);
-    if (wake && batch.length) goalReminded = false;
     // An agent that came to rest gave back its locks, so this look does not wait for its time.
     if (batch.length) locksLooked = 0;
     // What the locks bring goes along with the first message: a second one would come only after the turn that the first one starts.
@@ -1602,14 +1572,8 @@ export default function commander(pi: ExtensionAPI): void {
       return text;
     };
     for (const news of batch) {
-      // Only what starts work is reminded of: opening a commander must not cost by itself.
-      if (wake && news.undecided) toDecide.add(news.agent.task);
-      if (wake && news.outcome === "question") toAnswer.add(news.agent.task);
-      if (wake && news.questions) {
-        for (const id of news.questions) toReply.add(`${news.agent.task}:${id}`);
-      }
+      if (wake) reminders.told(news);
       const { agent, outcome, late, questions } = news;
-      if (wake) errands.push(...(questions?.map((question) => `${agent.task}:${question}`) ?? ["other"]));
       // Others read these details, too (Collie), and know one question.
       const question = questions?.[0];
       // The content is written for the model; the window of the commander words these facts for the user.
@@ -1632,8 +1596,7 @@ export default function commander(pi: ExtensionAPI): void {
         ctx.ui.notify(`${MAX_WAKE_STREAK} automatic wake-ups ran without a message from you. The next ones wait until you write.`, "info");
       }
       if (due) {
-        goalReminded = false;
-        errands.push("other");
+        reminders.busy();
         // Those that are due at the same time are told together: they cost one turn.
         const reasons = [due, ...(due.more ?? [])].map((each) => wakeText(each, threads));
         const said = reasons.length === 1 ? `Your scheduled wake-up is due: ${reasons[0]}` : `${reasons.length} of your scheduled wake-ups are due: ${reasons.join(" | ")}`;
@@ -1662,12 +1625,7 @@ export default function commander(pi: ExtensionAPI): void {
   pi.on("session_start", async (event, ctx) => {
     clearInterval(timer);
     passing = { commands: [], folders: [], programs: [] };
-    toDecide.clear();
-    toAnswer.clear();
-    toReply.clear();
-    waitingUser.clear();
-    formOpen = hasOpenForm(ctx.sessionManager?.getBranch?.() ?? []);
-    goalReminded = false;
+    reminders.begin(hasOpenForm(ctx.sessionManager?.getBranch?.() ?? []));
     /** The name of the space, once it was looked at for the first time. */
     let name: string | undefined;
     /** Whether a look is under way; opening a space can take longer than the time between two looks. */
@@ -1709,7 +1667,7 @@ export default function commander(pi: ExtensionAPI): void {
           name = found;
           nameSpace(process.env, scope.key, found);
         } else {
-          look(name, all, ctx, !halted);
+          look(name, all, ctx, !reminders.halted);
         }
         trouble = "";
       } catch (error) {
@@ -1732,13 +1690,7 @@ export default function commander(pi: ExtensionAPI): void {
   pi.registerCommand(STOP_ALL, {
     description: "Interrupts the commander and all of its agents",
     handler: async (_args, ctx) => {
-      halted = true;
-      formOpen = false;
-      goalReminded = false;
-      toDecide.clear();
-      toAnswer.clear();
-      toReply.clear();
-      waitingUser.clear();
+      reminders.stop();
       // First the commander, so that it cannot start another agent behind this.
       ctx.abort();
       await ctx.waitForIdle();
@@ -1760,12 +1712,7 @@ export default function commander(pi: ExtensionAPI): void {
 
   pi.on("input", async (event) => {
     if (event.source === "extension") return;
-    halted = false;
-    formOpen = false;
-    goalReminded = false;
-    errands.push("other");
-    // The user replied (or submitted the open form), so questions held for that form can be checked again on the next settle.
-    waitingUser.clear();
+    reminders.wrote();
     // Answers that the window sent without the user do not say that the user looked at anything.
     if (isAlone(event.text)) return;
     userSpoke = Date.now();
@@ -1789,75 +1736,27 @@ export default function commander(pi: ExtensionAPI): void {
   });
 
   pi.on("agent_end", async (event) => {
-    unanswered = failureOf(event.messages) !== undefined;
+    reminders.ran(failureOf(event.messages) !== undefined);
   });
 
   // A turn that ends without deciding about a change, answering an agent's question, or acting on an active goal gets one reminder.
-  // Questions held in `waitingUser` stay quiet while an `ask_user` form is open, and are checked again after the user replies.
+  // Questions the reminders hold for the user stay quiet while an `ask_user` form is open, and are checked again after the user replies.
   // TEST:extension.test.ts[reminder, question reminder, goal_status]
   pi.on("agent_settled", async (event) => {
-    errands = [];
     answering = 0;
-    if (unanswered || event.aborted) return;
-    if (toDecide.size || toAnswer.size || toReply.size) {
-      const { crew } = await parts();
-      const open = [...toDecide].flatMap((id) => {
-        try {
-          // While the coder works on there is nothing to decide yet; its next rest says so again.
-          return crew.report(id).agent.state === "working" ? [] : (crew.undecided(id) ?? []);
-        } catch {
-          // A task that cannot be read is told by the watch already.
-          return [];
-        }
-      });
-      toDecide.clear();
-
-      const openAsk: OpenQuestion[] = [];
-      /** Pending tool-call question numbers grouped by task, excluding those held while an `ask_user` form waits. */
-      const byTask = new Map<string, number[]>();
-      for (const entry of [...toReply]) {
-        if (waitingUser.has(entry)) continue;
-        toReply.delete(entry);
-        const colon = entry.lastIndexOf(":");
-        const id = entry.slice(0, colon);
-        const num = Number(entry.slice(colon + 1));
-        byTask.set(id, [...(byTask.get(id) ?? []), num]);
-      }
-      for (const [id, nums] of byTask) {
-        try {
-          const { agent } = crew.report(id);
-          const still = crew.unansweredAsks(id).filter((num) => nums.includes(num));
-          if (still.length) openAsk.push({ agent, asks: still });
-        } catch {
-          // A task that cannot be read is told by the watch already.
-        }
-      }
-      const askedTasks = new Set(openAsk.map(({ agent }) => agent.task));
-      for (const id of [...toAnswer]) {
-        if (waitingUser.has(id)) continue;
-        toAnswer.delete(id);
-        if (askedTasks.has(id)) continue;
-        try {
-          const { agent } = crew.report(id);
-          if (agent.state === "report" && agent.outcome === "question") openAsk.push({ agent, report: true });
-        } catch {
-          // A task that cannot be read is told by the watch already.
-        }
-      }
-
-      if (open.length || openAsk.length) {
-        errands.push("other");
-        const content = [
-          ...(open.length ? [remind(open)] : []),
-          ...(openAsk.length ? [remindQuestions(openAsk)] : []),
-        ].join("\n\n");
+    if (!reminders.settled(event.aborted)) return;
+    if (reminders.any) {
+      const { changes, questions } = reminders.take((await parts()).crew);
+      if (changes.length || questions.length) {
+        reminders.remind();
+        const content = [...(changes.length ? [remind(changes)] : []), ...(questions.length ? [remindQuestions(questions)] : [])].join("\n\n");
         pi.sendMessage({ customType: "agent-news", content, display: true }, { triggerTurn: true });
         return;
       }
     }
 
     // One-shot check for an active multi-step goal left idle with no working agent, open form, or scheduled wake-up.
-    if (halted || formOpen || goalReminded || !opened) return;
+    if (!reminders.goalDue || !opened) return;
     let current: Parts;
     try {
       current = await opened;
@@ -1869,8 +1768,7 @@ export default function commander(pi: ExtensionAPI): void {
     const open = threads.open.filter((each) => !threads.waitsFor(each).length && !onlyWaits(each));
     if (!open.length || followup.scheduled.length) return;
     if (crew.list().some((agent) => agent.state === "working")) return;
-    goalReminded = true;
-    errands.push("other");
+    reminders.remindGoal();
     pi.sendMessage({ customType: "agent-news", content: open.length === 1 ? remindGoal(open[0]!.goal) : remindThreads(open), display: true }, { triggerTurn: true });
   });
 
@@ -2398,7 +2296,7 @@ export default function commander(pi: ExtensionAPI): void {
       gotLocks(parts, meant, needed);
       await claimPlace(parts, meant, agent);
       wentOn();
-      goalReminded = false;
+      reminders.moved();
       const where = git ? `on branch ${git.branch ?? "(none)"}` : "in a folder without git, so there will be no commit";
       const skipped = wanted.filter((choice) => !models.includes(choice)).map(({ model }) => model);
       return [
@@ -3014,10 +2912,9 @@ export default function commander(pi: ExtensionAPI): void {
       const { held: has, dropped } = await orWait(parts, meant, needed, () => crew.send(params.task, params.instruction, more), params.task);
       gotLocks(parts, meant, has.filter((lock) => !before.includes(lock)));
       if (joins) await claimPlace(parts, meant, agent);
-      toAnswer.delete(params.task);
-      waitingUser.delete(params.task);
+      reminders.answered(params.task);
       wentOn();
-      goalReminded = false;
+      reminders.moved();
       const goes = models ? ` The user set other models meanwhile: from this instruction on it uses ${models.models[0]!.model}.` : "";
       const reads = [...lockLine(has), ...lostLine(dropped), ...modeLine(plan)].map((line) => ` ${line}`).join("");
       return `Sent to ${params.task}.${others && "stays" in others ? ` ${others.stays}` : goes}${reads} End your turn now; you are woken when it needs you.`;
@@ -3101,7 +2998,7 @@ export default function commander(pi: ExtensionAPI): void {
       gotLocks(parts, meant, needed);
       await claimPlace(parts, meant, now);
       wentOn();
-      goalReminded = false;
+      reminders.moved();
       const git = await scope.folderFacts(folder);
       return [
         `Opened ${role} ${now.task} again in terminal ${now.terminal} with ${now.model}, in ${folder}${git ? `, on branch ${git.branch ?? "(none)"}` : ""}.`,
@@ -3147,16 +3044,12 @@ export default function commander(pi: ExtensionAPI): void {
         }
       }
       const left = crew.answer(params.task, params.question, params.allow, params.allow ? undefined : params.reason, row);
-      toReply.delete(`${params.task}:${params.question}`);
-      waitingUser.delete(`${params.task}:${params.question}`);
+      // When the model was woken for questions of this agent alone the turn ends with the last one. A closing sentence for each one only costs.
+      // TEST:extension.test.ts[agent_answer]
+      const last = reminders.replied(agent.task, params.question, left.length);
       const covers = row ? ", and further calls like it until your next instruction" : further ? ", but only this call: the question has no `repeat`" : "";
       const next = left.length ? `It still waits for your answer to question ${left.join(", ")}.` : "End your turn now unless something else needs you.";
       const text = `${params.allow ? "Allowed" : "Refused"}${covers}. ${next}`;
-      // When the model was woken for questions of this agent alone the turn ends with the last one. A closing sentence for each one only costs.
-      // TEST:extension.test.ts[agent_answer]
-      const last = !left.length && errands.length > 0 && errands.every((each) => each.startsWith(`${agent.task}:`));
-      // When the run goes on all the same, another call beside this one keeps it going, so the next answer must not end it.
-      if (last) errands.push("other");
       return { text, last };
     },
     ["reason", "further"],
@@ -3177,8 +3070,7 @@ export default function commander(pi: ExtensionAPI): void {
         return `${params.task} is being interrupted.`;
       }
       await crew.end(params.task);
-      toAnswer.delete(params.task);
-      waitingUser.delete(params.task);
+      reminders.answered(params.task);
       return `${params.task} is closed.`;
     },
   );
@@ -3304,10 +3196,7 @@ export default function commander(pi: ExtensionAPI): void {
     async (_parts, params, ctx) => {
       if (!ctx.hasUI) throw new Error("Nobody sees a form here. Write the question into your answer.");
       checkQuestions(params.questions);
-      formOpen = true;
-      // Hold reminders for currently tracked agent questions until the user submits this form.
-      for (const id of toAnswer) waitingUser.add(id);
-      for (const entry of toReply) waitingUser.add(entry);
+      reminders.asked();
       const text = "The form is open. The answers come as a message of the user; until then nothing is agreed.";
       // The window takes the questions from here, also when it shows the conversation again after a restart.
       return { text, last: true, details: { questions: params.questions } };
@@ -3339,7 +3228,7 @@ export default function commander(pi: ExtensionAPI): void {
       }
       const res = followup.schedule(params.minutes, params.reason, Date.now(), own);
       if (!res.ok) return res.refusal;
-      goalReminded = false;
+      reminders.moved();
       const when = formatTime(res.wake.at);
       ctx.ui.notify(`Will resume automatically at ${when}: ${res.wake.reason}`, "info");
       return `Scheduled a wake-up ${own ? `for ${own} ` : ""}at ${when} (in ${params.minutes} min): ${res.wake.reason}. End your turn now; you are woken when the time arrives.`;
@@ -3377,7 +3266,7 @@ export default function commander(pi: ExtensionAPI): void {
     },
     async (parts, params, ctx) => {
       const { followup, threads, crew } = parts;
-      goalReminded = false;
+      reminders.moved();
       const named = namedThread(params.thread);
       // Models fill in what they leave out with nothing.
       const after = ((params.after ?? []) as string[]).flatMap((id) => namedThread(id) ?? []);
