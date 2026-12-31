@@ -181,9 +181,10 @@ back to the other. A debugger also gets another model than the author of the wor
 uses the model of the commander. A debugger with only some of its places set is not started. A model that you did not set for the role
 is used only after you agreed.
 
-When none of the commander's own models answers, it tries all of them again after 1, 3 and 10 minutes, and then waits for a message from
-you. After the commander went on with another of its models, your next message goes to the model from before again. `dgrm` starts with
-its first model, also when it goes on with a conversation, unless you name a model or pick a session with `--session` or `--continue`.
+When none of the commander's own models answers, it tries all of them again after 1, 3 and 10 minutes, then every 30 minutes for up
+to 24 hours, and after that waits for a message from you. A message from you ends the waiting at any time. After the commander went on
+with another of its models, your next message goes to the model from before again. `dgrm` starts with its first model, also when it goes
+on with a conversation, unless you name a model or pick a session with `--session` or `--continue`.
 
 The limits are on the page **Limits**, each with a `?` that explains it. Only your clicks and keys change these settings: the commander
 has no tool for it. All commanders of a computer share them, except for the choice of a preset.

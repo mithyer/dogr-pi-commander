@@ -745,7 +745,9 @@ the reason. A debugger begins every instruction with its preferred model, so it 
 applies these rules, not the model.
 
 The commander has a list of its own (`src/recovery.ts`). Nobody watches over it, so after its last model it also waits and tries again,
-after 1, 3 and 10 minutes, and then stops until the user writes. A message of the user ends the waiting at any time.
+after 1, 3 and 10 minutes, and then every 30 minutes for up to 24 hours (owner's decision of 2026-12-31), so that an outage over night does
+not stop the work for good. Only then it stops until the user writes. The slow tries are told once when they begin and once when they are
+given up, not each time. A message of the user ends the waiting at any time. A run that news of an agent starts in between counts as a try.
 
 A message of the user that starts a run goes to the model from before the switch again (the owner's decision), so the commander does not
 stay on a weaker model once the preferred one is back. While that one is still away, each such message costs one more failure and the
