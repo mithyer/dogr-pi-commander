@@ -69,6 +69,10 @@ export interface Resume {
    * because pi ended before it said anything. Gets what pi said about it, and what the user typed.
    */
   without?(why: string, draft: string): void;
+  /** Told once, when pi has answered for the first time: this version works. */
+  works?(): void;
+  /** Told when pi ended by itself with an error before it answered anything, and no start without the user's extensions follows. */
+  unstarted?(): void;
   /** Why the extensions of the user were left out this time. */
   failure?: string;
 }
@@ -545,6 +549,7 @@ export function runUi(
         if (numbers) counting = false;
         askNumbers();
         if (record.type === "response") {
+          if (!heard) resume?.works?.();
           heard = true;
           if (numbers || forSettings(record) || forCommands(record)) {
             // Done there.
@@ -614,7 +619,10 @@ export function runUi(
       const result = code ?? 128 + (signal ? constants.signals[signal] : 0);
       // A plugin that does not load ends pi, and without a commander there is no window to switch it off in.
       if (!ending && result !== 0 && !heard && resume?.without) resume.without(clean(said), screen.draft);
-      else if (!ending && result !== 0 && said) process.stderr.write(`${clean(said)}\n`);
+      else if (!ending && result !== 0) {
+        if (said) process.stderr.write(`${clean(said)}\n`);
+        if (!heard) resume?.unstarted?.();
+      }
       resolve(result);
     });
 

@@ -4,6 +4,7 @@ import { execFile, spawn, spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
+import { join } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findBridge, isAntigravity } from "../src/antigravity.ts";
 import { CHOOSE_VAR, RETENTION_VAR } from "../src/cache.ts";
@@ -30,7 +31,7 @@ import { openScope } from "../src/scope.ts";
 import { tasksPlace } from "../src/tasks.ts";
 import type { Resume, runUi } from "../src/ui/run.ts";
 import { installNewest, newerPublished, update } from "../src/update.ts";
-import { newerInstalled, removeUnused, startProgram, useVersion } from "../src/version.ts";
+import { VERSION, newerInstalled, noteWorks, removeUnused, startProgram, useVersion, versionBefore } from "../src/version.ts";
 
 /** Holds what pi said when it did not start with the extensions of the user, for the start without them. */
 const FAILURE_VAR = "DOGR_COMMANDER_PLUGIN_FAILURE";
@@ -194,7 +195,11 @@ async function main(extra: string[]): Promise<number> {
   const added: NodeJS.ProcessEnv = {};
   let status: number;
   try {
-    removeUnused(processRuns);
+    // The older versions stay until pi has answered: when this one does not start, they are all that is left to work with.
+    const works = () => {
+      noteWorks();
+      removeUnused(processRuns);
+    };
     const file = conversationFile(process.env, scope.key);
     const handover = handoverFile(process.env, scope.key);
     const left = takeHandover(handover);
@@ -214,6 +219,11 @@ async function main(extra: string[]): Promise<number> {
       renew: (draft) => {
         leaveHandover(handover, draft);
         renewing = true;
+      },
+      works,
+      unstarted: () => {
+        const before = versionBefore();
+        if (before) process.stderr.write(`dgrm ${VERSION} did not start. The version before is still there: ${join(before, "bin", "dgrm.js")}\n`);
       },
       failure,
       ...(bridge || plugins.length
@@ -238,6 +248,8 @@ async function main(extra: string[]): Promise<number> {
       ...(process.env[RETENTION_VAR] ? {} : { [RETENTION_VAR]: "long", [CHOOSE_VAR]: "1" }),
     };
     status = await run(program, args, env, undefined, resume, tasks, folder ? { folder, token: mine.token } : undefined);
+    // Without the window nobody sees the first answer.
+    if (run === runPi && status === 0) works();
   } finally {
     leave();
     await releaseSpace(scope.claimDoc(), mine.token).catch((error: Error) => {

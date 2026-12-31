@@ -149,8 +149,9 @@ test("renew: the newer version goes on in the same terminal, with the conversati
   assert.ok(!before.args.includes("--session"));
   assert.equal(after.args[after.args.indexOf("--session") + 1], join(r.dir, "session-1.jsonl"));
   assert.equal(after.args[after.args.indexOf("--thinking") + 1], "low");
-  // Nobody uses the older ones any more.
-  assert.deepEqual(readdirSync(home).sort(), ["0.3.0", "current"]);
+  // Nobody uses the older ones any more. The last one that worked stays, and not the damaged one after it.
+  await until(() => !existsSync(join(home, "0.2.1")), "the damaged one goes", text);
+  assert.deepEqual(readdirSync(home).sort(), ["0.2.0", "0.3.0", "current"]);
 
   child.stdin.write("\x03\x04");
   assert.equal(await ended, 0, text());
@@ -181,11 +182,27 @@ test("published: the button installs the newest version and goes on with it in t
   await until(() => text().includes("Installing dgrm 0.3.0..."), "it is installed", text);
   await until(() => text().includes("dgrm 0.3.0 · first"), "the newer version runs", text);
   assert.equal(holder().pid, pid, "it is the same process");
-  assert.deepEqual(readdirSync(home).sort(), ["0.3.0", "current"]);
+  assert.deepEqual(readdirSync(home).sort(), ["0.2.0", "0.3.0", "current"], "the one before stays");
   assert.deepEqual(readdirSync(join(r.dir, "own-bin")), ["dgrm"]);
   // The text that was not sent came along, so the first key only empties the box.
   child.stdin.write("\x03\x04");
   assert.equal(await ended, 0, text());
+});
+
+test("unstarted: when the pi of a newer version ends at once, the older versions are still there and the last one is named", async (t) => {
+  const { home, use } = install(t, ["0.1.0", "0.2.0", "0.3.0"]);
+  use("0.2.0");
+  const { child, ended, text, back, holder } = start(t, home, [], () => ({ FAKE_BROKEN: join(realpathSync(home), "0.3.0/extensions/commander.ts") }));
+  await until(() => text().includes("dgrm 0.2.0 · first"), "the older version runs", text);
+  use("0.3.0");
+  await back();
+  await until(() => text().includes("dgrm 0.3.0 is installed."), "the update is seen", text);
+  child.stdin.write("\x12");
+  assert.equal(await ended, 1, text());
+  assert.match(text(), /made-up failure/);
+  assert.ok(text().includes(`The version before is still there: ${join(realpathSync(home), "0.2.0/bin/dgrm.js")}`), text().slice(-600));
+  assert.ok(existsSync(join(home, "0.2.0/bin/dgrm.js")));
+  assert.equal(holder() ?? null, null);
 });
 
 test("plugins: a broken one does not keep the commander from starting, and the window says so", async (t) => {

@@ -14,6 +14,9 @@ const CURRENT = "current";
 /** The folder inside a version with one file for each process that uses it: named after its id, with the time as the content. */
 const USERS = "users";
 
+/** The file inside a version whose commander has answered once. Only such a version is worth going back to. */
+const WORKED = "worked";
+
 /**
  * Reads the version of a copy of this program.
  *
@@ -115,7 +118,41 @@ export function useVersion(root = ROOT): () => void {
 export const forgetUser = (pid: number, root = ROOT): void => rmSync(join(root, USERS, String(pid)), { force: true });
 
 /**
- * Removes the versions that are older than the installed one and that nobody uses any more.
+ * Finds the version to go back to: the newest older one whose commander has answered once. Versions up to 0.9.48 did not note that, so
+ * without such a note it is the newest older one.
+ *
+ * @param than - the version it has to be older than
+ * @param home - the folder with every version
+ * @returns the folder of that version, or undefined when there is none
+ */
+// TEST:version.test.ts[versionBefore]
+export function versionBefore(than = VERSION, home = dirname(ROOT)): string | undefined {
+  if (!existsSync(join(home, CURRENT))) return undefined;
+  // install.sh adds a number when the same version is installed beside one that is in use.
+  const again = (name: string) => Number(name.split("-")[1] ?? 1);
+  const older = readdirSync(home)
+    .filter((name) => isNewer(than, name))
+    .sort((one, other) => (isNewer(one, other) ? -1 : isNewer(other, one) ? 1 : again(other) - again(one)));
+  const found = older.find((name) => existsSync(join(home, name, WORKED))) ?? older[0];
+  return found && join(home, found);
+}
+
+/**
+ * Notes that the commander of the running version has answered, see {@link versionBefore}.
+ *
+ * @param root - the folder of the running version
+ */
+// TEST:version.test.ts[versionBefore]
+export function noteWorks(root = ROOT): void {
+  try {
+    if (existsSync(join(dirname(root), CURRENT))) writeFileSync(join(root, WORKED), "");
+  } catch {
+    // Then the newest older version is the one to go back to.
+  }
+}
+
+/**
+ * Removes the versions that are older than the installed one and that nobody uses any more. The one to go back to always stays.
  *
  * @param runs - tells whether a process that ran at a time still runs
  * @param root - the folder of the running version
@@ -126,9 +163,10 @@ export function removeUnused(runs: (pid: number, since: number) => boolean, root
   const installed = versionOf(join(home, CURRENT));
   if (!installed) return;
   try {
+    const before = versionBefore(installed, home);
     for (const version of readdirSync(home)) {
       // A newer one than the installed one is just being put there.
-      if (!isNewer(installed, version)) continue;
+      if (!isNewer(installed, version) || join(home, version) === before) continue;
       const users = join(home, version, USERS);
       const inUse = (existsSync(users) ? readdirSync(users) : []).some((pid) => runs(Number(pid), Number(readFileSync(join(users, pid), "utf8"))));
       if (!inUse) rmSync(join(home, version), { recursive: true, force: true });

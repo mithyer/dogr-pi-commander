@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { VERSION, installedIn, isNewer, newerInstalled, removeUnused, startProgram, useVersion, versionOf } from "../src/version.ts";
+import { VERSION, installedIn, isNewer, newerInstalled, noteWorks, removeUnused, startProgram, useVersion, versionBefore, versionOf } from "../src/version.ts";
 
 /** Makes a folder with these versions, as install.sh lays them out, and points `current` at one of them. */
 function installation(t: TestContext, versions: string[], current?: string) {
@@ -55,8 +55,22 @@ test("startProgram: goes through current where there is one", (t) => {
   assert.deepEqual([installedIn(join(home, "0.2.0")), installedIn(join(alone, "0.2.0"))], [home, undefined]);
 });
 
-test("removeUnused: an older version goes once no process uses it, a newer one stays", (t) => {
-  const home = installation(t, ["0.1.9", "0.2.0", "0.3.0", "0.4.0"], "0.3.0");
+test("versionBefore: the newest older one that worked, and without a note the newest older one", (t) => {
+  const home = installation(t, ["0.9.9", "0.10.0", "0.10.0-2", "0.10.0-10", "0.11.0", "0.12.0"], "0.11.0");
+  assert.equal(versionBefore("0.11.0", home), join(home, "0.10.0-10"));
+  noteWorks(join(home, "0.9.9"));
+  noteWorks(join(home, "0.11.0"));
+  assert.equal(versionBefore("0.11.0", home), join(home, "0.9.9"));
+  assert.equal(versionBefore("0.9.9", home), undefined);
+  const alone = installation(t, ["0.1.0", "0.2.0"]);
+  noteWorks(join(alone, "0.1.0"));
+  assert.ok(!existsSync(join(alone, "0.1.0", "worked")));
+  assert.equal(versionBefore("0.2.0", alone), undefined);
+});
+
+test("removeUnused: an older version goes once no process uses it, a newer one and the one before stay", (t) => {
+  const home = installation(t, ["0.1.8", "0.1.9", "0.2.0", "0.3.0", "0.4.0"], "0.3.0");
+  noteWorks(join(home, "0.1.8"));
   writeFileSync(join(home, "notes"), "mine");
   const leave = useVersion(join(home, "0.2.0"));
   // A process that ended without taking its note back, as after a crash.
@@ -65,11 +79,11 @@ test("removeUnused: an older version goes once no process uses it, a newer one s
   const asked: number[][] = [];
   const runs = (pid: number, since: number) => (asked.push([pid, since]), pid === process.pid);
   removeUnused(runs, join(home, "0.3.0"));
-  assert.deepEqual(readdirSync(home).sort(), ["0.2.0", "0.3.0", "0.4.0", "current", "notes"]);
+  assert.deepEqual(readdirSync(home).sort(), ["0.1.8", "0.2.0", "0.3.0", "0.4.0", "current", "notes"]);
   assert.deepEqual(asked[0], [1, 5]);
   leave();
   removeUnused(runs, join(home, "0.3.0"));
-  assert.deepEqual(readdirSync(home).sort(), ["0.3.0", "0.4.0", "current", "notes"]);
+  assert.deepEqual(readdirSync(home).sort(), ["0.1.8", "0.3.0", "0.4.0", "current", "notes"]);
 });
 
 test("useVersion: a copy of the repository gets no notes and loses nothing", (t) => {
