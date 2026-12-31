@@ -717,6 +717,11 @@ level directly (or `none` to clear it). On disk (`~/.config/dogr-pi-commander/se
 kept and managed automatically under the hood—reusing matching entries and pruning unused ones—so older `dgrm` versions running beside
 this one keep reading the same file.
 
+Several processes change that file: the window and the commander of every space. Each change reads the file, changes it and puts it back, so
+it holds `settings.json.lock` meanwhile (created with `wx`, with the process id and the time). A change waits up to one second for another
+one and then fails with a message instead of overwriting it. A lock whose process is gone is taken over. An older `dgrm` does not know the
+lock, so it protects only between versions that have it.
+
 | Point | Rule |
 |---|---|
 | Direct pick | Clicking a role place searches every model pi offers, then chooses `default` or a thinking level (`off`..`max`); Escape from levels returns to the model list. When the place already has a model, that model stands first so Enter jumps straight to changing its level, followed by `none` to clear it. |

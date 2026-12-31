@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
-import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync } from "node:fs";
+import { spawn, spawnSync } from "node:child_process";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
+import { dirname, join } from "node:path";
 import { test } from "node:test";
 import { debuggerIncomplete, isModelName, labelOf, letsThrough, orderFor, readSettings, settingsFile, settingsText, writeSettings } from "../src/roles.ts";
 
@@ -193,6 +194,66 @@ test("write: another writer's temporary file does not get in the way", (t) => {
   mkdirSync(`${file}.new`, { recursive: true });
   writeSettings(file, { limits: { agents: 2 } });
   assert.equal(readSettings(file).limits.agents, 2);
+});
+
+/** Starts processes that each switch on a hundred plugins of their own, all at the same time, and waits for their end. */
+async function writers(file: string, names: string[]): Promise<void> {
+  const from = JSON.stringify(new URL("../src/roles.ts", import.meta.url).href);
+  const begin = Date.now() + 1_000;
+  await Promise.all(
+    names.map(async (name) => {
+      const code = `import { writeSettings } from ${from};
+        while (Date.now() < ${begin});
+        for (let at = 0; at < 100; at++) writeSettings(${JSON.stringify(file)}, { plugins: { ["npm:${name}-" + at]: { agents: true } } });`;
+      const child = spawn(process.execPath, ["--input-type=module", "-e", code], { stdio: ["ignore", "ignore", "pipe"] });
+      let errors = "";
+      child.stderr.on("data", (part) => (errors += part));
+      const status = await new Promise((done) => child.on("close", done));
+      assert.equal(status, 0, errors);
+    }),
+  );
+}
+
+test("lock: two processes that write at the same time lose nothing", async (t) => {
+  const file = place(t);
+  await writers(file, ["one", "two"]);
+  assert.equal(Object.keys(readSettings(file).plugins).length, 200);
+  assert.deepEqual(readdirSync(dirname(file)), ["settings.json"]);
+});
+
+test("lock: one that a dead process left is taken over, also by two at the same time", async (t) => {
+  const file = place(t);
+  const lock = `${file}.lock`;
+  mkdirSync(dirname(file));
+  const { pid } = spawnSync(process.execPath, ["-e", ""]);
+  writeFileSync(lock, JSON.stringify({ pid, at: Date.now() }));
+  await writers(file, ["one", "two"]);
+  assert.equal(Object.keys(readSettings(file).plugins).length, 200);
+  // The process died before it wrote its name into the lock.
+  writeFileSync(lock, "");
+  utimesSync(lock, new Date(Date.now() - 60_000), new Date(Date.now() - 60_000));
+  writeSettings(file, { limits: { agents: 2 } });
+  // The id belongs to a later process by now.
+  writeFileSync(lock, JSON.stringify({ pid: process.pid, at: Date.now() - 7 * 86_400_000 }));
+  writeSettings(file, { limits: { rounds: 2 } });
+  assert.deepEqual(readSettings(file).limits, { agents: 2, rounds: 2, minutes: 30 });
+  assert.deepEqual(readdirSync(dirname(file)), ["settings.json"]);
+});
+
+test("lock: while another process holds it nothing is written, and a refused change leaves none behind", (t) => {
+  const file = place(t);
+  writeSettings(file, { limits: { agents: 2 } });
+  const held = JSON.stringify({ pid: process.ppid, at: Date.now() });
+  writeFileSync(`${file}.lock`, held);
+  const begin = Date.now();
+  assert.throws(() => writeSettings(file, { limits: { agents: 1 } }), /another dgrm is changing the settings/i);
+  const waited = Date.now() - begin;
+  assert.ok(waited >= 900 && waited < 5_000, `${waited} ms`);
+  assert.equal(readSettings(file).limits.agents, 2);
+  assert.equal(readFileSync(`${file}.lock`, "utf8"), held, "the lock of the other one stays");
+  rmSync(`${file}.lock`);
+  assert.throws(() => writeSettings(file, { limits: { agents: -1 } }));
+  assert.deepEqual(readdirSync(dirname(file)), ["settings.json"]);
 });
 
 test("template: changed, renamed, refused twice and removed only when unused", (t) => {
