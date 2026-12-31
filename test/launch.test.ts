@@ -3,7 +3,7 @@ import { mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { NEWEST_PI, agentCommand, handOver, isSupportedPi, piArguments, takeOver, untestedPi, withPreferred } from "../src/launch.ts";
+import { NEWEST_PI, agentCommand, handOver, isSupportedPi, piArguments, takeOver, toldUntested, untestedPi, withPreferred } from "../src/launch.ts";
 
 test("piArguments: the fixed options are always there", () => {
   // Nothing of the project or of the user's own additions reaches the commander: no trust question, no settings, no added prompts.
@@ -30,16 +30,19 @@ test("isSupportedPi: compares numbers, not texts", () => {
   for (const version of ["1.10.9", "1.9.0", "0.99.0", "", "what"]) assert.equal(isSupportedPi(version), false, version);
 });
 
-test("untestedPi: a pi that is newer than the tested ones is named once", (t) => {
+test("untestedPi: a pi that is newer than the tested ones is named until the user was told", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "dgrm-launch-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
   const place = join(dir, "space");
   assert.equal(untestedPi(NEWEST_PI, place), undefined);
   assert.equal(untestedPi("what", place), undefined);
   assert.equal(untestedPi("99.0.0\n", place), "99.0.0");
+  assert.equal(untestedPi("99.0.0\n", place), "99.0.0", "a start that failed told nobody");
+  toldUntested("99.0.0", place);
   assert.equal(untestedPi("99.0.0\n", place), undefined);
   assert.equal(untestedPi("99.0.1", place), "99.0.1");
   // A folder that cannot be written only means that it is said again.
+  toldUntested("99.0.0", "/dev/null/none");
   assert.equal(untestedPi("99.0.0", "/dev/null/none"), "99.0.0");
   // The tests run with this one.
   const { devDependencies } = JSON.parse(readFileSync(new URL("../package.json", import.meta.url), "utf8"));

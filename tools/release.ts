@@ -11,6 +11,7 @@ import { type SpawnSyncOptions, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { pathToFileURL } from "node:url";
 import { NEWEST_PI } from "../src/launch.ts";
 import { newestTag } from "../src/update.ts";
 import { isNewer } from "../src/version.ts";
@@ -109,7 +110,7 @@ function tryOut(root: string, dir: string, { commit, version }: Checked, env: No
   step("A clean installation");
   const [archive, home, bin] = [join(dir, "dgrm.tar.gz"), join(dir, "program"), join(dir, "bin")];
   run("git", ["archive", "--format=tar.gz", "--prefix=dgrm/", "-o", archive, commit], { cwd: root });
-  run("sh", [join(root, "install.sh"), `v${version}`], { env: { ...env, DGRM_HOME: home, DGRM_BIN: bin, DGRM_ARCHIVE: `file://${archive}` } });
+  run("sh", [join(root, "install.sh"), `v${version}`], { env: { ...env, DGRM_HOME: home, DGRM_BIN: bin, DGRM_ARCHIVE: pathToFileURL(archive).href } });
   const own = join(dir, "home");
   mkdirSync(own);
   const program = join(bin, "dgrm");
@@ -158,8 +159,9 @@ function main(args: string[]): void {
   const push = args[0] === "--push";
   if (args.length > (push ? 1 : 0)) throw new Error("Usage: node tools/release.ts [--push]");
   const root = ask("git", ["rev-parse", "--show-toplevel"]);
-  // Tests compare colors, which these two switch off. The terminal of an agent has them set.
-  const { NO_COLOR: _none, FORCE_COLOR: _forced, ...env } = process.env;
+  // Tests compare colors, which the first two switch off. The terminal of an agent has them set. The third would have the worker tests
+  // run with another pi than that of node_modules.
+  const { NO_COLOR: _none, FORCE_COLOR: _forced, DGRM_TEST_PI: _pi, ...env } = process.env;
   step("The commit");
   const checked = place(root, push);
   process.stdout.write(`${checked.version} at ${checked.commit}\n`);

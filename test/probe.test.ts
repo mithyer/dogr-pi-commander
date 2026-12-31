@@ -24,8 +24,8 @@ function rig(t: TestContext) {
   const [home, tmp] = [join(dir, "home"), join(dir, "tmp")];
   mkdirSync(home);
   mkdirSync(tmp);
-  const check = (pi = join(ROOT, "node_modules/.bin/pi")) =>
-    spawnSync(process.execPath, [join(copy, "bin/dgrm.js"), "--check"], { encoding: "utf8", env: { PATH: process.env.PATH, HOME: home, TMPDIR: tmp, DOGR_PI: pi } });
+  const check = (pi = join(ROOT, "node_modules/.bin/pi"), cwd = dir) =>
+    spawnSync(process.execPath, [join(copy, "bin/dgrm.js"), "--check"], { cwd, encoding: "utf8", env: { PATH: process.env.PATH, HOME: home, TMPDIR: tmp, DOGR_PI: pi } });
   return { dir, copy, home, tmp, check };
 }
 
@@ -54,6 +54,12 @@ test("check: an extension that loads and does nothing is refused", (t) => {
   const done = check();
   assert.equal(done.status, 1);
   assert.match(done.stderr, /dgrm-stop-all is missing/);
+});
+
+test("check: a pi that is named from the present folder is found", (t) => {
+  const { check } = rig(t);
+  const done = check("./node_modules/.bin/pi", ROOT);
+  assert.deepEqual([done.status, done.stderr], [0, ""]);
 });
 
 test("check: a pi that hangs is given up before an older window gives up on the check", (t) => {

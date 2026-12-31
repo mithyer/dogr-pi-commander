@@ -22,6 +22,8 @@ fail() {
 # Tells whether a process still uses the version in this folder: each leaves a file named after its id in `users`.
 in_use() {
   for user in "$1"/users/*; do
+    # Without any file the pattern itself is what comes here.
+    [ -e "$user" ] || continue
     if kill -0 "${user##*/}" 2>/dev/null; then return 0; fi
   done
   return 1

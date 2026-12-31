@@ -15,7 +15,7 @@ const ROOT = fileURLToPath(new URL("..", import.meta.url));
 function rig(t: TestContext) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-release-test-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const [repo, remote, tools, tmp, log] = ["repo", "remote.git", "tools", "tmp", "log"].map((name) => join(dir, name)) as [string, string, string, string, string];
+  const [repo, remote, tools, tmp, log] = ["repo", "remote.git", "tools", "tmp 100%25 #1", "log"].map((name) => join(dir, name)) as [string, string, string, string, string];
   for (const path of [join(repo, "bin"), join(repo, "test"), join(repo, "tools"), tools, tmp]) mkdirSync(path, { recursive: true });
   const git = (...args: string[]) => execFileSync("git", ["-c", "user.name=made up", "-c", "user.email=made@up.invalid", ...args], { cwd: repo, encoding: "utf8", stdio: ["ignore", "pipe", "ignore"] }).trim();
   const write = (path: string, text: string, mode = 0o644) => writeFileSync(join(repo, path), text, { mode });
@@ -46,7 +46,7 @@ if (process.argv[2] === "--check") {
   commit();
 
   writeFileSync(join(tools, "npm"), `#!/bin/sh
-echo "npm $1 $2" >> "${log}"
+echo "npm $1 $2$DGRM_TEST_PI" >> "${log}"
 [ "$1" = test ] && [ -e "${dir}/failing" ] && exit 1
 [ "$1" = test ] && [ -e "${dir}/moving" ] && echo more > "${repo}/more"
 if [ "$1" = install ]; then
@@ -60,7 +60,7 @@ exit 0
     spawnSync(process.execPath, [join(ROOT, "tools/release.ts"), ...args], {
       cwd: repo,
       encoding: "utf8",
-      env: { HOME: dir, TMPDIR: tmp, PATH: [tools, dirname(process.execPath), process.env.PATH].join(delimiter), NO_COLOR: "1" },
+      env: { HOME: dir, TMPDIR: tmp, PATH: [tools, dirname(process.execPath), process.env.PATH].join(delimiter), NO_COLOR: "1", DGRM_TEST_PI: "/made-up/pi" },
     });
   /** What the remote has. */
   const there = () => execFileSync("git", ["for-each-ref", "--format=%(refname) %(objectname)"], { cwd: remote, encoding: "utf8" }).trim().split("\n");

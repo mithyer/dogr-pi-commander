@@ -189,7 +189,8 @@ export function isSupportedPi(version: string): boolean {
 }
 
 /**
- * Finds out whether the user has to be told that nobody tested dgrm with their pi. Each version is told once in a space.
+ * Finds out whether the user has to be told that nobody tested dgrm with their pi. Each version is told once in a space, see
+ * {@link toldUntested}.
  *
  * @param version - what `pi --version` printed
  * @param tasks - the folder with the tasks of the space, where it is kept what was told
@@ -199,19 +200,28 @@ export function isSupportedPi(version: string): boolean {
 export function untestedPi(version: string, tasks: string): string | undefined {
   const have = version.match(/\d+\.\d+\.\d+/)?.[0];
   if (!have || !isNewer(have, NEWEST_PI)) return undefined;
-  const file = join(tasks, TOLD_PI);
   try {
-    if (readFileSync(file, "utf8") === have) return undefined;
+    if (readFileSync(join(tasks, TOLD_PI), "utf8") === have) return undefined;
   } catch {
     // Nothing was told yet.
   }
+  return have;
+}
+
+/**
+ * Keeps that the user was told about an untested pi. Only for a start that worked: otherwise the window was gone before anybody read it.
+ *
+ * @param version - the version that {@link untestedPi} gave
+ * @param tasks - the folder with the tasks of the space
+ */
+// TEST:launch.test.ts[untestedPi]
+export function toldUntested(version: string, tasks: string): void {
   try {
     mkdirSync(tasks, { recursive: true, mode: 0o700 });
-    writeFileSync(file, have);
+    writeFileSync(join(tasks, TOLD_PI), version);
   } catch {
     // Then it is said again the next time.
   }
-  return have;
 }
 
 /**

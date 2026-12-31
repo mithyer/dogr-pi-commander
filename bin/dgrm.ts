@@ -4,13 +4,13 @@ import { execFile, spawn, spawnSync } from "node:child_process";
 import { mkdirSync } from "node:fs";
 import { randomUUID } from "node:crypto";
 import { constants } from "node:os";
-import { join } from "node:path";
+import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { findBridge, isAntigravity } from "../src/antigravity.ts";
 import { CHOOSE_VAR, RETENTION_VAR } from "../src/cache.ts";
 import { type Claim, claimSpace, releaseSpace } from "../src/claim.ts";
 import { processRuns } from "../src/crew.ts";
-import { OLDEST_PI, RENEWED_VAR, handOver, isSupportedPi, piArguments, untestedPi, withPreferred } from "../src/launch.ts";
+import { OLDEST_PI, RENEWED_VAR, handOver, isSupportedPi, piArguments, toldUntested, untestedPi, withPreferred } from "../src/launch.ts";
 import {
   conversationFile,
   conversationsPlace,
@@ -108,7 +108,9 @@ async function ownWindow(): Promise<typeof runUi> {
  * @throws Error when it is not
  */
 function supportedPi(within = 20_000): { program: string; said: string } {
-  const program = process.env.DOGR_PI || "pi";
+  const named = process.env.DOGR_PI || "pi";
+  // A path counts from the present folder, but pi is also started in others. A mere name is looked for on the PATH.
+  const program = named.includes("/") ? resolve(named) : named;
   const asked = spawnSync(program, ["--version"], { encoding: "utf8", timeout: within });
   if (asked.error) throw new Error(`pi cannot be started: ${asked.error.message}`);
   const said = `${asked.stdout}${asked.stderr}`;
@@ -197,7 +199,9 @@ async function main(extra: string[]): Promise<number> {
   let status: number;
   try {
     // The older versions stay until pi has answered: when this one does not start, they are all that is left to work with.
+    const untested = run === runPi ? undefined : untestedPi(said, tasks);
     const works = () => {
+      if (untested) toldUntested(untested, tasks);
       noteWorks();
       removeUnused(processRuns);
     };
@@ -227,7 +231,7 @@ async function main(extra: string[]): Promise<number> {
         if (before) process.stderr.write(`dgrm ${VERSION} did not start. The version before is still there: ${join(before, "bin", "dgrm.js")}\n`);
       },
       failure,
-      untested: run === runPi ? undefined : untestedPi(said, tasks),
+      untested,
       ...(bridge || plugins.length
         ? {
             without: (why, draft) => {
