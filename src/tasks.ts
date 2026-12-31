@@ -469,10 +469,41 @@ export class TaskFolder {
    */
   // TEST:tasks.test.ts[create], crew.test.ts[files]
   static all(place: string): TaskFolder[] {
+    return TaskFolder.#among(place, () => true);
+  }
+
+  /**
+   * Finds the tasks whose agent is not known to be gone. Of the others, which pile up for weeks, only `seen.json` is read.
+   *
+   * @param place - the folder with all tasks of the space
+   * @returns their folders, the oldest first
+   */
+  // TEST:tasks.test.ts[open]
+  static open(place: string): TaskFolder[] {
+    return TaskFolder.#among(place, (folder) => !folder.seen().gone);
+  }
+
+  /**
+   * Finds one task by its id, without a look at the others.
+   *
+   * @param place - the folder with all tasks of the space
+   * @param id - the id, which a model may have made up
+   * @returns its folder, or nothing when there is no such task or its `task.json` cannot be read
+   */
+  // TEST:tasks.test.ts[find]
+  static find(place: string, id: string): TaskFolder | undefined {
+    const folder = new TaskFolder(join(place, id));
+    // The name of the folder is the id. What stands in the file decides, because a made-up id can lead to any other place.
+    return readValue<Task>(join(folder.path, "task.json"))?.id === id ? folder : undefined;
+  }
+
+  /** Finds the tasks that are wanted, the oldest first. Whether one is, is asked before its `task.json` is read. */
+  static #among(place: string, wanted: (folder: TaskFolder) => boolean): TaskFolder[] {
     if (!existsSync(place)) return [];
     return readdirSync(place)
       .flatMap((name) => {
         const folder = new TaskFolder(join(place, name));
+        if (!wanted(folder)) return [];
         const task = readValue<Task>(join(folder.path, "task.json"));
         return task ? [{ folder, since: task.since }] : [];
       })

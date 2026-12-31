@@ -1,7 +1,7 @@
 // What the commander and an agent said to each other, from made-up files of tasks.
 
 import assert from "node:assert/strict";
-import { mkdtempSync, rmSync, writeFileSync } from "node:fs";
+import { mkdirSync, mkdtempSync, rmSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
@@ -172,6 +172,49 @@ test("reader: urgent agents come first, a broken task is left out, and nothing i
   assert.deepEqual(titles(), ["asks", "works", "rests", "gone"]);
   writeFileSync(join(works.path, "task.json"), "{");
   assert.deepEqual(titles(), ["asks", "rests", "gone"]);
+});
+
+test("reader: what a closed agent said is not made into text again at each look", (t) => {
+  const place = mkdtempSync(join(tmpdir(), "dgrm-exchange-"));
+  t.after(() => rmSync(place, { recursive: true, force: true }));
+  const make = (title: string) => TaskFolder.create(place, { role: "coder", title, folder: "/made-up", models: [{ model: "a/b" }], since: 1 });
+  const [closed, open] = [make("closed"), make("open")];
+  closed.note(report({ summary: "Closed words. ".repeat(1000) }));
+  closed.markSeen({ notes: 1, gone: true });
+  open.note({ kind: "started", pid: process.pid });
+  const reader = new ExchangeReader(place);
+  assert.equal(reader.read()?.length, 2);
+  /** Looks once and tells what came of it and how much text was made for that. */
+  const look = () => {
+    const { stringify } = JSON;
+    let length = 0;
+    const mock = t.mock.method(JSON, "stringify", (value: unknown) => {
+      const text = stringify(value);
+      length += text?.length ?? 0;
+      return text;
+    });
+    try {
+      return { found: reader.read(), length };
+    } finally {
+      mock.mock.restore();
+    }
+  };
+  const said = (found = reader.read()) => found?.map(({ agent, turns }) => [agent.title, turns.length]);
+  const idle = look();
+  assert.equal(idle.found, undefined);
+  assert.ok(idle.length < 5000, `${idle.length} characters`);
+  open.note(report({ summary: "Something new." }));
+  const news = look();
+  assert.deepEqual(said(news.found), [["open", 1], ["closed", 1]]);
+  assert.ok(news.length < 5000, `${news.length} characters`);
+  // One that goes away is a change, too, and so is a new one with its number.
+  closed.remove();
+  assert.deepEqual(said(), [["open", 1]]);
+  assert.equal(reader.read(), undefined);
+  mkdirSync(closed.path);
+  closed.save({ id: "c1", role: "coder", title: "made again", folder: "/made-up", models: [{ model: "a/b" }], since: Date.now() });
+  assert.deepEqual(said(), [["made again", 0], ["open", 1]]);
+  assert.equal(reader.read(), undefined);
 });
 
 test("reader: a repaired finding is told until the debugger looked again, for code and for a plan", (t) => {

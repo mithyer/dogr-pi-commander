@@ -44,8 +44,16 @@ export interface Exchange {
 interface Known {
   /** The agent and what was said. */
   exchange: Exchange;
+  /** The same as JSON, to tell whether something changed. That of an agent that is gone is made only once. */
+  text: string;
   /** Its reports. */
   said: Said[];
+}
+
+/** What an agent looked like at the last look, to tell whether something changed. */
+interface Shown extends Pick<Exchange, "goal" | "repair"> {
+  /** The agent and what was said, as JSON. */
+  text: string;
 }
 
 /** What happened when an agent came to rest without a report. */
@@ -247,8 +255,8 @@ export class ExchangeReader {
   readonly #place: string;
   /** The agents that the commander knows to be gone, by the folder of their task. Nothing is said there unless they are opened again. */
   readonly #over = new Map<string, Known>();
-  /** What was read last. */
-  #last = "[]";
+  /** What was read last, in its order. */
+  #last: Shown[] = [];
 
   /** @param place - the folder with the tasks of the space, see `tasksPlace` */
   constructor(place: string) {
@@ -268,7 +276,8 @@ export class ExchangeReader {
         if (known && folder.seen().gone) return [known];
         this.#over.delete(folder.path);
         const [agent, notes, orders] = [factsOfTask(folder), folder.notes(), folder.orders()];
-        const read = { exchange: { agent, turns: turnsOf(notes, orders) }, said: saidBy(agent.task, notes, orders) };
+        const exchange = { agent, turns: turnsOf(notes, orders) };
+        const read = { exchange, text: JSON.stringify(exchange), said: saidBy(agent.task, notes, orders) };
         if (folder.seen().gone) this.#over.set(folder.path, read);
         return [read];
       } catch {
@@ -279,18 +288,24 @@ export class ExchangeReader {
     found.reverse().sort((a, b) => rank(a.exchange.agent) - rank(b.exchange.agent));
     // A goal can change while nothing is said, also that of an agent that is gone.
     const goals = goalsIn(this.#place);
-    const told = found.map(({ exchange, said }): Exchange => {
+    const now = found.map(({ exchange, text, said }): Shown => {
       const { task, thread, role, checks, reviewer } = exchange.agent;
       const goal = goals.get(thread ?? "");
       // What a reviewer found is about a check of another debugger, which plain code holds until it is passed.
       const author = role === "debugger" && checks && !reviewer ? found.find((each) => each.exchange.agent.task === checks) : undefined;
       const others = author ? found.filter(({ exchange: { agent } }) => agent.role === "debugger" && agent.checks === checks && agent.task !== task) : [];
       const repair = author && repairOf(said, author.said, others.flatMap((each) => each.said));
-      return { ...exchange, ...(goal ? { goal } : {}), ...(repair ? { repair } : {}) };
+      return { text, ...(goal ? { goal } : {}), ...(repair ? { repair } : {}) };
     });
-    const now = JSON.stringify(told);
-    if (now === this.#last) return undefined;
+    const same = ({ text, goal, repair }: Shown, at: number) => {
+      const last = this.#last[at];
+      return last?.text === text && last.goal === goal && last.repair === repair;
+    };
+    if (now.length === this.#last.length && now.every(same)) return undefined;
     this.#last = now;
-    return told;
+    return found.map(({ exchange }, at) => {
+      const { text: _, ...more } = now[at]!;
+      return { ...exchange, ...more };
+    });
   }
 }

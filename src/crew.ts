@@ -747,7 +747,7 @@ export class Crew {
    */
   // TEST:crew.test.ts[finder]
   finder(id: string, thread?: string): { agent: AgentFacts; thread?: string; cannot?: string } | undefined {
-    const author = TaskFolder.all(this.#place).find((each) => each.task().id === id);
+    const author = TaskFolder.find(this.#place, id);
     const task = author?.task();
     if (!author || !task || task.role === "debugger") return undefined;
     const orders = author.orders();
@@ -1403,7 +1403,7 @@ export class Crew {
     plan?: PlanMode,
   ): Promise<Brief> {
     // The author may be gone for so long that its files were removed.
-    const author = checks ? TaskFolder.all(this.#place).find((each) => each.task().id === checks)?.task() : undefined;
+    const author = checks ? TaskFolder.find(this.#place, checks)?.task() : undefined;
     if (author?.role === "planner" && author.plan) {
       const text = `The plan to check is in ${author.plan}. Its planner corrects it: change neither the plan nor the project, and add no test.${planCheck ? ` ${modeText(plan)}` : ""}`;
       return { text: `${instruction}\n\n${text}`, ...holdsIn(plan) };
@@ -1435,12 +1435,12 @@ export class Crew {
 
   /** The tasks whose agent is not known to be gone. */
   #open(): TaskFolder[] {
-    return TaskFolder.all(this.#place).filter((folder) => !folder.seen().gone);
+    return TaskFolder.open(this.#place);
   }
 
   /** Finds a task by its id. */
   #find(id: string): TaskFolder {
-    const folder = TaskFolder.all(this.#place).find((each) => each.task().id === id);
+    const folder = TaskFolder.find(this.#place, id);
     if (!folder) throw new Error(`There is no task ${id}.`);
     return folder;
   }

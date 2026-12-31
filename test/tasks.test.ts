@@ -1,8 +1,9 @@
 import assert from "node:assert/strict";
-import { appendFileSync, existsSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import fs, { appendFileSync, existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, statSync, writeFileSync } from "node:fs";
+import { syncBuiltinESMExports } from "node:module";
 import { tmpdir } from "node:os";
-import { join } from "node:path";
-import { test } from "node:test";
+import { join, relative } from "node:path";
+import { type TestContext, test } from "node:test";
 import { type Note, type Order, type Task, TaskFolder, owesReport, tasksPlace } from "../src/tasks.ts";
 
 /** A task without its id. */
@@ -30,6 +31,73 @@ test("create: ids count up, and only the user can read the folder", (t) => {
   assert.equal(statSync(join(first.path, "task.json")).mode & 0o777, 0o600);
   first.save({ ...first.task(), terminal: "t7" });
   assert.equal(first.task().terminal, "t7");
+});
+
+/** Tells which files below a folder are read while something runs. */
+function readsOf(t: TestContext, at: string, run: () => unknown): string[] {
+  const real = fs.readFileSync;
+  const read: string[] = [];
+  const mock = t.mock.method(fs, "readFileSync", (...args: Parameters<typeof real>) => {
+    read.push(relative(at, String(args[0])));
+    return real(...args);
+  });
+  syncBuiltinESMExports();
+  try {
+    run();
+  } finally {
+    mock.mock.restore();
+    syncBuiltinESMExports();
+  }
+  return read;
+}
+
+test("find: a task is found by its number without reading the others", (t) => {
+  const at = place(t);
+  assert.equal(TaskFolder.find(at, "c1"), undefined, "no task was made yet");
+  const [first, second] = [1, 2, 3].map((since) => TaskFolder.create(at, { ...task, since })) as [TaskFolder, TaskFolder];
+  assert.deepEqual(readsOf(t, at, () => assert.equal(TaskFolder.find(at, "c2")?.path, second.path)), [join("c2", "task.json")]);
+  // A model names the number, so it can be anything. Only the folder with exactly that name is the task.
+  for (const id of ["c9", "", ".", "..", "../space/c1", "c1/", "c1/../c2", "C1", "c1\0", join(at, "c1")]) {
+    assert.equal(TaskFolder.find(at, id), undefined, JSON.stringify(id));
+  }
+  first.save({ ...first.task(), id: "c7" });
+  assert.equal(TaskFolder.find(at, "c1"), undefined);
+  writeFileSync(join(second.path, "task.json"), "{");
+  assert.equal(TaskFolder.find(at, "c2"), undefined, "a broken one is no task");
+  second.remove();
+  assert.equal(TaskFolder.find(at, "c2"), undefined);
+  mkdirSync(second.path);
+  second.save({ ...task, id: "c2", title: "made again" });
+  assert.equal(TaskFolder.find(at, "c2")?.task().title, "made again");
+});
+
+test("open: a task whose agent is known to be gone is left out, and its task.json is not read for that", (t) => {
+  const at = place(t);
+  assert.deepEqual(TaskFolder.open(at), []);
+  const [first, second, third] = [3, 2, 1].map((since) => TaskFolder.create(at, { ...task, since })) as [TaskFolder, TaskFolder, TaskFolder];
+  // Other files and folders lie beside the tasks.
+  writeFileSync(join(at, "threads.json"), "{}");
+  mkdirSync(join(at, "agent-conversations"));
+  /** Names the open tasks, and compares them with what reading every task says. */
+  const names = () => {
+    const open = TaskFolder.open(at).map(({ path }) => relative(at, path));
+    assert.deepEqual(open, TaskFolder.all(at).filter((folder) => !folder.seen().gone).map(({ path }) => relative(at, path)));
+    return open;
+  };
+  assert.deepEqual(names(), ["c3", "c2", "c1"], "the oldest first");
+  second.markSeen({ notes: 0, gone: true });
+  assert.deepEqual(names(), ["c3", "c1"]);
+  assert.deepEqual(readsOf(t, at, () => TaskFolder.open(at)).filter((file) => file.startsWith("c2")), [join("c2", "seen.json")]);
+  writeFileSync(join(third.path, "task.json"), "{");
+  writeFileSync(join(first.path, "seen.json"), "{");
+  assert.deepEqual(names(), ["c1"], "a broken task is left out, a broken seen.json does not count");
+  second.markSeen({ notes: 1, gone: false });
+  assert.deepEqual(names(), ["c2", "c1"], "it was opened again");
+  second.markSeen({ notes: 1, gone: true });
+  second.remove();
+  mkdirSync(second.path);
+  second.save({ ...task, id: "c2", since: 10 });
+  assert.deepEqual(names(), ["c1", "c2"], "a number that was made again is a new task");
 });
 
 test("sessions: the agent's conversations are kept next to the tasks, and a kept one is never replaced", (t) => {

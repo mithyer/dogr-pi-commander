@@ -1247,6 +1247,13 @@ How it works:
   waits for the end of a turn, so each piece of news is confirmed for itself. pi's own window throws its queue away when it is interrupted;
   what was in it is then shown at once (the window of the commander runs pi without a screen, where the queue stays). Not covered: a conversation in
   which nobody spoke yet is in no file, so what is only shown there does not come again.
+- **The files are looked through every second, but not more of them than needed** (2026-12-31). A task is opened by its number, a look of the
+  commander reads only `seen.json` of an agent that is known to be gone, and the window compares agent by agent, so what a gone agent said
+  is made into text once. Measured on one Mac with 300 made-up tasks, 3 of them open with 400 notes each: a look of the commander (`news`
+  and `list`) went from 20 to 11 ms and from 1239 to 645 files, a look of the window from 18 to 12 ms, finding one task from 9 to 0.03 ms
+  and `report` from 47 to 21 ms. **The logs are read whole on purpose**: what is left is spent on opening hundreds of small files. Logs that
+  cost nothing at all would save another 2 ms of a look (1 ms with 60 notes, 9 ms with 2000), which is not worth a memory of read logs that
+  can go stale.
 - **Instructions are not typed into the terminal.** The worker extension hands them to pi. A text with several lines stays one message,
   it cannot mix with what the user is typing, and the log can tell the two apart.
 - **News names facts only.** The line that wakes the commander's model holds no text of the agent, because it stands where the user's words
