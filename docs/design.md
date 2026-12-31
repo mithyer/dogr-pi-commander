@@ -486,7 +486,7 @@ kept outside the repository.
 | `space_status` | Lists the panes, agents, roles, states and tasks in scope, and the tasks of other commanders in the repository (section 4) | `shell world`, the workers' logs | yes |
 | `agent_read` | Reads an agent's screen | `shell read` | yes |
 | `pane_read` | Reads the last questions and answers of a pi in a pane of the user, after the user agreed | `shell resume-args`, pi's session file | yes |
-| `task_report` | Reads the last report of a task, the plan of a planner, what it changed with permission, and the refused tool calls. While a call waits for an answer it reads only that call, unless `whole` asks for everything | the worker's log and the plan file | yes |
+| `task_report` | Reads the last report of a task, the plan of a planner, what it changed with permission, the refused tool calls, and those that ran without a question because the user switched that on (`passed`, section 8). While a call waits for an answer it reads only that call, unless `whole` asks for everything | the worker's log and the plan file | yes |
 | `review_skip` | Leaves out the check of a coder's change and shows the user why (section 4). For a debugger's change the user is asked | the task files | yes |
 | `agent_start` | Starts the pi of a role with a task and the models of that role. While an agent of that role rests in the folder, or was closed there not long ago, it names it instead, until `fresh` says why it does not fit (section 7). `locks` names what this agent alone may use, and `newLock` what a new name protects (section 7) | `shell run`; before it fixed git commands that read; `git commit` of the files shown, only when the user presses that button (section 7) | yes |
 | `agent_send` | Gives an instruction to one of its agents, with a new title when it is another piece of work. `locks` and `newLock` as for a start | the worker extension | yes |
@@ -525,7 +525,7 @@ built is the extension `rpiv-ask-user-question`; what differs:
 
 ### Answers without the user (asked, 2026-12-26)
 
-The page **Permissions** of `/setting` has two switches, both off at first: one for the questions of plain code (one minute) and one for the
+The page **Permissions** of `/setting` has two switches for this, both off at first (a third one is about the calls of agents, section 8): one for the questions of plain code (one minute) and one for the
 form (five minutes). Each has its own time. Once one is on, such a question is answered when the user does nothing for that long.
 
 | Point | Rule |
@@ -1081,6 +1081,36 @@ a row of steps (below).
   answer took a third call of the model to find the question. 88% of the calls of the commander in that time were for answers.
 - The hook sees the call, not what it does: a script, a changed test or code given to an interpreter (`python3 -c`) can do anything without being asked about. This stops mistakes,
   it does not contain an agent that works against the user. That needs a sandbox of the system.
+
+### Calls of agents without the commander (asked, 2026-12-31; the details are proposed)
+
+A switch on the page **Permissions**, off at first and for every commander of the computer. While it is on, plain code lets a call through
+that would wait for the commander. It is independent of the confirmations (section 5).
+
+| Point | Rule |
+|---|---|
+| Where it is decided | In the `tool_call` hook of the worker extension, after everything that refuses and after the locks. What is thrown away is kept first; when that fails, the call does not run. |
+| What stays refused | Everything that nobody can allow, a call too long to be judged, and a device in use. |
+| What still waits | A planner's call that changes or may change files (`writes`), refused as before while another agent works in the folder. A call that may change a folder with files of `dgrm` in it, or the folder of pi, whose plugins run inside of `dgrm` (`near`). In a run that the user began in the pane, the user is asked there as before. |
+| When it counts | The agent reads the settings file anew for each call, so on and off count from the next one. A call that waits already stays with the commander. Nothing is remembered from a call that was let through. |
+| Where the file is | The commander writes its path into the task (`settings`), at the start and when it opens the agent again: the terminal of an agent has the environment of the backend. A variable would also hand the path to every command of the agent. An agent of an older version has no path and goes on asking. |
+| What is recorded | A note `passed` in the log of the agent with the tool, the call and the reason it would have been asked about. `task_report` shows the newest 30 since the last instruction, cut to 200 characters, and counts the older ones (`passedBefore`). The side with the agents shows each one. It wakes nobody. |
+| Settings file | `"allowAgentCalls": true` at the top. An older `dgrm` leaves alone what it does not know there, while it refuses an unknown name in `limits` and `unattended`. Missing, or a file with a mistake: off. |
+
+**What an agent may not change (`ownPlaces` in `src/guard.ts`).** Nobody judges its calls then, so plain code refuses any change of the
+settings with the grants, the state with the tasks, answers and locks, and the installed program.
+
+| Way | Rule |
+|---|---|
+| `write` and `edit` | Refused by where the path leads. |
+| A shell command that names them | Refused when it writes there, and also when any command of the same text is not known to only read. The variable with the folder of the task counts as such a name. |
+| Code in the command (`python3 -c`, `node -e`) | Refused when it holds one of these paths or that variable. |
+| A tool of a plugin that nobody tried | Refused when a parameter is such a path or one of a key; a longer text that names them waits for the commander. |
+
+**What gets around it.** A script file that an agent writes and then runs, a path that code puts together from parts, a program that clicks
+in the window of the commander, a replaced `pi`, the state of a commander with another `XDG_STATE_HOME`, and a tool that does more than its
+parameters say. All of these run as the user, so only a sandbox of the system could stop them. The commander did not see through a
+script file before either, but it could wonder about the call.
 
 ### What is not asked about any more (asked, 2026-12-29)
 

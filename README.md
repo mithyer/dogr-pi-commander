@@ -112,7 +112,7 @@ reaching for keys and logins. Git commands beyond the usual work, such as amend,
 for the commander. So does what throws changes, a branch, a tag or a stash away; the files, except those that git ignores, and the commits
 are kept before in the store of git, for about two weeks.
 Reading or writing outside the folder and using the network wait until the commander allows the call;
-it asks you when it cannot tell. That catches mistakes; it is **not a sandbox**, because a shell command or a script can hide what
+it asks you when it cannot tell. You can [switch these questions off](#when-agents-should-not-ask). That catches mistakes; it is **not a sandbox**, because a shell command or a script can hide what
 it does.
 
 An agent's tab is started by the backend of your space, not by your shell. The commander hands on only `PATH` and
@@ -229,7 +229,7 @@ it is off at first; each plugin has one switch for the commander and one for its
 |---|---|---|
 | A change counts | For those that start from then on | After a restart, which a button on the page does once nothing is under way |
 | A call that is asked about | The commander allows or refuses it | You do, with a button |
-| "Always allow" | Not there: the commander decides about every call. Only taps, swipes and typed text on one device, such as a simulator, can it allow until its next instruction | Allows the tool, or the commands and folders of the call, from then on. The page **Permissions** lists them and takes them back |
+| "Always allow" | Not there: the commander decides about every call, unless you [switched that off](#when-agents-should-not-ask). Only taps, swipes and typed text on one device, such as a simulator, can it allow until its next instruction | Allows the tool, or the commands and folders of the call, from then on. The page **Permissions** lists them and takes them back |
 | "Allow this session" | Not there | Allows a program that runs any code, such as `python3` or `npm`, or `sed` and `awk` when their script may do more than read, until the commander restarts or another conversation is opened |
 
 - These tools were tried with the rules of `dgrm` and run without a question: searching the web and reading pages (`pi-web-access`), and
@@ -266,7 +266,7 @@ In the settings file it is `"plugins": {"npm:pi-web-access": {"commander": true,
 ### When you do not answer
 
 Every question waits until you answer it. If you want the work to go on while you are away, type `/setting` and go to the page
-**Permissions**. It has two switches, both off at first, each with a time of its own:
+**Permissions**. It has two switches for this, both off at first, each with a time of its own:
 
 | Switch | What happens after the time |
 |---|---|
@@ -283,6 +283,27 @@ debugger passed exactly these commits, whether a goal takes over a lock that ano
 
 In the settings file it is `"unattended": {"confirmations": {"on": true, "seconds": 60}, "form": {"on": true, "seconds": 300}}`.
 "At once" is `"seconds": 1, "atOnce": true`, so that an older `dgrm` beside this one can still read the file.
+
+### When agents should not ask
+
+The switch **Calls of agents: do not ask** on the page **Permissions** is off at first and counts for every commander on this computer. While
+it is on, a call of an agent that would wait for the commander runs at once, and **nobody looks at it before**. It has nothing to do with
+"Confirmations".
+
+| | |
+|---|---|
+| Lets through | The network, also sending something out; reading and writing outside the folder; throwing away changes, branches, tags and stashes; amend, rebase, merge and switching the branch; installing programs; every tool of a plugin or an MCP server, also on a real phone |
+| Stays refused | A push, publishing, keys, rewriting the whole history, steering terminals, and changing the settings and files of `dgrm` itself |
+| Still waits for the commander | A planner's call that may change files, and a call that may change a folder with files of `dgrm` in it or the folder of pi |
+| Stays as it was | What is thrown away is kept before, and a device that another agent uses stays taken |
+
+Each call that ran this way stands in the exchange with the agent and in the report the commander reads. The switch counts from the next
+call, on and off, without a restart. A call that waits already is still answered by the commander, and when you type to an agent in its own
+tab, it asks you there as before. Agents that an older `dgrm` started go
+on asking until they are opened again.
+
+The rules catch mistakes and are **no sandbox**: a script that an agent writes and runs can do anything you can, also turn this switch on.
+Without the commander nobody looks at such a call. In the settings file it is `"allowAgentCalls": true`.
 
 ### Models of Antigravity
 

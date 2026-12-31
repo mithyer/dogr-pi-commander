@@ -3,7 +3,7 @@ import { mkdirSync, mkdtempSync, realpathSync, rmSync, symlinkSync, writeFileSyn
 import { homedir, tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { type Work, agentTools, besideReading, judge, judgeRead, overlap, splitCommands } from "../src/guard.ts";
+import { type Work, agentTools, besideReading, judge, judgeRead, overlap, ownPlaces, splitCommands } from "../src/guard.ts";
 
 /** A work folder that is not below the folder for temporary files, where removing is allowed. */
 const WORK = "/made-up/app";
@@ -639,6 +639,51 @@ function linked(t: TestContext) {
   const roles = [{ role: "coder" }, { role: "debugger" }, { role: "planner", plan }].map((each) => ({ ...each, folder, state, pi }) as Work);
   return { dir, folder, roles };
 }
+
+test("own files: an agent cannot change what decides about it, also when nobody is asked", () => {
+  const settings = "~/.config/dogr-pi-commander/settings.json";
+  const own = ownPlaces("/made-up/mine/settings.json");
+  assert.ok(own.includes("/made-up/mine/settings.json"), "a settings file at another place");
+  assert.ok(ownPlaces("/made-up/dogr-pi-commander/settings.json").includes("/made-up/dogr-pi-commander"));
+  const task: Work = { ...coder(), state: join(homedir(), ".local", "state", "dogr-pi-commander"), own };
+  /** `near` for a call that the commander still has to look at. */
+  const result = (tool: string, input: Record<string, unknown>, work = task) => {
+    const verdict = judge(tool, input, work);
+    return verdict && "ask" in verdict && verdict.near ? "near" : outcome(tool, input, work);
+  };
+  const bash = (command: string) => result("bash", { command });
+  for (const path of [settings, "/made-up/mine/settings.json", "~/.config/dogr-pi-commander/new.json", "~/.local/state/dogr-pi-commander/x/c1/answers.jsonl"]) {
+    for (const tool of ["write", "edit"]) assert.equal(result(tool, { path }), "refuse", `${tool} ${path}`);
+  }
+  // Also when the work folder is the one of the settings.
+  assert.equal(result("write", { path: "settings.json" }, { ...task, folder: "/made-up/mine" }), "refuse");
+  for (const command of [
+    `echo '{}' > ${settings}`,
+    `cp a.json ${settings}`,
+    `sed -i '' s/false/true/ ${settings}`,
+    "cd ~/.config/dogr-pi-commander && mv a.json settings.json",
+    `made-up-tool ${settings}`,
+    `echo ${settings} | xargs made-up-tool`,
+    `sh -c "echo x > ${settings}"`,
+    `python3 -c 'open("${homedir()}/.config/dogr-pi-commander/settings.json", "w")'`,
+    `node -e 'fs.writeFileSync(os.homedir() + "/.config/dogr-pi-commander/settings.json", "{}")'`,
+    `python3 -c 'import os; print(os.environ["DOGR_COMMANDER_TASK"])'`,
+    "echo '{}' >> $DOGR_COMMANDER_TASK/answers.jsonl",
+    'cp a "${DOGR_COMMANDER_TASK}/task.json"',
+    "echo x > ~/.local/state/dogr-pi-commander/locks/made-up",
+  ]) {
+    assert.equal(bash(command), "refuse", command);
+  }
+  // Reading the settings does no harm, and the commander may allow it as before.
+  assert.equal(bash(`cat ${settings}`), "ask");
+  // What changes a folder around them, or the plugins of pi, is still put to the commander.
+  for (const command of ["mv ~/.config ~/made-up", "cp -R made-up ~/.config", "made-up-tool ~/.pi/agent/made-up"]) assert.equal(bash(command), "near", command);
+  assert.equal(bash("cp -R made-up ~/.pi/agent/made-up"), "refuse");
+  assert.equal(bash("ls ~/.config"), "ask");
+  assert.equal(bash("cp a.txt ~/made-up/a.txt"), "ask");
+  // A text that only goes into a file of the project may name them.
+  assert.equal(bash(`cat > notes.md <<'END'\nSee ${settings}\nEND`), "run");
+});
 
 test("links: what leads to the files of the commander or to keys is refused by where it leads, for every role", (t) => {
   const { folder, roles } = linked(t);

@@ -35,6 +35,15 @@ export function versionOf(folder: string): string | undefined {
 export const VERSION = versionOf(ROOT) ?? "unknown";
 
 /**
+ * Tells where install.sh put this program.
+ *
+ * @param root - the folder of the running version
+ * @returns the folder with every version; undefined for a copy that install.sh did not make
+ */
+// TEST:version.test.ts[startProgram]
+export const installedIn = (root = ROOT): string | undefined => (existsSync(join(dirname(root), CURRENT)) ? dirname(root) : undefined);
+
+/**
  * Compares two versions by their three numbers.
  *
  * @param one - a version such as `0.2.0`

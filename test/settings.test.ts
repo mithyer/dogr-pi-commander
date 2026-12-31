@@ -323,6 +323,25 @@ test("permissions: what is allowed for good is listed, and one click takes it ba
   assert.deepEqual([more.saved().allowedCommands, more.saved().allowedFolders], [["otool -L <any>"], [deep]]);
 });
 
+test("agent calls: a switch of its own that is off at first and says what it lets through", (t) => {
+  const { page, lines, text, click, saved } = open(t);
+  page.open("allowed");
+  const name = "Calls of agents: do not ask";
+  const row = () => lines().find((line) => line.includes(name))!;
+  assert.match(row(), /○ Off +\? /);
+  click("?", name);
+  const about = text().replace(/[│\s]+/g, " ");
+  for (const part of [/the network/, /writing outside its folder/, /throwing away changes/, /no sandbox/, /waits already is still answered by the commander/]) {
+    assert.match(about, part);
+  }
+  click("Off", name);
+  assert.deepEqual([saved().allowAgentCalls, saved().unattended], [true, undefined]);
+  assert.match(row(), /● On +\? /);
+  assert.match(lines().find((line) => line.includes("Confirmations: agree"))!, /○ Off/);
+  click("On", name);
+  assert.equal(saved().allowAgentCalls, false);
+});
+
 test("unattended: both switches are off at first, and the time is set beside the one that is on", (t) => {
   const { page, lines, text, click, press, saved } = open(t);
   page.open("allowed");

@@ -44,6 +44,11 @@ export interface Task {
   bridge?: true;
   /** The only file a planner may write. It lies in the folder of the task, outside of the project. */
   plan?: string;
+  /**
+   * The file with the settings of the user, as the commander reads it. The terminal of an agent has not the environment of the commander, so
+   * the agent could look in another place. Missing in a task of an older version.
+   */
+  settings?: string;
   /** The id of the task whose work this one checks. */
   checks?: string;
   /** Set when the agent has no tool to edit files: a debugger whose changes could not be checked. */
@@ -237,6 +242,11 @@ export type Note =
   | { kind: "user" }
   /** A tool call was refused. */
   | { kind: "refused"; tool: string; reason: string }
+  /**
+   * A tool call ran that would have waited for the commander, because the user switched that on. `what` and `reason` are those of a
+   * {@link Question}. An older commander leaves out this kind of note.
+   */
+  | { kind: "passed"; tool: string; what: string; reason: string; at: number }
   /** A tool call waits for the commander. */
   | { kind: "ask"; question: Question; at: number }
   /**

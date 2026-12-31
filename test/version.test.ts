@@ -5,7 +5,7 @@ import { existsSync, mkdirSync, mkdtempSync, readdirSync, rmSync, symlinkSync, w
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
-import { VERSION, isNewer, newerInstalled, removeUnused, startProgram, useVersion, versionOf } from "../src/version.ts";
+import { VERSION, installedIn, isNewer, newerInstalled, removeUnused, startProgram, useVersion, versionOf } from "../src/version.ts";
 
 /** Makes a folder with these versions, as install.sh lays them out, and points `current` at one of them. */
 function installation(t: TestContext, versions: string[], current?: string) {
@@ -52,6 +52,7 @@ test("startProgram: goes through current where there is one", (t) => {
   assert.equal(startProgram(join(home, "0.2.0")), join(home, "current", "bin", "dgrm.js"));
   const alone = installation(t, ["0.2.0"]);
   assert.equal(startProgram(join(alone, "0.2.0")), join(alone, "0.2.0", "bin", "dgrm.js"));
+  assert.deepEqual([installedIn(join(home, "0.2.0")), installedIn(join(alone, "0.2.0"))], [home, undefined]);
 });
 
 test("removeUnused: an older version goes once no process uses it, a newer one stays", (t) => {

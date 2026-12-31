@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, readFileSync, readdirSync, rmSync, writeFileSync
 import { join } from "node:path";
 import { test } from "node:test";
 import { Crew, factsOfTask } from "../src/crew.ts";
-import type { Role } from "../src/roles.ts";
+import { type Role, settingsFile } from "../src/roles.ts";
 import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { type Report, TaskFolder, tasksPlace } from "../src/tasks.ts";
@@ -176,6 +176,25 @@ test("places: a check closes a coder that is done although its change waits, and
   const first = await check();
   assert.deepEqual([first.task, first.closed], ["d1", "c2"]);
   assert.ok(crew.undecided("c2"), "the decision still waits");
+});
+
+test("passed: the report names the calls that ran without a question, the newest ones of this round", async (t) => {
+  const r = crewRig(t);
+  const { scope, crew } = await crewOf(r);
+  await crew.start(wanted(r, "work"));
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  await until(() => folder.notes().some((note) => note.kind === "busy"));
+  assert.equal(folder.task().settings, settingsFile(r.env));
+  assert.equal(crew.report("c1").passed, undefined);
+  const pass = (what: string) => folder.note({ kind: "passed", tool: "bash", what, reason: "It uses the network.", at: Date.now() });
+  pass(`curl ${"x".repeat(1_000)}`);
+  const [long] = crew.report("c1").passed!;
+  assert.deepEqual([long!.tool, long!.what.length, long!.reason], ["bash", 200, "It uses the network."]);
+  assert.equal(crew.report("c1").passedBefore, undefined);
+  for (let i = 0; i < 31; i++) pass(`curl ${i}`);
+  const { passed, passedBefore } = crew.report("c1");
+  assert.deepEqual([passed!.length, passed!.at(-1)!.what, passedBefore], [30, "curl 30", 2]);
+  assert.deepEqual(crew.news(30), [], "it wakes nobody");
 });
 
 test("news: a look between the report and the rest does not use the report up", async (t) => {

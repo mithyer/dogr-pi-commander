@@ -9,7 +9,7 @@ import { clean, oneLine, outcomeWord } from "./talk.ts";
 /** One thing that went from one to the other, or that happened between them. */
 export interface Turn {
   /**
-   * `order` went to the agent, `report` came back, `ask` is a tool call that waited for an answer, `event` is anything else that happened.
+   * `order` went to the agent, `report` came back, `ask` is a tool call that waited for an answer or would have, `event` is anything else that happened.
    */
   kind: "order" | "report" | "ask" | "event";
   /** The text, safe to draw. That of an instruction and of a report is Markdown. */
@@ -61,6 +61,9 @@ const REOPENED = "Opened again";
 
 /** The word about a question that nobody answered yet. */
 const WAITS = "waits for the commander";
+
+/** The word about a call that ran without a question, because the user switched that on. */
+const PASSED = "ran without asking, as you set it";
 
 /** Who answered a question, for the user. */
 const ANSWERED: Record<Extract<Note, { kind: "answered" }>["by"], string> = {
@@ -146,6 +149,9 @@ export function turnsOf(notes: Note[], orders: Order[]): Turn[] {
         asked.set(id, turn);
         break;
       }
+      case "passed":
+        turns.push({ kind: "ask", text: `${clean(note.tool)}: ${clean(note.what)}`, at: note.at, verdict: "attention", word: PASSED });
+        break;
       case "answered": {
         // Number 0 is a question that the user got in the agent's own pane; it was no exchange with the commander.
         const turn = asked.get(note.id);

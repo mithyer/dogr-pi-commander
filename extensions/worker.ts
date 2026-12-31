@@ -7,11 +7,11 @@ import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-a
 import { isAntigravity } from "../src/antigravity.ts";
 import { prepareRequests } from "../src/cache.ts";
 import { FROM_COMMANDER } from "../src/conversation.ts";
-import { absolute, agentTools, besideReading, judge } from "../src/guard.ts";
+import { absolute, agentTools, besideReading, judge, ownPlaces } from "../src/guard.ts";
 import { Devices } from "../src/locks.ts";
 import { HandedOn, devicesOf, installedPlugins, judgePlugin, pluginOf, repeatOf } from "../src/plugins.ts";
 import { failureOf, useModel } from "../src/recovery.ts";
-import type { Choice } from "../src/roles.ts";
+import { type Choice, letsThrough } from "../src/roles.ts";
 import { purposeIn } from "../src/purpose.ts";
 import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, headCommit, hold, insideSubmodules, movedSince, ownFiles, snapshot } from "../src/snapshot.ts";
 import { type Answer, type Order, type Repeat, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder, owesReport } from "../src/tasks.ts";
@@ -113,6 +113,8 @@ export default function worker(pi: ExtensionAPI): void {
   const task = folder.task();
   /** What may have come along. Whether a plugin really did shows in where a tool comes from. */
   const plugins = installedPlugins(process.env);
+  /** What belongs to dgrm itself, which the agent never changes. */
+  const own = ownPlaces(task.settings);
 
   /** Looks for orders while the session is open. */
   let timer: NodeJS.Timeout | undefined;
@@ -580,7 +582,7 @@ export default function worker(pi: ExtensionAPI): void {
     if (event.toolName === "write" || event.toolName === "edit") written.add(absolute(String(input.path ?? ""), task.folder));
     // The files of the commander for all spaces lie two folders above the one of this task.
     const state = dirname(dirname(folder.path));
-    const work = { ...task, planCheck: holds ? undefined : task.planCheck, state, pi: process.env.PI_CODING_AGENT_DIR };
+    const work = { ...task, planCheck: holds ? undefined : task.planCheck, state, own, pi: process.env.PI_CODING_AGENT_DIR };
     const plugin = pluginOf(plugins, pi.getAllTools().find(({ name }) => name === event.toolName)?.sourceInfo.path);
     const verdict = besideReading(work, (each) => (plugin ? judgePlugin(plugin, event.toolName, input, each) : judge(event.toolName, input, each)), opened);
     const block = (reason: string) => {
@@ -626,6 +628,14 @@ export default function worker(pi: ExtensionAPI): void {
     const repeat = plugin && !verdict.writes ? repeatOf(plugin, event.toolName, input) : undefined;
     // The gateway hands the call on to its tool, and that one is of the same row.
     if (repeat && repeats.some((each) => isDeepStrictEqual(each, repeat))) return hold();
+    // The user lets such calls through. A planner stays one that only reads, and what may reach the files of dgrm is looked at all the same.
+    // Nothing is remembered from it: once it is switched off, the next call is asked about.
+    // TEST:worker.test.ts[let through]
+    if (!verdict.writes && !verdict.near && letsThrough(task.settings)) {
+      const held = await run();
+      if (!held) folder.note({ kind: "passed", tool: event.toolName, what, reason: [verdict.ask, ...(verdict.also ?? [])].join(" "), at: Date.now() });
+      return held;
+    }
     const id = folder.notes().filter((note) => note.kind === "ask").length + 1;
     const more = { ...(verdict.writes ? { writes: true as const } : {}), ...(repeat ? { repeat } : {}), ...(verdict.reads ? { reads: verdict.reads } : {}) };
     const question = { id, tool: event.toolName, what, reason: verdict.ask, ...more };

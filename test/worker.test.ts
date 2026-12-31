@@ -10,7 +10,7 @@ import { Crew } from "../src/crew.ts";
 import { holderOf } from "../src/locks.ts";
 import { agentCommand } from "../src/launch.ts";
 import { sessionsFolder } from "../src/conversation.ts";
-import type { Choice, Role } from "../src/roles.ts";
+import { type Choice, type Role, writeSettings } from "../src/roles.ts";
 import type { SpaceScope } from "../src/scope.ts";
 import { type Note, type Task, TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { REFLOG_MARK } from "../src/snapshot.ts";
@@ -517,6 +517,83 @@ test("thrown away: it is kept before the call runs, and the commander sees what 
   assert.equal(git("show", `${kept!.tree}:a.txt`), "mine");
   assert.equal(kept!.refs.length, 1);
   assert.ok(kept!.refs[0]!.startsWith(`${stash} stash: `));
+});
+
+/** Makes a settings file with the switch for the calls of agents, and a way to turn it. */
+function passing(t: TestContext) {
+  const place = mkdtempSync(join(tmpdir(), "dgrm-passing-"));
+  t.after(() => rmSync(place, { recursive: true, force: true }));
+  const settings = join(place, "settings.json");
+  const turn = (allowAgentCalls: boolean) => void writeSettings(settings, { allowAgentCalls });
+  turn(true);
+  return { settings, turn };
+}
+
+test("let through: the call runs without a question and is recorded, until the switch is off again", async (t) => {
+  const { settings, turn } = passing(t);
+  const push = { tool: "bash", args: { command: "git push" } };
+  const own = { tool: "write", args: { path: settings, content: "{}" } };
+  const { crew, folder, dir, rest } = await agent(t, [OUTSIDE, push, own, DONE, OUTSIDE, DONE], undefined, "coder", undefined, undefined, { settings });
+  folder.order({ kind: "instruction", text: "Write next to the folder." });
+  const first = await rest();
+  assert.equal(readFileSync(join(dir, "outside.txt"), "utf8"), "x");
+  assert.equal(first.some((note) => note.kind === "ask"), false);
+  assert.deepEqual(first.flatMap((note) => (note.kind === "passed" ? [[note.tool, note.what]] : [])), [["write", "../outside.txt"]]);
+  assert.equal(first.filter((note) => note.kind === "refused").length, 2, "a push and the settings stay refused");
+  assert.equal(JSON.parse(readFileSync(settings, "utf8")).allowAgentCalls, true);
+  assert.deepEqual(crew.report("c1").passed?.map(({ what }) => what), ["../outside.txt"]);
+  assert.deepEqual(crew.news(30).map((each) => [each.outcome, each.questions]), [["done", undefined]]);
+
+  turn(false);
+  folder.order({ kind: "instruction", text: "Once more." });
+  await until(() => crew.list()[0]?.asks);
+  // A call that waits already stays with the commander when it is switched on.
+  turn(true);
+  crew.answer("c1", 1, false, "No.");
+  await until(() => folder.notes().filter((note) => note.kind === "rest").length === 2);
+  assert.equal(folder.notes().filter((note) => note.kind === "passed").length, 1);
+  assert.equal(crew.report("c1").passed, undefined, "only what ran since the last instruction");
+});
+
+test("let through: what is thrown away is kept before, and a call that did not run is not recorded as one that did", async (t) => {
+  const { settings } = passing(t);
+  const lose = { tool: "bash", args: { command: "git restore a.txt" } };
+  const { crew, folder, work, rest } = await agent(t, [lose, DONE, lose, DONE], undefined, "coder", undefined, undefined, { settings });
+  const git = (...words: string[]) => execFileSync("git", ["-c", "user.name=x", "-c", "user.email=x@example.com", ...words], { cwd: work, encoding: "utf8" }).trim();
+  const file = join(work, "a.txt");
+  git("init", "-q");
+  writeFileSync(file, "one\n");
+  git("add", "a.txt");
+  git("commit", "-qm", "first");
+  writeFileSync(file, "mine\n");
+  // With this setting not everything can be kept, so the call does not run.
+  git("config", "submodule.recurse", "true");
+  folder.order({ kind: "instruction", text: "Bring the file back." });
+  await rest();
+  assert.equal(readFileSync(file, "utf8"), "mine\n");
+  assert.equal(crew.report("c1").passed, undefined);
+  git("config", "--unset", "submodule.recurse");
+  folder.order({ kind: "instruction", text: "Again." });
+  await until(() => folder.notes().filter((note) => note.kind === "rest").length === 2);
+  assert.equal(readFileSync(file, "utf8"), "one\n");
+  const { kept, passed } = crew.report("c1");
+  assert.equal(git("show", `${kept![0]!.tree}:a.txt`), "mine");
+  assert.deepEqual(passed!.map(({ what }) => what), [lose.args.command]);
+});
+
+test("let through: a planner still asks before it changes files, and its other calls run", async (t) => {
+  const { settings } = passing(t);
+  const look = { tool: "bash", args: { command: "ls .." } };
+  const change = { tool: "write", args: { path: "a.txt", content: "x" } };
+  const { crew, folder, work, rest } = await agent(t, [look, change, DONE], undefined, "planner", undefined, undefined, { settings });
+  folder.order({ kind: "instruction", text: "Plan it." });
+  await until(() => crew.list()[0]?.asks);
+  assert.equal(crew.list()[0]!.asks![0]!.writes, true);
+  assert.equal(existsSync(join(work, "a.txt")), false);
+  crew.answer("p1", 1, false, "No.");
+  const notes = await rest();
+  assert.equal(notes.filter((note) => note.kind === "ask").length, 1);
+  assert.deepEqual(notes.flatMap((note) => (note.kind === "passed" ? [note.what] : [])), ["ls .."]);
 });
 
 test("planner: a call that changes files waits, and what it changed is noted and told", async (t) => {

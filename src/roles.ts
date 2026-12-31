@@ -135,6 +135,11 @@ export interface Settings {
   /** Which questions are answered when the user does not do it, and after how long. The file has it apart from the limits: an older version
    * that runs beside this one refuses a limit it does not know. */
   unattended: Record<Waiting, Wait>;
+  /**
+   * Whether a call of an agent that would wait for the commander is let through by plain code. The file has it as a key of its own at the top,
+   * because an older version that runs beside this one leaves alone what it does not know there.
+   */
+  allowAgentCalls: boolean;
   /** Whether the user switched the models of Antigravity on, which a pi extension brings (see antigravity.ts). */
   antigravity: boolean;
   /** For whom the user switched which plugins on, by the name pi's settings have for them (see plugins.ts). What is missing is off. */
@@ -200,6 +205,22 @@ export function readSettings(file: string, chosen?: string): Settings {
   return checked(contentOf(file), file, chosen);
 }
 
+/**
+ * Tells whether the calls of an agent run without the commander at this moment. It is read anew for every call, so a change counts from the
+ * next one on.
+ *
+ * @param file - the settings file, as the commander named it in the task; missing in a task of an older version
+ * @returns false as well when the file is missing or has a mistake: then the commander is asked, as it always was
+ */
+// TEST:roles.test.ts[agent calls], worker.test.ts[let through]
+export function letsThrough(file: string | undefined): boolean {
+  try {
+    return file !== undefined && readSettings(file).allowAgentCalls;
+  } catch {
+    return false;
+  }
+}
+
 /** The content of the file, not checked yet; an empty object when there is no file. */
 function contentOf(file: string): any {
   if (!existsSync(file)) return {};
@@ -254,7 +275,7 @@ function placesIn(seats: unknown, templates: Template[], wrong: (what: string) =
 function checked(found: unknown, place: string, chosen?: string): Settings {
   const slots: Places = { commander: {}, planner: {}, coder: {}, debugger: {} };
   const roles: Settings["roles"] = { commander: [], planner: [], coder: [], debugger: [] };
-  const settings: Settings = { templates: [], presets: [], preset: FIRST.id, slots, roles, second: [], limits: { ...LIMITS }, unattended: { ...UNATTENDED }, antigravity: false, plugins: {}, allowed: { tools: {}, commands: [], folders: [] } };
+  const settings: Settings = { templates: [], presets: [], preset: FIRST.id, slots, roles, second: [], limits: { ...LIMITS }, unattended: { ...UNATTENDED }, allowAgentCalls: false, antigravity: false, plugins: {}, allowed: { tools: {}, commands: [], folders: [] } };
   const wrong = (what: string) => new Error(`${place}: ${what}`);
   // A text or a list would otherwise be spread key by key into the file.
   if (!isRecord(found)) throw wrong("the settings have to be an object.");
@@ -266,6 +287,8 @@ function checked(found: unknown, place: string, chosen?: string): Settings {
   if (!isRecord(limits)) throw wrong('"limits" has to be an object.');
   if (![undefined, true, false].includes(found.antigravity as any)) throw wrong('"antigravity" has to be true or false.');
   settings.antigravity = found.antigravity === true;
+  if (![undefined, true, false].includes(found.allowAgentCalls as any)) throw wrong('"allowAgentCalls" has to be true or false.');
+  settings.allowAgentCalls = found.allowAgentCalls === true;
   const plugins = found.plugins ?? {};
   if (!isRecord(plugins)) throw wrong('"plugins" has to be an object.');
   for (const [id, use] of Object.entries(plugins)) {
@@ -428,7 +451,8 @@ export function labelOf(template: Template, all: Template[]): string {
  *   `removeTemplate` (an id), `preset` (`{id?, name, from?}`: with an id a new name for that one, without one a new preset, with the places of
  *   the one that `from` names), `removePreset` (an id), `roles` (per role the places to change in the preset that counts here; each value is
  *   a template id, a direct `{model, thinking?}` choice, or `null` to empty the place), `prune` (true to drop templates no preset uses),
- *   `limits` (the ones to change), `unattended` (per kind of question what to change of `{on, seconds}`), `antigravity` (true or false),
+ *   `limits` (the ones to change), `unattended` (per kind of question what to change of `{on, seconds}`), `allowAgentCalls` and
+ *   `antigravity` (true or false),
  *   `plugins` (per plugin the switches to change) and `allow` (`{grants, on}`: whether the
  *   commander may do these things without a question)
  * @param chosen - the id of the preset that the space uses, as in {@link readSettings}
@@ -442,10 +466,10 @@ export function writeSettings(file: string, change: any, chosen?: string): Setti
   const wrong = (what: string) => new Error(`the change: ${what}`);
   if (!isRecord(change)) throw wrong("it has to be an object.");
   // A file may hold parts a newer version wrote; a change may not, a misspelled "role" would look saved and do nothing.
-  const parts = ["template", "removeTemplate", "preset", "removePreset", "roles", "prune", "limits", "unattended", "antigravity", "plugins", "allow"];
+  const parts = ["template", "removeTemplate", "preset", "removePreset", "roles", "prune", "limits", "unattended", "allowAgentCalls", "antigravity", "plugins", "allow"];
   const unknown = Object.keys(change).find((key) => !parts.includes(key));
   if (unknown !== undefined) throw wrong(`there is no "${unknown}", only ${parts.join(", ")}.`);
-  const { template, removeTemplate, preset, removePreset, roles = {}, prune, limits = {}, unattended = {}, antigravity, plugins = {}, allow } = change as Record<string, any>;
+  const { template, removeTemplate, preset, removePreset, roles = {}, prune, limits = {}, unattended = {}, allowAgentCalls, antigravity, plugins = {}, allow } = change as Record<string, any>;
   if (!isRecord(roles)) throw wrong('"roles" has to be an object.');
   if (prune !== undefined && typeof prune !== "boolean") throw wrong('"prune" has to be true or false.');
   if (!isRecord(limits)) throw wrong('"limits" has to be an object.');
@@ -507,6 +531,7 @@ export function writeSettings(file: string, change: any, chosen?: string): Setti
   // Who has only the models from before does not get a list with one name.
   if (found.presets || others.length || head.name !== FIRST.name) next.presets = [head, ...others];
   if (antigravity !== undefined) next.antigravity = antigravity;
+  if (allowAgentCalls !== undefined) next.allowAgentCalls = allowAgentCalls;
   for (const [name, value] of Object.entries(unattended)) {
     if (!isRecord(value)) throw wrong(`"${name}" in "unattended" has to be an object.`);
     const { atOnce, ...old } = next.unattended?.[name] ?? {};
@@ -656,5 +681,8 @@ export function settingsText(settings: Settings, own: string): string {
     }),
     `Limits: ${limits.agents} agents at once, ${limits.rounds} failed reports in a row about the same work (${limits.rounds * ALL_ROUNDS} in all), ${limits.minutes} minutes per instruction.`,
     ...(plugins.length ? [`Plugins of pi that the user gave your agents: ${plugins.join(", ")}.`] : []),
+    ...(settings.allowAgentCalls
+      ? ["The user lets the calls of your agents run without asking you. What ran that way stands in `passed` of task_report: look at it when you judge the work."]
+      : []),
   ].join("\n");
 }

@@ -8,7 +8,7 @@ import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { Env } from "./backend.ts";
 import { codeProgram, isToolName } from "./grants.ts";
-import { type Ask, type Verdict, type Work, judge, judgeRead, judgeShell, refusedCommand, together, within } from "./guard.ts";
+import { type Ask, type Verdict, type Work, judge, judgeRead, judgeShell, judgeText, refuseCode, refusedCommand, together, within } from "./guard.ts";
 import { type PluginUser, readSettings, settingsFile } from "./roles.ts";
 import { deviceLock } from "./locks.ts";
 import type { Repeat } from "./tasks.ts";
@@ -77,7 +77,7 @@ const execute: Check = ({ language, code, file, background }, work) => {
   const text = String(code ?? "");
   /** Judges code in another language: only the user can allow it, call by call or until the commander restarts. */
   const foreign = (): Verdict | undefined => {
-    const refuse = refusedCommand(text, work);
+    const refuse = refusedCommand(text, work) ?? refuseCode(text, work);
     if (refuse) return { refuse };
     const program = work.allowed && codeProgram(String(language));
     if (program !== undefined && work.allowed?.programs?.includes(program)) return undefined;
@@ -277,6 +277,36 @@ function commandsIn(value: unknown, named = false): string[] {
   return Object.entries(value).flatMap(([key, each]) => commandsIn(each, COMMANDS.test(key)));
 }
 
+/** Collects every text of a call, also the names of its parameters: a change of several files can have their paths there. */
+function textsIn(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (typeof value !== "object" || value === null) return [];
+  return Object.entries(value).flatMap(([key, each]) => [key, ...textsIn(each)]);
+}
+
+/**
+ * Looks for keys and for the files of dgrm in what an agent hands to a tool that was not tried.
+ *
+ * @param input - the parameters
+ * @param work - who calls it and where
+ * @returns why the call is refused, or that the commander itself has to look at it; undefined when nothing of that is named
+ */
+// TEST:plugins.test.ts[own files]
+function reaches(input: Record<string, unknown>, work: Work): Verdict | undefined {
+  if (!work.own) return undefined;
+  let args: unknown;
+  try {
+    // The gateway also takes the parameters of its tool as a text.
+    args = typeof input.args === "string" ? JSON.parse(input.args) : undefined;
+  } catch {
+    // The gateway cannot read it either.
+  }
+  // Everybody else may run a command, so what a planner may not do says nothing here.
+  const shell: Work = work.role === "planner" ? { ...work, role: "coder" } : work;
+  const near = (verdict: Verdict | undefined) => (verdict && "ask" in verdict && verdict.near ? verdict : undefined);
+  return together([...textsIn([input, args]).map((text) => judgeText(text, work)), ...commandsIn([input, args]).map((text) => near(judgeShell(text, shell)))]);
+}
+
 /**
  * Writes the parameters of a call for the user, who has to judge them.
  *
@@ -343,9 +373,14 @@ export function judgePlugin(plugin: Plugin, tool: string, input: Record<string, 
     const tried = triesOut(tool, input, work);
     if (tried) return tried.verdict;
   }
+  const reached = reaches(input, work);
+  if (reached && "refuse" in reached) return reached;
   const name = work.allowed && lasting(plugin, tool, input);
   if (name && work.allowed?.tools[plugin.id]?.includes(name)) return undefined;
-  const ask = unclear(`${tool} belongs to the plugin ${plugin.name}, and nobody tried it with these rules.`, work);
+  const ask: Ask = {
+    ...unclear(`${tool} belongs to the plugin ${plugin.name}, and nobody tried it with these rules.${reached ? ` ${reached.ask}` : ""}`, work),
+    ...(reached ? { near: true } : {}),
+  };
   return name ? { ...ask, always: [{ plugin: plugin.id, tool: name }] } : ask;
 }
 

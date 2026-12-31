@@ -3,7 +3,7 @@ import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, writeFileSync
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { debuggerIncomplete, isModelName, labelOf, orderFor, readSettings, settingsFile, settingsText, writeSettings } from "../src/roles.ts";
+import { debuggerIncomplete, isModelName, labelOf, letsThrough, orderFor, readSettings, settingsFile, settingsText, writeSettings } from "../src/roles.ts";
 
 /** Makes the path of a settings file that is removed after the test. */
 function place(t: { after(fn: () => void): void }): string {
@@ -28,6 +28,7 @@ test("read: what is missing is filled in, and a mistake is named", (t) => {
     ...{ presets: [{ id: "p1", name: "Default", slots: EMPTY, trouble: {} }], preset: "p1" },
     limits: { agents: 3, rounds: 3, minutes: 30 },
     unattended: { confirmations: { on: false, seconds: 60 }, form: { on: false, seconds: 300 } },
+    allowAgentCalls: false,
     antigravity: false,
     plugins: {}, allowed: { tools: {}, commands: [], folders: [] },
   });
@@ -295,6 +296,34 @@ test("direct choice: a role place takes {model, thinking?} directly, reuses unna
     { prune: "yes" },
   ]) {
     assert.throws(() => writeSettings(file, bad), /^Error: the change: /, JSON.stringify(bad));
+  }
+});
+
+test("agent calls: off until the user switches it on, and whatever cannot be read is off", (t) => {
+  const file = place(t);
+  assert.equal(letsThrough(undefined), false, "a task of an older version");
+  assert.equal(letsThrough(file), false, "no file");
+  // A file of an older version, with a key of a newer one.
+  writeSettings(file, { limits: { minutes: 5 } });
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), madeUp: { a: 1 } }));
+  assert.equal(readSettings(file).allowAgentCalls, false);
+  assert.doesNotMatch(settingsText(readSettings(file), "a/b"), /without asking you/);
+
+  writeSettings(file, { allowAgentCalls: true });
+  assert.equal(letsThrough(file), true);
+  assert.match(settingsText(readSettings(file), "a/b"), /without asking you/);
+  const saved = JSON.parse(readFileSync(file, "utf8"));
+  // At the top: an older version refuses what it does not know in the limits and in the questions, and leaves alone what stands here.
+  assert.deepEqual([saved.allowAgentCalls, saved.madeUp, saved.unattended], [true, { a: 1 }, undefined]);
+  // The confirmations are another switch.
+  writeSettings(file, { unattended: { confirmations: { on: true } } });
+  writeSettings(file, { allowAgentCalls: false });
+  assert.deepEqual([letsThrough(file), readSettings(file).unattended.confirmations.on], [false, true]);
+
+  assert.throws(() => writeSettings(file, { allowAgentCalls: "yes" }), /"allowAgentCalls" has to be true or false/);
+  for (const content of ["{", JSON.stringify({ allowAgentCalls: true, limits: { made: 1 } }), JSON.stringify({ allowAgentCalls: "true" })]) {
+    writeFileSync(file, content);
+    assert.equal(letsThrough(file), false, content);
   }
 });
 

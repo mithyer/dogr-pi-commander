@@ -7,7 +7,8 @@ import { basename, dirname, isAbsolute, join, relative, resolve } from "node:pat
 import { fileURLToPath } from "node:url";
 import { type Allowed, type Grant, type Passing, codeProgram, commandGrant, isFolder } from "./grants.ts";
 import type { Role } from "./roles.ts";
-import type { Task } from "./tasks.ts";
+import { TASK_VAR, type Task } from "./tasks.ts";
+import { installedIn } from "./version.ts";
 
 /** The tools an agent can have: those of pi for files and commands, and `report` of the worker extension. */
 const TOOLS = ["read", "bash", "edit", "write", "grep", "find", "ls", "report"];
@@ -168,6 +169,11 @@ export interface Work extends Pick<Task, "role" | "folder" | "around" | "plan" |
   state?: string;
   /** The folder of pi's settings and logins, when it is not the usual one. */
   pi?: string;
+  /**
+   * What belongs to dgrm itself, see {@link ownPlaces}: an agent may read it, and nobody can allow it to change anything there. Only agents
+   * have it. The commander has no tool that writes, and the user judges its calls.
+   */
+  own?: string[];
   /** What the user allowed for good. Only the commander has it: for its agents the commander decides, call by call. */
   allowed?: Allowed;
 }
@@ -191,6 +197,11 @@ export interface Ask {
   loses?: string[];
   /** The folders outside of the work folder, when reading them is all that has to be allowed. */
   reads?: string[];
+  /**
+   * Set when the call may change something in a folder that holds files of dgrm, or in the one of pi, whose plugins run inside of dgrm. Plain
+   * code cannot tell what it reaches there, so such a call waits for the commander also when the user lets the others through.
+   */
+  near?: true;
 }
 
 /** Why a tool call does not simply run: it is refused for good, or somebody has to allow it first. */
@@ -1385,6 +1396,96 @@ function matches(path: string, wild: boolean): Place[] {
   return found;
 }
 
+/** What the folders of dgrm are called. */
+const DGRM = "dogr-pi-commander";
+
+/**
+ * Names what belongs to dgrm itself and decides what its agents may do: the settings with everything that is allowed for good, the state
+ * with the tasks and the list of locks, and the installed program. When the user lets the calls of agents through, nobody else keeps an
+ * agent from switching that on or from answering itself.
+ *
+ * @param settings - the settings file that the commander reads, when it is known
+ * @returns absolute paths of folders and files. A copy of the program that install.sh did not make is a project like any other.
+ */
+// TEST:guard.test.ts[own files]
+export function ownPlaces(settings?: string): string[] {
+  const program = installedIn();
+  return [
+    join(homedir(), ".config", DGRM),
+    join(homedir(), ".local", "state", DGRM),
+    ...(settings ? [basename(dirname(settings)) === DGRM ? dirname(settings) : settings] : []),
+    ...(program ? [program] : []),
+  ];
+}
+
+/** The real paths of {@link Work.own}. */
+const ownPaths = ({ own = [] }: Work): string[] => own.map((path) => real(path));
+
+/** An environment variable with the folder of the agent's task, as a shell writes it and as other languages read it. */
+const TASK_IN_SHELL = new RegExp(String.raw`\$\{?${TASK_VAR}\b`);
+const TASK_IN_CODE = new RegExp(String.raw`env\w*(\.get)?\W{1,3}${TASK_VAR}\b`, "i");
+
+/**
+ * Tells whether code in another language names the files of dgrm. A path that it puts together from parts is not found.
+ *
+ * @param text - the code
+ * @param work - the work
+ * @returns why it is refused, or undefined
+ */
+// TEST:guard.test.ts[own files]
+export function refuseCode(text: string, work: Work): string | undefined {
+  if (!work.own) return undefined;
+  const home = `${homedir()}/`;
+  // Without the home folder in front, because it can be written as `~`, `$HOME` or a call.
+  const forms = [...work.own, ...(work.state ? [work.state] : [])].flatMap((path) => [path, real(path)]).map((path) => (path.startsWith(home) ? path.slice(home.length) : path));
+  return forms.some((form) => text.includes(form)) || TASK_IN_CODE.test(text) ? "This code names files of dgrm itself, and no agent changes them." : undefined;
+}
+
+/** What is said about a call that may reach dgrm in a way that plain code cannot see. */
+const MAY_REACH = "What lies there can change dgrm itself.";
+
+/**
+ * Tells whether a path leads to a folder that holds something of dgrm, or into the folder of pi, whose plugins run inside of dgrm.
+ *
+ * @param path - the path from {@link whole}
+ * @param wild - whether it can hold patterns
+ * @param own - the paths from {@link ownPaths}
+ * @param work - the work
+ */
+function mayReach(path: string, wild: boolean, own: string[], work: Work): boolean {
+  const pi = [join(homedir(), ".pi"), ...(work.pi ? [work.pi] : [])].map((each) => real(each));
+  return readings(path)
+    .flatMap((each) => matches(each, wild))
+    .map(realOf)
+    .some((target) => own.some((each) => each.startsWith(`${target.replace(/\/$/, "")}/`)) || pi.some((each) => target === each || target.startsWith(`${each}/`)));
+}
+
+/**
+ * Judges a text that an agent hands to a tool of a plugin of which nobody knows what it does with it. A path to keys or to the files of dgrm
+ * is refused, because without the commander nobody else would see it.
+ *
+ * @param text - the text
+ * @param work - the work
+ * @returns why the call is refused or has to be allowed by the commander itself, or undefined; always undefined for the commander's own calls
+ */
+// TEST:plugins.test.ts[own files]
+export function judgeText(text: string, work: Work): Verdict | undefined {
+  if (!work.own) return undefined;
+  const ask = MAY_REACH;
+  if (!text.includes("\n")) {
+    try {
+      const path = whole(text.trim(), work.folder);
+      const own = ownPaths(work);
+      const refuse = refuseTarget(path, false, keptPaths(work), work, false) ?? refuseTarget(path, false, own, work, true);
+      if (refuse) return { refuse };
+      if (/^([/~]|file:)/.test(text.trim()) && mayReach(path, false, own, work)) return { ask, near: true };
+    } catch {
+      // An address that is no path of this computer.
+    }
+  }
+  return refuseCode(text, work) ? { ask, near: true } : undefined;
+}
+
 /** The real paths of what no agent may touch: the files of the commander, passwords and keys. */
 const keptPaths = (work: Work): string[] =>
   [...(work.state ? [work.state] : []), ...SECRETS.map((name) => join(homedir(), name)), ...loginsOf(work)].map((path) => real(path));
@@ -1460,6 +1561,8 @@ function judgePath(path: string, work: Work, writes: boolean): Verdict | undefin
     if (basename(real(path)) !== "plan.md") return { refuse: "The files of the commander are not for agents." };
     return writes ? { refuse: "A plan is written by its planner alone, with write or edit." } : undefined;
   }
+  // Before the work folder: the settings can lie in it, for example among files that the user keeps in git.
+  if (writes && work.own?.some((place) => within(path, place))) return { refuse: `${path} belongs to dgrm itself, and no agent changes it.` };
   if (DEVICES.test(path) || [work.folder, tmpdir(), "/tmp"].some((root) => within(path, root))) return undefined;
   if (writes && (among(STARTUP) || (work.pi && within(path, work.pi)))) return { refuse: `${path} decides what runs later.` };
   const ask = `${path} is not inside the work folder ${work.folder}.`;
@@ -1537,6 +1640,21 @@ function written(name: string, words: string[], index: number): boolean {
 }
 
 /**
+ * Tells whether a command is known to do nothing but read, whatever the commands beside it hand to it. Git, shells and `find -exec` have
+ * rules of their own and do not count.
+ *
+ * @param words - the words of the command
+ * @param defined - the functions that the same text defines
+ * @returns false when it may change something
+ */
+function onlyLooks(words: string[], defined: Set<string>): boolean {
+  const { from, inner } = program(words);
+  const name = basename(words[from] ?? "");
+  if (inner !== undefined || name === "git" || name === "eval" || SHELLS.has(name)) return false;
+  return !(name === "find" && words.some((word) => FIND_RUNS.test(word))) && judgeLook(words, defined) === undefined;
+}
+
+/**
  * Checks a shell text. This is a best effort against mistakes: a script file or another language can do anything.
  *
  * @param text - the text
@@ -1545,7 +1663,7 @@ function written(name: string, words: string[], index: number): boolean {
  * @param start - the folder the text runs in, or undefined when that is not known
  * @returns why it is refused, or undefined
  */
-// TEST:guard.test.ts[commands, asked, links]
+// TEST:guard.test.ts[commands, asked, links, own files]
 function refuseShell(text: string, work: Work, asks: Ask[], start: string | undefined): string | undefined {
   const { folder } = work;
   let at: string | undefined = start;
@@ -1563,6 +1681,12 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
   const toShell = commands.some(({ words }) => words.some((word, i) => RUNS_TEXT.has(basename(word)) && (word !== "." || i === 0)));
   const kept = keptPaths(work);
   const defined = new Set(commands.flatMap(({ defines, words }) => defines ?? (words[0] === "function" && words[1] ? words[1] : [])));
+  const own = ownPaths(work);
+  /** Why no command here may change something: one of them names a file of dgrm, and any other one can get that name from it. */
+  let named: string | undefined;
+  /** The questions about a place from which dgrm can be changed. */
+  const above: Ask[] = [];
+  const looks = !own.length || commands.every(({ words }) => onlyLooks(words, defined));
   for (const { words, targets, patterns, texts = [] } of commands) {
     if (at !== undefined && within(at, folder)) visited.add(at);
     const { from, piped, inner } = program(words);
@@ -1571,7 +1695,10 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
     /** The folder before this command, which its own words start from. */
     const here = at;
     let reason: string | undefined;
-    for (const each of texts) reason ??= toShell ? refuseShell(each, work, asks, here) : refusedCommand(each, work);
+    // What only goes into a file, such as a page that names the settings, changes nothing of dgrm.
+    for (const each of texts) reason ??= toShell ? refuseShell(each, work, asks, here) : refusedCommand(each, { ...work, own: undefined });
+    if (own.length && !SHELLS.has(name) && codeProgram(name) !== undefined) reason ??= refuseCode([...rest, ...texts].join("\n"), work);
+    if (own.length && [...words, ...targets.map(({ word }) => word)].some((word) => TASK_IN_SHELL.test(word))) reason ??= "The files of the commander are not for agents.";
     if (reason) return reason;
     if (inner !== undefined) {
       reason = refuseShell(inner, work, asks, at);
@@ -1641,17 +1768,25 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
     if (needs) asks.push({ ask: needs });
     // Outside the work folder every plain word can name a file, so each of them is looked at.
     const away = here !== undefined && ![folder, tmpdir(), "/tmp"].some((root) => within(here, root));
-    const own = words.map((word, i) => ({ word, writes: i > from && written(name, rest, i - from - 1) }));
-    const named = [...own.filter((_each, i) => i !== from), ...targets];
-    for (const { word, writes } of named) {
+    const parameters = words.map((word, i) => ({ word, writes: i > from && written(name, rest, i - from - 1) }));
+    for (const { word, writes } of [...parameters.filter((_each, i) => i !== from), ...targets]) {
       const refuse = refuseKept(word, here ?? folder, patterns.has(word), kept, work, writes);
       if (refuse) return refuse;
+      const theirs = own.length ? refuseKept(word, here ?? folder, patterns.has(word), own, work, true) : undefined;
+      if (theirs && writes) return theirs;
+      named ??= theirs;
       const path = pathIn(word) ?? (away && !word.startsWith("-") ? word : undefined);
       if (path === undefined) continue;
       const verdict = judgePath(absolute(path, here ?? folder), work, writes);
       if (verdict && "refuse" in verdict) return verdict.refuse;
-      if (verdict) asks.push(verdict);
+      if (!verdict) continue;
+      asks.push(verdict);
+      if (own.length && mayReach(whole(path, here ?? folder), patterns.has(word), own, work)) above.push(verdict);
     }
+  }
+  if (!looks) {
+    if (named) return `${named} To read it, use a command that does nothing else.`;
+    for (const each of above) Object.assign(each, { ask: `${each.ask} ${MAY_REACH}`, near: true });
   }
   for (const each of asks) if (each.loses) each.loses = [...new Set([...each.loses, ...visited])];
   return undefined;
@@ -1700,6 +1835,7 @@ export function together(verdicts: (Verdict | undefined)[]): Verdict | undefined
     ...(passing ? { session: once(asks.flatMap((each): Passing[] => each.always ?? each.session!)) } : {}),
     ...(also.length ? { also } : {}),
     ...(loses.length ? { loses } : {}),
+    ...(asks.some(({ near }) => near) ? { near: true } : {}),
   };
 }
 

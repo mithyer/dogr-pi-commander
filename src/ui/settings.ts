@@ -137,6 +137,19 @@ const WAITING_TEXTS: Record<Waiting, { name: string; about: string }> = {
   },
 };
 
+/** What the switch for the calls of agents is called, and what the "?" beside it shows. */
+const CALLS_TEXT = {
+  name: "Calls of agents: do not ask",
+  about:
+    "What an agent would ask the commander about runs at once, and nobody looks at it before. That lets through: the network, also sending " +
+    "something out; reading and writing outside its folder; throwing away changes that are not committed, branches, tags and stashes, which are kept before as " +
+    "always; amend, rebase, merge and switching the branch; installing programs and changing services or the keychain; and every tool of a plugin or an MCP server, also on a real phone. " +
+    "Refused as before: a push, publishing, reading keys, rewriting the whole history, steering terminals, and changing the settings or files of dgrm. " +
+    "A planner still asks before it changes files, and so does a call that may change a folder with files of dgrm in it. A device in use stays taken. " +
+    "These rules catch mistakes and are no sandbox: a script can get around them. What ran is listed with the agent. The switch counts from the next call; a call that waits already is " +
+    "still answered by the commander. Agents that an older dgrm started go on asking until they are opened again.",
+};
+
 /** The room for the name of such a question: the longest one and a gap. */
 const WAITING_WIDTH = Math.max(...Object.values(WAITING_TEXTS).map(({ name }) => name.length)) + 2;
 
@@ -172,8 +185,8 @@ export class SettingsWindow extends Steps {
   readonly #actions: PageActions;
   /** The models pi offers; unknown until it answered. */
   #models?: string[];
-  /** The limit or the kind of question whose explanation is open. */
-  #explained?: keyof Limits | Waiting;
+  /** The limit, the kind of question or the switch whose explanation is open. */
+  #explained?: keyof Limits | Waiting | "calls";
 
   /**
    * @param store - reads and writes the settings
@@ -200,7 +213,7 @@ export class SettingsWindow extends Steps {
       models: (width) => this.#overview(width),
       limits: (width) => this.#limits(width),
       plugins: (width) => this.#plugins(width),
-      allowed: (width) => [...this.#unattended(width), "", ...this.#allowed()],
+      allowed: (width) => [...this.#unattended(width), "", ...this.#calls(width), "", ...this.#allowed()],
       about: () => this.#about(),
     };
     this.begin({
@@ -497,13 +510,35 @@ export class SettingsWindow extends Steps {
     return rows;
   }
 
+  /** The switch that lets the calls of agents run without the commander. */
+  // TEST:settings.test.ts[agent calls]
+  #calls(width: number): Row[] {
+    const { allowAgentCalls: on } = this.#store.read();
+    const { name, about } = CALLS_TEXT;
+    const narrow = width < 2 + WAITING_WIDTH + WAITING_REST;
+    return [
+      heading("When an agent would ask the commander"),
+      grey("On: the call runs at once, and nobody looks at it before. For every commander on this computer."),
+      "",
+      ...(narrow ? [`  ${name}`] : []),
+      {
+        lead: `  ${narrow ? "" : name.padEnd(WAITING_WIDTH)}`,
+        buttons: [
+          { label: `${mark(on)} ${on ? "On" : "Off"}`, plain: true, hue: on ? "yellow" : undefined, press: () => void this.#write({ allowAgentCalls: !on }) },
+          small("?", () => (this.#explained = this.#explained === "calls" ? undefined : "calls"), "grey"),
+        ],
+        below: this.#explained === "calls" ? `    ${grey(about)}` : undefined,
+      },
+    ];
+  }
+
   /** What the user allowed for good, each with a button that takes it back. */
   #allowed(): Row[] {
     const { tools, commands, folders } = this.#store.read().allowed;
     const installed = this.#store.plugins();
     const rows: Row[] = [
       heading("Always allowed"),
-      grey("What every commander on this computer does without asking you. For its agents the commander decides."),
+      grey("What every commander on this computer does without asking you. It does not count for its agents."),
       grey("What you allowed for one session is not listed."),
     ];
     /** Lists some of it in a fixed order: what is allowed next must not move the others. */

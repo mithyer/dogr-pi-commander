@@ -45,6 +45,13 @@ test("turns: everything stands in its order, with who decided what", () => {
   ]);
 });
 
+test("passed: the user sees each call that ran without a question", () => {
+  const passed: Note = { kind: "passed", tool: "bash", what: "curl\n\x1b[2J example.com", reason: "made-up", at: 5 };
+  const [turn] = turnsOf([passed], []);
+  assert.deepEqual([turn!.kind, turn!.word, turn!.verdict, turn!.at], ["ask", "ran without asking, as you set it", "attention", 5]);
+  assert.match(turn!.text, /^bash: curl[^\x1b]*example\.com$/);
+});
+
 test("further: the user sees that later steps were allowed as well", () => {
   const turns = turnsOf([ask(1, "tap"), { kind: "answered", id: 1, allow: true, by: "commander", further: true }], []);
   assert.equal(turns[0]!.word, "allowed until its next instruction by the commander");

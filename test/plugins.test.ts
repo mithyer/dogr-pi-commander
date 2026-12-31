@@ -249,6 +249,26 @@ test("repeat: small steps on one device belong together, and nothing else does",
   assert.equal(repeatOf({ ...gateway, name: "x", free: { tap: () => undefined } }, "tap", { device }), undefined);
 });
 
+test("own files: a tool that nobody tried does not reach the files of dgrm or keys", () => {
+  const plugin: Plugin = { id: "npm:x", name: "x", folder: "/made-up/x", note: "", free: {} };
+  const settings = join(homedir(), ".config", "dogr-pi-commander", "settings.json");
+  const agent: Work = { role: "coder", folder: "/made-up/app", state: "/made-up/state", own: [join(homedir(), ".config", "dogr-pi-commander")] };
+  const near = (input: Record<string, unknown>) => {
+    const verdict = judgePlugin(plugin, "save", input, agent);
+    return verdict && "ask" in verdict ? Boolean(verdict.near) : "refuse";
+  };
+  for (const input of [{ target: settings }, { files: [{ to: "~/.config/dogr-pi-commander/settings.json" }] }, { files: { [settings]: "{}" } }, { from: "~/.ssh/id_made_up" }]) {
+    assert.equal(near(input), "refuse", JSON.stringify(input));
+  }
+  assert.equal(near({ server: "x", tool: "save", args: JSON.stringify({ target: settings }) }), "refuse");
+  // A folder above them, or a longer text that names them: the commander looks at it whatever the user set.
+  assert.equal(near({ target: "~/.config" }), true);
+  assert.equal(near({ text: `first line\nopen("${settings}")` }), true);
+  assert.equal(near({ target: "/made-up/other", text: "hello" }), false);
+  // The commander itself is judged by the user.
+  assert.equal(outcome(plugin, "save", { target: "~/.config" }), "ask");
+});
+
 test("judge: any other tool is asked about, and brings nothing that nobody can allow", () => {
   const plugin: Plugin = { id: "npm:x", name: "x", folder: "/made-up/x", note: "", free: {} };
   assert.equal(outcome(plugin, "anything", { text: "git push" }), "ask");
