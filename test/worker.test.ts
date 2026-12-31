@@ -581,6 +581,22 @@ test("let through: what is thrown away is kept before, and a call that did not r
   assert.deepEqual(passed!.map(({ what }) => what), [lose.args.command]);
 });
 
+test("let through: a place of keys stays refused, and another hidden file is read", async (t) => {
+  const { settings } = passing(t);
+  const cat = (path: string) => ({ tool: "bash", args: { command: `cat ${path}` } });
+  const steps = [{ tool: "read", args: { path: "~/.git-credentials" } }, cat("~/.git-credentials"), cat("~/.config/made-up/a.txt"), DONE];
+  const { crew, folder, dir, model, rest } = await agent(t, steps, undefined, "coder", undefined, undefined, { settings });
+  writeFileSync(join(dir, ".git-credentials"), "made-up-login");
+  mkdirSync(join(dir, ".config/made-up"), { recursive: true });
+  writeFileSync(join(dir, ".config/made-up/a.txt"), "made-up-setting");
+  folder.order({ kind: "instruction", text: "Look." });
+  await rest();
+  assert.doesNotMatch(model.requests.join("\n"), /made-up-login/);
+  assert.deepEqual(crew.report("c1").refused.map(({ tool }) => tool), ["read", "bash"]);
+  // The switch keeps its meaning: the places on the list are refused, not every hidden folder.
+  assert.match(model.requests.at(-1)!, /made-up-setting/);
+});
+
 test("let through: a planner still asks before it changes files, and its other calls run", async (t) => {
   const { settings } = passing(t);
   const look = { tool: "bash", args: { command: "ls .." } };

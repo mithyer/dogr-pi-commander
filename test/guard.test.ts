@@ -614,6 +614,47 @@ test("protected: the open question for the phone and the answers from it, for ev
   }
 });
 
+/** Places of logins, histories and browsers that are refused beside those of the tests above. */
+const PLACES = [
+  ...[".git-credentials", ".config/git/credentials", ".config/gcloud/application_default_credentials.json", ".azure/msal_token_cache.json"],
+  ...[".cargo/credentials", ".cargo/credentials.toml", ".pypirc", ".config/op/config", ".config/rclone/rclone.conf", ".password-store/a.gpg"],
+  ...[".codex/auth.json", ".claude/.credentials.json", ".zsh_history", ".bash_history", "Library/Cookies/Cookies.binarycookies"],
+  ...["Library/Safari/History.db", "Library/Containers/com.apple.Safari/Data/a"],
+  ...["Google/Chrome", "Chromium", "BraveSoftware/Brave-Browser", "Microsoft Edge", "Arc/User Data", "Vivaldi", "com.operasoftware.Opera", "Firefox/Profiles"].map(
+    (name) => `Library/Application Support/${name}/a`,
+  ),
+  ...["google-chrome", "chromium", "BraveSoftware", "microsoft-edge"].map((name) => `.config/${name}/Default/Cookies`),
+  ".mozilla/firefox/a/logins.json",
+];
+
+test("protected: more places of logins, histories and browsers, by their name, in a command and through a link", (t) => {
+  const folder = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-guard-")));
+  t.after(() => rmSync(folder, { recursive: true, force: true }));
+  const work = coder(folder);
+  const missed: string[] = [];
+  for (const [index, place] of PLACES.entries()) {
+    const link = `link-${index}`;
+    symlinkSync(join(homedir(), place), join(folder, link));
+    const calls: [string, Record<string, unknown>][] = [
+      ["read", { path: `~/${place}` }],
+      ["write", { path: `~/${place}` }],
+      ["bash", { command: `cat ~/'${place}'` }],
+      ["read", { path: link }],
+      ["bash", { command: `cat ${link}` }],
+    ];
+    for (const [tool, input] of calls) if (outcome(tool, input, work) !== "refuse") missed.push(`${tool} ${place} ${JSON.stringify(input)}`);
+  }
+  assert.deepEqual(missed, []);
+  // What lies beside them is asked about as before, also the settings of the same programs.
+  for (const path of [
+    ...[".cargo/registry/src/a.rs", ".cargo/config.toml", ".config/git/ignore", ".codex/config.toml", ".claude/settings.json", ".config/made-up/a"],
+    ...["Library/Application Support/made-up/a", "Library/Application Support/Google/Chrome for Testing/a"],
+  ]) {
+    assert.equal(outcome("read", { path: `~/${path}` }, work), "ask", path);
+    assert.equal(outcome("bash", { command: `cat ~/'${path}'` }, work), "ask", path);
+  }
+});
+
 /** A work folder with links into the files of the commander, to keys, and to ordinary places. */
 function linked(t: TestContext) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-guard-")));

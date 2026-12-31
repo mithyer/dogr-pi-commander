@@ -142,10 +142,24 @@ const CHECKED = new Set([
   ...["rtk", "git", "gh", "rm", "rmdir", "sudo", "doas", "eval", "rsync", "brew", "security", "crontab", "launchctl"],
 ]);
 
-/** Places with passwords and keys, below the home folder. No agent reads or writes them, and nobody can allow it. */
+/** Folders in which browsers keep cookies, stored passwords and the history, below the home folder. */
+const BROWSERS = [
+  ...["Google/Chrome", "Chromium", "BraveSoftware", "Microsoft Edge", "Arc", "Vivaldi", "com.operasoftware.Opera", "Firefox"].map((name) => `Library/Application Support/${name}`),
+  ...["Library/Safari", "Library/Containers/com.apple.Safari", "Library/Cookies"],
+  ...[".config/google-chrome", ".config/chromium", ".config/BraveSoftware", ".config/microsoft-edge", ".mozilla"],
+];
+
+/**
+ * Known places with passwords, keys and logins, below the home folder. No agent reads or writes them, and nobody can allow it. So the list has
+ * only what holds a login or a history that can show one, and never the whole folder with the settings of a program. It is not complete.
+ */
+// TEST:guard.test.ts[protected], worker.test.ts[place of keys]
 const SECRETS = [
   ...[".ssh", ".aws", ".gnupg", ".kube", ".netrc", ".npmrc", ".docker/config.json", ".config/gh", ".config/dogr", "Library/Keychains"],
-  ...[".pi/agent/auth.json", ".pi/agent/models.json", ".pi/agent/mcp.json"],
+  ...[".pi/agent/auth.json", ".pi/agent/models.json", ".pi/agent/mcp.json", ".codex/auth.json", ".claude/.credentials.json"],
+  ...[".git-credentials", ".config/git/credentials", ".config/gcloud", ".azure", ".cargo/credentials", ".cargo/credentials.toml", ".pypirc"],
+  ...[".config/op", ".config/rclone", ".password-store", ".zsh_history", ".bash_history"],
+  ...BROWSERS,
 ];
 
 /** Places below the home folder that decide what runs later. `edit` and `write` never change them. */
@@ -1558,7 +1572,7 @@ function refuseKept(word: string, base: string, wild: boolean, kept: string[], w
 // TEST:guard.test.ts[files, protected, links]
 function judgePath(path: string, work: Work, writes: boolean): Verdict | undefined {
   const among = (names: string[]) => names.some((name) => within(path, join(homedir(), name)));
-  if (among(SECRETS) || loginsOf(work).some((login) => within(path, login))) return { refuse: `${path} holds passwords or keys.` };
+  if (among(SECRETS) || loginsOf(work).some((login) => within(path, login))) return { refuse: `${path} can hold passwords or keys.` };
   if (work.state && within(path, work.state)) {
     // The plan of a planner lies there and the others have to read it. Everything else could be used to forge an answer or a claim.
     // A link can have any name, so the one of its target counts.
