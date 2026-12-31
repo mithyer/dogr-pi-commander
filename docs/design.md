@@ -281,6 +281,10 @@ right, a card for each agent with what the commander and it said to each other; 
   (asked, 2026-12-25): the toolkit draws a heavy line until the pointer is on it, and many fonts draw that hardly wider than a thin one.
 - The window reads the files of the tasks and `threads.json` once a second (`src/ui/exchange.ts`) and writes nothing there.
 
+**Checked** on 2026-12-31 with made-up agents in tests only: the state in the lower line of a card, for an agent at work, with a
+question, at rest without a report, done, with problems found and with problems repaired; with and without colored blocks, at widths from
+24 to 110 columns with one and two cards beside each other; and a click on that line. Not looked at in a real terminal or in Dogr Desktop.
+
 **Where the models are set** (owner's decision of 2026-12-24): only here. A settings tab in Dogr Desktop and the commands
 `dgrm settings` that served it were built and then removed before any release. One place is enough, it also works over SSH and
 without the desktop. The price: it is in English only, and a commander has to run.
