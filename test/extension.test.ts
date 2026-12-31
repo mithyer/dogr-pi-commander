@@ -412,6 +412,56 @@ test("crashed: the model is told, and it goes on only when something was under w
   assert.equal(await goesOn(rests), true);
 });
 
+test("crashed: when the first look fails, the next one still knows the turn that was cut off", async (t) => {
+  const { handlers, ctx, notified } = await inSpace(t, {});
+  await handlers.get("session_shutdown")!({});
+  const pi = load();
+  const user = { type: "message", message: { role: "user" } };
+  // What was sent stands in the conversation, as with pi.
+  const getBranch = () => [user, ...pi.messages.map((message) => ({ type: "custom_message", ...message }))];
+  let failures = 0;
+  const setStatus = () => {
+    if (!failures++) throw new Error("made-up failure");
+  };
+  process.env[RENEWED_VAR] = process.env[CRASHED_VAR] = "1";
+  t.after(() => pi.handlers.get("session_shutdown")!({}));
+  await pi.handlers.get("session_start")!({ reason: "startup" }, { ...ctx, ui: { ...ctx.ui, setStatus }, sessionManager: { getBranch } });
+  assert.match(notified.at(-1)!, /made-up failure/);
+  assert.deepEqual(pi.messages.map(({ customType }) => customType), ["commander-crashed"]);
+  await until(() => failures > 1);
+  assert.deepEqual(pi.messages.map(({ customType }) => customType), ["commander-crashed", "commander-renewed"]);
+});
+
+test("long over: an agent whose goal ended so long ago that it is not known any more reminds of nothing", async (t) => {
+  const space = await inSpace(t, {});
+  const { start, handlers, messages, call, ctx, r, scope } = space;
+  const place = tasksPlace(r.env, scope.key);
+  await call("goal_status", { state: "active", summary: "made-up goal" });
+  await start("planner", "work");
+  const task = new TaskFolder(join(place, "p1"));
+  await until(() => task.notes().some((note) => note.kind === "busy"));
+  task.note({ kind: "report", report: { outcome: "question", summary: "made up", question: "A or B?" }, at: Date.now() });
+  task.note({ kind: "rest", why: "report", at: Date.now() });
+  await until(() => messages.some(({ details }) => details?.task === "p1"));
+  for (const { content } of messages) await handlers.get("message_end")!({ message: { role: "custom", customType: "agent-news", content } }, ctx);
+  await handlers.get("message_start")!({ message: {} }, ctx);
+  await handlers.get("session_shutdown")!({});
+  /** Opens the space again and ends a turn; gives how often the model is reminded of the question. */
+  const reminded = async () => {
+    const again = await openAgain(t, space, true);
+    await again.handlers.get("agent_settled")!({ aborted: false }, ctx);
+    await again.close();
+    return again.sent.filter((line) => line.includes("planner p1 still waits on a question")).length;
+  };
+  assert.equal(await reminded(), 1);
+  const file = join(place, "threads.json");
+  const kept = JSON.parse(readFileSync(file, "utf8"));
+  const ended = Date.now() - 31 * 24 * 60 * 60_000;
+  writeFileSync(file, JSON.stringify({ ...kept, threads: kept.threads.map((thread: object) => ({ ...thread, state: "done", ended })) }));
+  assert.equal(await reminded(), 0);
+  assert.deepEqual(JSON.parse(readFileSync(file, "utf8")).threads, []);
+});
+
 test("undelivered notes: a wake-up that was due and a lock that came free are told by the next commander as well", async (t) => {
   const unit = process.env[WAKE_UNIT_VAR];
   process.env[WAKE_UNIT_VAR] = "1";

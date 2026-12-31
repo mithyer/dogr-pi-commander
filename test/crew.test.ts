@@ -579,7 +579,8 @@ test("untold: news is found again until it reached the model, also of an agent t
   const again = async () => {
     const { crew } = await crewOf(r);
     crew.takeBack();
-    return { crew, news: crew.news(30).map(({ agent, outcome }) => [agent.task, agent.state, outcome]) };
+    const found = crew.news(30);
+    return { crew, found, news: found.map(({ agent, outcome }) => [agent.task, agent.state, outcome]) };
   };
   await next(crew);
   assert.deepEqual(crew.news(30), []);
@@ -587,26 +588,44 @@ test("untold: news is found again until it reached the model, also of an agent t
   assert.deepEqual((await again()).news, [["c1", "report", "done"]]);
   const later = await again();
   assert.deepEqual(later.news, [["c1", "report", "done"]], "until somebody says that it arrived");
-  later.crew.delivered("c1");
+  later.crew.delivered(later.found[0]!);
   assert.equal(folder.seen().untold, undefined);
   assert.deepEqual((await again()).news, []);
 
   // The first of two arrived and the second did not.
   const { crew: last } = await again();
   await last.send("c1", "report");
-  assert.equal((await next(last)).outcome, "done");
+  const first = await next(last);
+  assert.equal(first.outcome, "done");
   const between = folder.notes().length;
   await last.send("c1", "silent");
-  assert.equal((await next(last)).agent.state, "silent");
-  last.delivered("c1");
+  const second = await next(last);
+  assert.equal(second.agent.state, "silent");
+  last.delivered(first);
+  last.delivered(first);
   assert.equal(folder.seen().untold?.notes, between);
   // The commander closes it, and the model still has not heard of it.
   await last.end("c1");
   const closed = await again();
   assert.deepEqual(closed.news.map(([task, state]) => [task, state]), [["c1", "gone"]]);
-  closed.crew.delivered("c1");
+  closed.crew.delivered(closed.found[0]!);
   assert.deepEqual([(await again()).news, folder.seen().gone], [[], true]);
-  closed.crew.delivered("made-up");
+  closed.crew.delivered({ agent: { ...first.agent, task: "made-up" } });
+});
+
+test("untold: news that overtook older news of the same agent does not count for it", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  await crew.start(wanted(r, "report"));
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  const first = await next(crew);
+  const from = folder.seen().untold;
+  await crew.send("c1", "silent");
+  const second = await next(crew);
+  crew.delivered(second);
+  assert.deepEqual([folder.seen().untold, from !== undefined], [from, true]);
+  crew.delivered(first);
+  assert.equal(folder.seen().untold, undefined);
 });
 
 test("report: the claim, the refusals of this round, and whether the user typed", async (t) => {

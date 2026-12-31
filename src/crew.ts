@@ -293,7 +293,7 @@ export class Crew {
   /** The ids of the tasks whose agent is coming up. `start` itself says how that went, so it is no news. */
   readonly #starting = new Set<string>();
   /** For each task how far the commander had got before each of its news that is not known to have reached the model, the oldest first. */
-  readonly #untold = new Map<string, Omit<Seen, "untold">[]>();
+  readonly #untold = new Map<string, { from: Omit<Seen, "untold">; news?: News }[]>();
 
   /**
    * @param scope - the space
@@ -1068,7 +1068,9 @@ export class Crew {
   news(minutes: number): News[] {
     return this.#open().flatMap((folder): News[] => {
       try {
-        return this.#newsOf(folder, minutes);
+        const found = this.#newsOf(folder, minutes);
+        for (const news of found) this.#untold.get(news.agent.task)!.at(-1)!.news = news;
+        return found;
       } catch {
         // One task that cannot be read must not take the news of the others with it, which count as told by then. `list` reads
         // the same files and says what is wrong.
@@ -1078,15 +1080,18 @@ export class Crew {
   }
 
   /**
-   * The oldest news of a task that was on its way stands in the conversation of the commander now.
+   * News that was on its way stands in the conversation of the commander now. Older news of the same agent can still be on its way: what
+   * wakes nobody overtakes what waits for the end of a turn. The file goes on from the oldest that is left.
    *
-   * @param id - the id of the task
+   * @param news - the news, as `news` returned it
    */
   // TEST:crew.test.ts[untold]
-  delivered(id: string): void {
-    const waiting = this.#untold.get(id);
-    if (!waiting?.length) return;
-    waiting.shift();
+  delivered(news: News): void {
+    const { task: id } = news.agent;
+    const waiting = this.#untold.get(id) ?? [];
+    const at = waiting.findIndex((each) => each.news === news);
+    if (at < 0) return;
+    waiting.splice(at, 1);
     try {
       const folder = this.#find(id);
       this.#mark(folder, folder.seen());
@@ -1120,9 +1125,9 @@ export class Crew {
     const { untold: _, ...now } = seen;
     if (before) {
       const { untold: _, ...from } = before;
-      this.#untold.set(id, [...(this.#untold.get(id) ?? []), from]);
+      this.#untold.set(id, [...(this.#untold.get(id) ?? []), { from }]);
     }
-    const [untold] = this.#untold.get(id) ?? [];
+    const untold = this.#untold.get(id)?.[0]?.from;
     folder.markSeen({ ...now, ...(untold ? { untold } : {}) });
   }
 

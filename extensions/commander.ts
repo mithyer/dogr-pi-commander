@@ -6,12 +6,12 @@ import { existsSync } from "node:fs";
 import { basename, dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
-import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
 import { type Named, askChoice, askYesNo } from "../src/ask.ts";
 import { keepCache, prepareRequests } from "../src/cache.ts";
 import { holdsSpace } from "../src/claim.ts";
 import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, usualAgentDir } from "../src/conversation.ts";
-import { Delivery, Undelivered } from "../src/delivery.ts";
+import { Delivery, NEWS_TYPE, Undelivered } from "../src/delivery.ts";
 import { type AgentFacts, Crew, type Experienced, type News, type PlanMode, checksPlan, onlyReads } from "../src/crew.ts";
 import { FollowUp, MAX_WAKE_MINUTES, MAX_WAKE_STREAK, MIN_WAKE_MINUTES, formatTime } from "../src/followup.ts";
 import { type OpenQuestion, Reminders } from "../src/reminders.ts";
@@ -1585,26 +1585,44 @@ export default function commander(pi: ExtensionAPI): void {
    * @param done - called once pi has written it
    * @param details - facts for the window, and for others that read the conversation
    */
-  // TEST:extension.test.ts[undelivered]
+  // TEST:extension.test.ts[undelivered], delivery.test.ts[real pi]
   const bring = (ctx: ExtensionContext, wake: boolean, content: string, done: () => void, details?: object): void => {
-    // One that starts nothing is written at once, unless the model works: then it goes along with the next step.
-    const atOnce = !wake && ctx.isIdle();
-    if (wake) woke++;
-    if (!atOnce) delivery.sent(content, done);
-    pi.sendMessage({ customType: "agent-news", content, display: true, ...(details ? { details } : {}) }, wake ? { triggerTurn: true, deliverAs: "followUp" } : {});
-    if (atOnce) done();
+    const message = { customType: NEWS_TYPE, content, display: true, ...(details ? { details } : {}) };
+    if (wake) {
+      woke++;
+      delivery.sent(content, done, details);
+      pi.sendMessage(message, { triggerTurn: true, deliverAs: "followUp" });
+      return;
+    }
+    // At rest pi writes it at once. While it shortens the conversation it does so, too, but a turn that runs has to end first. pi tells
+    // extensions of neither, so the conversation is looked at. Without `false` it would go into the running turn and cost a request.
+    const atRest = ctx.isIdle();
+    if (!atRest) delivery.shown(content, ctx.sessionManager?.getBranch?.() ?? [], done);
+    pi.sendMessage(message, { triggerTurn: false });
+    if (atRest) done();
+    else appeared(ctx);
   };
 
-  /** Notes what pi has written by now. A conversation in which nobody spoke yet is not in a file, so nothing counts there. */
-  const written = (ctx: ExtensionContext | undefined): void => {
-    if (!delivery.pending) return;
+  /** Tells whether the conversation is in a file. One in which nobody spoke yet is not, so nothing counts there. */
+  const isKept = (ctx: ExtensionContext | undefined): boolean => {
     const file = ctx?.sessionManager?.getSessionFile?.();
-    if (file === undefined || existsSync(file)) delivery.written();
+    return file === undefined || existsSync(file);
+  };
+
+  /** Notes which messages that wake nobody stand in the conversation by now. */
+  const appeared = (ctx: ExtensionContext | undefined): void => {
+    if (delivery.waiting && isKept(ctx)) delivery.appeared(ctx?.sessionManager?.getBranch?.() ?? []);
+  };
+
+  /** Notes what pi has written by now. */
+  const written = (ctx: ExtensionContext | undefined): void => {
+    if (delivery.pending && isKept(ctx)) delivery.written();
+    appeared(ctx);
   };
   for (const name of ["message_start", "turn_end", "agent_end", "agent_settled"] as const) pi.on(name as "message_start", async (_event, ctx) => written(ctx));
   pi.on("message_end", async ({ message }, ctx) => {
     written(ctx);
-    if (message.role === "custom" && message.customType === "agent-news") delivery.arrived(message.content);
+    if (message.role === "custom" && message.customType === NEWS_TYPE) delivery.arrived(message.content);
   });
 
   /**
@@ -1639,10 +1657,13 @@ export default function commander(pi: ExtensionAPI): void {
     return open;
   };
 
-  /** Finds the changes without a decision and the questions without an answer in the files of the tasks. A parked thread waits by itself. */
-  // TEST:extension.test.ts[found again]
+  /**
+   * Finds the changes without a decision and the questions without an answer in the files of the tasks. A parked thread waits by itself, and
+   * one that is not known any more ended long ago.
+   */
+  // TEST:extension.test.ts[found again, long over]
   const findOpen = ({ crew, threads }: Parts): void => {
-    const wanted = [...crew.list(), ...crew.closedUndecided()].filter(({ thread, asks }) => asks || (threads.find(thread)?.state ?? "open") === "open");
+    const wanted = [...crew.list(), ...crew.closedUndecided()].filter(({ thread, asks }) => asks || !thread || threads.find(thread)?.state === "open");
     reminders.find(wanted, crew);
   };
 
@@ -1660,6 +1681,8 @@ export default function commander(pi: ExtensionAPI): void {
   /** Shows the agents in the footer and wakes the model when one of them or a scheduled wake-up needs it. */
   const look = (name: string, all: Parts, ctx: ExtensionContext, wake: boolean) => {
     const { crew, followup, threads, undelivered } = all;
+    // Not every end of a turn is followed by an event.
+    appeared(ctx);
     let { minutes } = LATE_WITHOUT_SETTINGS;
     try {
       const { limits, lost, presets } = settingsNow();
@@ -1702,7 +1725,7 @@ export default function commander(pi: ExtensionAPI): void {
       const line = tell(news, toName(threads, agent), questions || late ? [] : sharedFiles(all, agent));
       const locks = takeLocks();
       bring(ctx, wake, locks ? `${line}\n\n${locks}` : line, () => {
-        crew.delivered(agent.task);
+        crew.delivered(news);
         if (locks) undelivered.drop(locks);
       }, details);
     }
@@ -1745,6 +1768,8 @@ export default function commander(pi: ExtensionAPI): void {
     let name: string | undefined;
     /** Whether it was looked for what the commander before did not get told. */
     let back = false;
+    /** What stood last in the conversation before anything was added to it here. A look that failed is repeated, so it is read only once. */
+    let ending: { last?: SessionEntry } | undefined;
     // TEST:extension.test.ts[renewed]
     // What happened while no commander ran is only shown: opening one must not start work, or cost, by itself. After the change to
     // a newer version the commander never stopped working, so it goes on with it, and so does one whose pi crashed.
@@ -1778,7 +1803,8 @@ export default function commander(pi: ExtensionAPI): void {
           if (!releases) await nameReleases(scope, ctx.cwd);
           for (const { text } of undecidedLocks(scope)) ctx.ui.notify(text, "warning");
           // News that came while the older version closed may stand in the conversation without an answer.
-          const last = renewed ? ctx.sessionManager.getBranch().findLast(({ type }) => type === "message" || type === "custom_message") : undefined;
+          ending ??= { last: renewed ? ctx.sessionManager.getBranch().findLast(({ type }) => type === "message" || type === "custom_message") : undefined };
+          const { last } = ending;
           // Only once: when the look fails and is repeated, what it already brought is on its way.
           if (!back) {
             // First of all, so that whatever starts a turn finds it in the conversation.
@@ -1872,8 +1898,11 @@ export default function commander(pi: ExtensionAPI): void {
   // A turn that ends without deciding about a change, answering an agent's question, or acting on an active goal gets one reminder.
   // Questions the reminders hold for the user stay quiet while an `ask_user` form is open, and are checked again after the user replies.
   // TEST:extension.test.ts[reminder, question reminder, goal_status]
-  pi.on("agent_settled", async (event) => {
+  pi.on("agent_settled", async (event, ctx) => {
     answering = 0;
+    // In its own window pi throws its queue away when the user interrupts it; behind ours it keeps it for the next turn.
+    // TEST:delivery.test.ts[own window]
+    if (event.aborted && ctx.mode === "tui") for (const { content, done, details } of delivery.dropped()) bring(ctx, false, content, done, details && { ...details, wake: false });
     if (!reminders.settled(event.aborted)) return;
     if (reminders.any) {
       const { changes, questions } = reminders.take((await parts()).crew);

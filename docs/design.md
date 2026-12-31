@@ -1241,7 +1241,11 @@ How it works:
   had got before the oldest news that is still on its way; the message has arrived with `message_end`, and with the next event of pi it is
   written. The next commander goes back to `untold`, so news can come twice but is not lost; an older version ignores the field. Notes about
   locks and due wake-ups are noted as told where they come from, so their texts stand in `undelivered.json` until then. When a commander is
-  only opened, such a wake-up is over and the user is shown it. News that is only shown counts at once. Not covered: a conversation in
+  only opened, such a wake-up is over and the user is shown it. News that is only shown counts at once while pi is at rest. While pi is busy
+  it is sent with `triggerTurn: false`, so that it cannot steer the running turn, and counts once it stands in the conversation: pi writes it
+  at once while it shortens the conversation and at the end of the turn otherwise, and tells extensions of neither. Such news overtakes what
+  waits for the end of a turn, so each piece of news is confirmed for itself. pi's own window throws its queue away when it is interrupted;
+  what was in it is then shown at once (the window of the commander runs pi without a screen, where the queue stays). Not covered: a conversation in
   which nobody spoke yet is in no file, so what is only shown there does not come again.
 - **Instructions are not typed into the terminal.** The worker extension hands them to pi. A text with several lines stays one message,
   it cannot mix with what the user is typing, and the log can tell the two apart.
