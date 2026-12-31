@@ -303,7 +303,7 @@ test("always: a tool can be allowed for good, but no command, no tool of pi and 
   // The next command is another one.
   assert.equal(always("x", "run", { command: "ls" }), undefined);
   assert.equal(always("x", "run", { steps: [{ code: "1" }] }), undefined);
-  assert.equal(always("x", "bash", {}), undefined);
+  assert.equal(always("x", "bash", { command: "ls" }), undefined);
   assert.equal(always("x", "write", { path: "/made-up/app/a" }), undefined);
   assert.equal(always("x", "two\nlines"), undefined);
   // One tool behind the gateway is not all of them.

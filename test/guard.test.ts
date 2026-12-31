@@ -74,8 +74,25 @@ test("installed: programs are read unasked, settings and changes are not, and a 
   assert.ok(!("reads" in look("read", { path: homedir() })!), "the whole home folder is never opened");
 });
 
+test("unreadable: a call without the text that is judged is refused, whoever makes it", () => {
+  const plan = "/made-up/plan.md";
+  for (const work of [coder(), { role: "debugger", folder: WORK }, { role: "planner", folder: WORK, plan }] as Work[]) {
+    for (const input of [{}, { cmd: "git push" }, { command: undefined }, { command: null }, { command: ["git", "push"] }]) {
+      assert.match(refuse("bash", input, work) ?? "", /`command`/, `${work.role} ${JSON.stringify(input)}`);
+    }
+    for (const tool of ["read", "edit", "write"]) {
+      for (const input of [{}, { file: "~/.ssh/id_made_up" }, { path: null }, { path: ["a.txt"] }]) {
+        assert.match(refuse(tool, input, work) ?? "", /`path`/, `${work.role} ${tool} ${JSON.stringify(input)}`);
+      }
+    }
+  }
+  assert.equal(outcome("bash", { command: "" }), "run", "an empty command is a text and does nothing");
+  assert.equal(outcome("ls", {}), "run", "without a path these look at the work folder");
+});
+
 test("tools: only those of an agent", () => {
-  for (const tool of ["read", "grep", "find", "ls", "report"]) assert.equal(refuse(tool, {}, coder()), undefined, tool);
+  for (const tool of ["grep", "find", "ls", "report"]) assert.equal(refuse(tool, {}, coder()), undefined, tool);
+  assert.equal(refuse("read", { path: "a.txt" }, coder()), undefined);
   for (const tool of ["codemode", "mcp__x__y", "powershell"]) assert.ok(refuse(tool, {}, coder()), tool);
 });
 

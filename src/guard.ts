@@ -1981,10 +1981,13 @@ export function judge(tool: string, input: Record<string, unknown>, work: Work):
   const { role, folder, plan } = work;
   if (!agentTools(role, work.readOnly).includes(tool)) return { refuse: `This tool is not available to a ${role} here.` };
   if (tool === "report") return undefined;
-  if (tool === "bash") return judgeShell(String(input.command ?? ""), work);
+  // Another version of pi can name a parameter in another way. An empty text would be judged then, and something else would run.
+  const needed = tool === "bash" ? "command" : ["read", "edit", "write"].includes(tool) ? "path" : undefined;
+  if (needed && typeof input[needed] !== "string") return { refuse: `This call of \`${tool}\` has no text in \`${needed}\`, so nobody can judge it.` };
+  if (tool === "bash") return judgeShell(String(input.command), work);
   const writes = tool === "edit" || tool === "write";
   if (writes && work.planCheck) return { refuse: "Who checks a plan writes no files with this tool." };
-  const path = absolute(String(input.path ?? (writes ? "" : ".")), folder);
+  const path = absolute(String(input.path ?? "."), folder);
   if (!writes) return judgePath(path, work, false);
   if (role === "planner") {
     if (!plan) return { refuse: "The commander changes nothing itself." };

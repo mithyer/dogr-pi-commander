@@ -798,6 +798,101 @@ test("several questions: calls that a script makes at once wait together, and ea
   assert.deepEqual(folder.notes().flatMap((note) => (note.kind === "answered" ? [note.by] : [])), Array(4).fill("commander"));
 });
 
+/**
+ * A plugin that writes down in which order pi tells about the calls, and has tools that fail, make further calls, or make one late, without
+ * the signal of the run. A command with "unseen" in it gets another id before the worker sees it: like a call that never came by.
+ */
+const WATCH = `
+import { appendFileSync } from "node:fs";
+export default function (pi) {
+  const parameters = { type: "object", properties: {} };
+  const done = { content: [{ type: "text", text: "done" }], details: undefined };
+  const log = (kind) => (event) => appendFileSync("../events.jsonl", JSON.stringify([kind, event.toolCallId, event.toolName, event.parentToolCallId !== undefined]) + "\\n");
+  pi.on("tool_call", log("call"));
+  pi.on("tool_result", log("result"));
+  pi.on("tool_execution_end", log("end"));
+  pi.on("tool_call", (event) => {
+    if (String(event.input.command).includes("unseen")) event.toolCallId = "another";
+  });
+  const tool = (name, execute) => pi.registerTool({ name, label: name, description: "Made up", parameters, execute });
+  tool("fails", async () => {
+    throw new Error("made-up failure");
+  });
+  tool("outer", async (id, input, signal, onUpdate, ctx) => {
+    const calls = [["bash", { command: "echo inner" }], ["bash", { command: "git push" }], ["bash", { command: "exit 3" }], ["fails", {}], ["missing", {}], ["read", {}]];
+    await Promise.all(calls.map(([name, args]) => ctx.executeTool(name, args)));
+    return done;
+  });
+  tool("late", async (id, input, signal, onUpdate, ctx) => {
+    await new Promise((ready) => setTimeout(ready, 1500));
+    await ctx.executeTool("bash", { command: "touch late.txt" });
+    return done;
+  });
+}
+`;
+
+test("seen: pi asks about every call before it runs, also one that fails, is refused, is cancelled or comes from another tool", async (t) => {
+  const { settings, turn } = passing(t);
+  const bash = (command: string) => ({ tool: "bash", args: { command } });
+  const several = [
+    ...[{ tool: "read", args: { path: "missing.txt" } }, { tool: "write", args: { path: "a.txt", content: "x" } }, { tool: "edit", args: { path: "b.txt", edits: [] } }],
+    ...[{ tool: "ls", args: {} }, { tool: "grep", args: { pattern: "x" } }, { tool: "find", args: { pattern: "*" } }],
+    ...[bash("exit 3"), bash("git push"), { tool: "bash", args: {} }, { tool: "fails", args: {} }, { tool: "missing", args: {} }],
+  ];
+  const steps = [{ calls: several }, { tool: "outer", args: {} }, { calls: [bash("touch began.txt; sleep 30"), bash("sleep 30")] }, OUTSIDE, DONE];
+  const { crew, child, dir, folder, work, rest } = await agent(t, steps, undefined, "coder", WATCH, undefined, { settings });
+  type Event = [kind: "call" | "result" | "end", id: string, tool: string, nested: boolean];
+  const events = (): Event[] => readFileSync(join(dir, "events.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line));
+  folder.order({ kind: "instruction", text: "Try everything." });
+  // Cancelled while it runs.
+  await until(() => existsSync(join(work, "began.txt")));
+  folder.order({ kind: "stop" });
+  await rest();
+  // Cancelled while it waits for an answer.
+  turn(false);
+  folder.order({ kind: "instruction", text: "Write next to the folder." });
+  await until(() => crew.list()[0]?.asks);
+  folder.order({ kind: "stop" });
+  await rest(2);
+  folder.order({ kind: "instruction", text: "Hand it in." });
+  await rest(3);
+
+  const all = events();
+  const results = all.flatMap(([kind, id, tool, nested], index) => (kind === "result" ? [{ id, tool, nested, index }] : []));
+  for (const { id, tool, index } of results) {
+    assert.ok(all.slice(0, index).some(([kind, other]) => kind === "call" && other === id), `${tool} ${id} ran and was never asked about`);
+  }
+  const ran = (nested: boolean) => results.filter((each) => each.nested === nested).map(({ tool }) => tool).sort();
+  // Everything that ran has a result, whatever became of it; what was refused, unknown or not valid has none.
+  assert.deepEqual(ran(false), ["bash", "bash", "bash", "edit", "fails", "find", "grep", "ls", "outer", "read", "report", "write"]);
+  assert.deepEqual(ran(true), ["bash", "bash", "fails"]);
+  assert.equal(all.filter(([kind]) => kind === "end").length, 11 + 1 + 6 + 2 + 1 + 1);
+  assert.deepEqual(folder.notes().flatMap((note) => (note.kind === "rest" ? [note.why] : [])), ["stopped", "stopped", "report"], "no false alarm");
+  assert.equal(child.exitCode, null);
+});
+
+for (const who of ["commander", "user"] as const) {
+  test(`unseen: a call that ran without coming by ends the run and closes the agent, in a run of the ${who}`, async (t) => {
+    const { settings } = passing(t);
+    const step = { calls: [{ tool: "late", args: {} }, { tool: "bash", args: { command: "echo unseen" } }] };
+    // In a run of the user a tool of a plugin would wait for a yes in the pane.
+    const steps = who === "user" ? [step.calls[1]!, DONE] : [step, DONE];
+    const { crew, child, folder, work, model, type } = await agent(t, steps, undefined, "coder", WATCH, undefined, { settings });
+    await until(() => folder.notes().length);
+    if (who === "user") type("Go.");
+    else folder.order({ kind: "instruction", text: "Go." });
+    await until(() => child.exitCode !== null);
+    const [rest, ended] = folder.notes().slice(-2) as [Extract<Note, { kind: "rest" }>, Note];
+    assert.deepEqual([rest.kind, rest.why, ended.kind], ["rest", "error", "ended"]);
+    assert.match(rest.error!, /`bash`.*did not see/);
+    assert.equal(model.requests.length, 1, "the model is not asked once more");
+    assert.equal(existsSync(join(work, "late.txt")), false, "what another tool still wants to call is refused");
+    // The commander is told why it is gone.
+    const { state, error } = crew.list()[0]!;
+    assert.deepEqual([state, error], ["gone", rest.error]);
+  });
+}
+
 test("reads: a yes to reading a folder holds for all of it until the next instruction", async (t) => {
   const read = (path: string) => ({ tool: "read", args: { path } });
   const { crew, folder, rest } = await agent(t, [read("/etc/hosts"), read("/etc/shells"), DONE, read("/etc/hosts"), DONE]);
