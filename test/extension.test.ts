@@ -12,7 +12,8 @@ import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
 import { PRESET_VAR, choosePreset } from "../src/preset.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
-import { OURS, aloneText } from "../src/unattended.ts";
+import { aloneText } from "../src/unattended.ts";
+import { OURS, declaredBy } from "../src/ask.ts";
 import { readSettings, settingsFile, writeSettings } from "../src/roles.ts";
 import { repository, submodule, until } from "./fixture.ts";
 import { inSpace, load } from "./space.ts";
@@ -70,15 +71,15 @@ test("plugins: the user allows what a plugin of the commander does, and nobody a
   let pressed: string | undefined = "Yes";
   const told: string[] = [];
   /** What the window was told right before a question: that it is one of ours, although it is about a tool of a plugin. */
-  let before_: string | undefined;
-  const marked = () => {
-    assert.equal(before_, OURS);
+  let before_: Record<string, unknown> | undefined;
+  const marked = (title: string) => {
+    assert.deepEqual([before_?.statusKey, declaredBy(before_, { title })], [OURS, { ours: true, agrees: true }]);
     before_ = undefined;
   };
   const ui = {
-    setStatus: (key: string) => void (before_ = key),
-    confirm: async (title: string, text: string) => (marked(), asked.push(`${title}\n${text}`), allowed),
-    select: async (title: string, options: string[]) => (marked(), asked.push(`${title}\n[${options.join("|")}]`), pressed),
+    setStatus: (statusKey: string, statusText: string) => void (before_ = { type: "extension_ui_request", method: "setStatus", statusKey, statusText }),
+    confirm: async (title: string, text: string) => (marked(title), asked.push(`${title}\n${text}`), allowed),
+    select: async (title: string, options: string[]) => (marked(title), asked.push(`${title}\n[${options.join("|")}]`), pressed),
     notify: (text: string) => told.push(text),
   };
   const ctx = { cwd: "/made-up/app", ui };

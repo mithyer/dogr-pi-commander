@@ -18,10 +18,14 @@ if (process.env.FAKE_BROKEN && process.argv.includes(process.env.FAKE_BROKEN)) {
 note({ args: process.argv.slice(2), renewed: process.env.DOGR_COMMANDER_RENEWED });
 let rest = "";
 /** Says that the commander's own extension asks next, as it does before each of its questions. */
-const ours = () => send({ type: "extension_ui_request", id: "s1", method: "setStatus", statusKey: "commander-asks" });
+const ours = (kind, title) => mark(JSON.stringify({ kind, title }));
+/** Sends the mark with any text. */
+const mark = (statusText) => send({ type: "extension_ui_request", id: "s1", method: "setStatus", statusKey: "commander-asks", statusText });
+/** The kinds of the questions that are asked here, by their titles. */
+const KINDS = { "New branch": "newBranch", "Several failures": "failures", Landing: "landing", "Landing, passed by a debugger": "landingPassed" };
 /** Opens a card of an extension, of the commander's own one unless told otherwise. */
 const card = (title = "New branch", plugin = false) => {
-  if (!plugin) ours();
+  if (!plugin) ours(KINDS[title], title);
   show(title);
 };
 /** Opens the card itself. */
@@ -87,9 +91,22 @@ process.stdin.on("data", (piece) => {
       card("New branch", true);
     } else if (record.type === "prompt" && record.message === "ask as plugin after a mark") {
       // The commander's own extension failed before it asked, and pi answered something else in between.
-      ours();
+      ours("newBranch", "New branch");
       send({ type: "response", command: "prompt", success: true });
       card("New branch", true);
+    } else if (record.type === "prompt" && record.message === "ask as plugin beside a mark") {
+      // The mark is about another question.
+      ours("push", "Push");
+      card("New branch", true);
+    } else if (record.type === "prompt" && record.message === "ask to land as plugin") {
+      card("Landing", true);
+    } else if (record.type === "prompt" && record.message === "ask undeclared") {
+      // A new question of the commander that nobody put on the list.
+      ours("made-up", "Delete everything");
+      show("Delete everything");
+    } else if (record.type === "prompt" && record.message === "ask without a word") {
+      mark();
+      show("Delete everything");
     } else if (record.type === "prompt" && record.message === "ask after failures") {
       card("Several failures");
     } else if (record.type === "prompt" && record.message === "ask to land") {
@@ -99,8 +116,9 @@ process.stdin.on("data", (piece) => {
     } else if (record.type === "prompt" && record.message.startsWith("choose ")) {
       // A question with the buttons that are named, with commas between them.
       const options = record.message.slice(7).split(",");
-      ours();
-      send({ type: "extension_ui_request", id: "q2", method: "select", title: "made-up: tool\nMay the commander call it?", options });
+      const title = "made-up: tool\nMay the commander call it?";
+      ours("plugin", title);
+      send({ type: "extension_ui_request", id: "q2", method: "select", title, options });
     } else if (record.type === "prompt" && record.message === "ask later") {
       later(card);
     } else if (record.type === "prompt" && record.message === "ask me") {

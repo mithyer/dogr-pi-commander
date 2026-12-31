@@ -12,7 +12,7 @@ import { nameSpace } from "../src/neighbors.ts";
 import { openScope } from "../src/scope.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { Threads } from "../src/threads.ts";
-import { TAKING_OVER } from "../src/unattended.ts";
+import { QUESTIONS } from "../src/ask.ts";
 import { crewRig, repository, submodule, until } from "./fixture.ts";
 import { inSpace, load } from "./space.ts";
 
@@ -118,7 +118,7 @@ test("taking over: a lock of a parked thread goes over with the yes of the user 
   theirs.close("parked", "t1");
   user.confirm = false;
   assert.match(await goal({ summary: "one", locks: ["staging"], newLock: "x" }), /The user does not want it taken over/);
-  assert.deepEqual(asked, [TAKING_OVER]);
+  assert.deepEqual(asked, [QUESTIONS.takingOver.title]);
   assert.match(texts[0]!, /held by thread t1 \("their goal"\) of another commander \(space "Other"\), which is parked\./);
   assert.equal(theirs.find("t1")?.locks?.length, 1);
   user.confirm = true;
@@ -151,7 +151,7 @@ test("taking over: within one space the parked thread loses the lock at once", a
   assert.match(await call("goal_status", { state: "parked", thread: "t1" }), /It keeps staging: .* only with a yes of the user/);
   assert.match(await call("space_status"), /\{"thread":"t1","goal":"one","holds":"staging"\}/);
   assert.match(await goal({ summary: "two", locks: ["staging"] }), /t2 holds staging until .* Taken over, after the program asked the user and the user said yes: staging from t1\./);
-  assert.deepEqual(asked, [TAKING_OVER]);
+  assert.deepEqual(asked, [QUESTIONS.takingOver.title]);
   assert.doesNotMatch(await goal({ thread: "t1" }), /holds/);
   assert.match(await call("goal_status", { state: "done", thread: "t2" }), /^t2 \("two"\) is done now/);
 });
@@ -168,7 +168,7 @@ test("taking over: a closed commander that comes back while the question stands 
     return yes;
   };
   assert.match(await goal({ summary: "one", locks: ["staging"], newLock: "x" }), /t1 did not get staging\..*until that thread gives it back or is over\..*t1 waits for it/);
-  assert.deepEqual(asked, [TAKING_OVER]);
+  assert.deepEqual(asked, [QUESTIONS.takingOver.title]);
   assert.equal(theirs.find("t1")?.locks?.length, 1);
   assert.match(await goal({ thread: "t1", locks: ["staging"] }), /did not get staging/);
   assert.equal(asked.length, 1, "nobody is asked while the other one works");

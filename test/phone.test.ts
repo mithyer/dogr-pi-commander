@@ -7,8 +7,10 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { randomUUID } from "node:crypto";
 import { type Ask, type AskDocument, AskFile, type Move, askFolder, fromPhone } from "../src/phone.ts";
+import { type Kind, QUESTIONS, type Subject, askChoice, askYesNo } from "../src/ask.ts";
 import { type Asked, answersText } from "../src/questions.ts";
-import { ALWAYS, NO, NOT_READ, SESSION, VERBS, YES, changeButtons } from "../src/unattended.ts";
+import { ALWAYS, NO, NOT_READ, SESSION, VERBS, YES, agreesAt, changeButtons } from "../src/unattended.ts";
+import { Talk } from "../src/ui/talk.ts";
 
 /** A folder that is gone after the test. */
 function folderFor(t: TestContext): string {
@@ -33,55 +35,105 @@ const card = (title = "Push", labels: string[] = [YES, NO]): Extract<Ask, { kind
 const asked = (question: string): Asked => ({ topic: "made up", question, options: [{ label: "one", what: "It is one.", pros: ["good"], cons: [] }] });
 const form = (about: Asked[], aside = false): Extract<Ask, { kind: "form" }> => ({ kind: "form", about, aside });
 
-/** Every place where the commander asks with buttons: how the call begins, and its buttons with whether the phone may press each. */
-const PLACES: { call: string; buttons: [string, boolean][][] }[] = [
-  // `confirm` has two buttons, see `Talk`.
-  { call: "ctx.ui.confirm(title, `${about}\\n\\n${question}`)", buttons: [[[YES, true], [NO, true]]] },
-  { call: "ctx.ui.confirm(title, onceText)", buttons: [[[YES, true], [NO, true]]] },
-  { call: 'ctx.ui.confirm("Read your pane", question)', buttons: [[[YES, true], [NO, true]]] },
-  {
-    call: "ctx.ui.select(text, [...(offers ? [commit] : []), leave, stop])",
-    buttons: [
-      [["Commit, then start", true], ["Leave them and start", true], ["Do not start", true]],
-      [["Commit, then switch", true], ["Leave them and switch", true], ["Do not switch", true]],
-      [["Commit, then open it", true], ["Leave them and open it", true], ["Do not open it", true]],
-      [["Commit, then send it", true], ["Leave them and send it", true], ["Do not send it", true]],
-      [["Leave them and start", true], ["Do not start", true]],
+/** The buttons of a question with whether the phone may press each. */
+type Buttons = [string, boolean][];
+const YES_NO: Buttons = [[YES, true], [NO, true]];
+/** The buttons about changes that are not committed, for each thing that can happen next. */
+const CHANGES: Buttons[] = ["start", "switch", "open it", "send it"].map((verb) => [[`Commit, then ${verb}`, true], [`Leave them and ${verb}`, true], [`Do not ${verb}`, true]]);
+
+/**
+ * Every question that the commander asks with buttons: its title, its buttons, and the one that is pressed without the user once they
+ * switched that on; `undefined` where it waits for them. This is how it was before a question had to be declared (0.9.51).
+ */
+const ASKS: Record<Kind, [title: string, alone: string | undefined, buttons: Buttons][]> = {
+  typed: [["The user typed there", YES, YES_NO]],
+  failures: [["Several failures", undefined, YES_NO]],
+  unchecked: [["Unchecked changes", YES, YES_NO]],
+  shared: [["Another commander is there", YES, YES_NO]],
+  takingOver: [["Taking over a lock", undefined, YES_NO]],
+  model: [["Another model", YES, YES_NO]],
+  busy: [["Agents at work", YES, YES_NO]],
+  newBranch: [["New branch", YES, YES_NO]],
+  switchBranch: [["Switch the branch", YES, YES_NO]],
+  pull: [["Pull", YES, YES_NO]],
+  commit: [["Commit", YES, YES_NO]],
+  push: [["Push", YES, YES_NO]],
+  landing: [["Landing", undefined, YES_NO]],
+  landingPassed: [["Landing, passed by a debugger", YES, YES_NO]],
+  reopen: [["Open an agent again", YES, YES_NO]],
+  pane: [["Read your pane", YES, YES_NO]],
+  uncommitted: [
+    ...CHANGES.map((buttons): [string, string, Buttons] => ["Uncommitted changes", buttons[1]![0], buttons]),
+    ["Uncommitted changes", "Leave them and start", CHANGES[0]!.slice(1)],
+  ],
+  conversation: [
+    [
+      "Which conversation is in t2 (tab 1, in /made-up/app)? The commander asks to read it.",
+      "1. Add an export (1/1/2026, 10:00:00 AM)",
+      [["1. Add an export (1/1/2026, 10:00:00 AM)", true], ["2. Always allow (1/1/2026, 9:00:00 AM)", true], ["Do not read", true]],
     ],
-  },
-  {
-    call: "ctx.ui.select(text, [button, YES, NO])",
-    buttons: [
-      [["Always allow", false], [YES, true], [NO, true]],
-      [["Allow this session", false], [YES, true], [NO, true]],
-    ],
-  },
-  {
-    call: "ctx.ui.select(`Which conversation is in ${where}? The commander asks to read it. ${terms}`, [...options, NOT_READ])",
-    buttons: [[["1. Add an export (1/1/2026, 10:00:00 AM)", true], ["2. Always allow (1/1/2026, 9:00:00 AM)", true], ["Do not read", true]]],
-  },
+  ],
+  plugin: [
+    ["made-up: note", YES, YES_NO],
+    ["made-up: note", YES, [["Always allow", false], ...YES_NO]],
+    ["made-up: run", YES, [["Allow this session", false], ...YES_NO]],
+  ],
+};
+
+/** Every place that asks with other buttons than Yes and No. */
+const CHOICES = [
+  'askChoice(ctx, "uncommitted", text, [...(offers ? [commit] : []), leave, stop])',
+  "askChoice(ctx, subject, text, [button, YES, NO])",
+  'askChoice(ctx, { kind: "conversation", title }, "", [...options, NOT_READ])',
 ];
 
-test("buttons: every question dgrm can ask, and what the phone may press", () => {
-  const source = readFileSync(new URL("../extensions/commander.ts", import.meta.url), "utf8");
-  // A new question, or another button on an old one, has to be added above, with whether the phone may press it.
-  assert.equal(source.match(/\bui\s*\.\s*(confirm|select)\b/g)?.length, PLACES.length, "a place where something is asked is not on the list");
-  for (const { call, buttons } of PLACES) {
-    assert.ok(source.includes(call), `this question changed: ${call}`);
-    // Without that line right before it the question would count as one of a plugin.
-    assert.match(source.slice(0, source.indexOf(call)), /\n +weAsk\(ctx\);\n[^\n]*$/, `the window is not told that dgrm asks: ${call}`);
-    // What could fail between the two would leave the mark behind for the question of somebody else.
-    assert.doesNotMatch(call.replace(/^ctx\.ui\.\w+\(/, ""), /\w\(/, `something is called after the window was told: ${call}`);
-    for (const each of buttons) assert.deepEqual(fromPhone(each.map(([label]) => label)), each.map(([, may]) => may), JSON.stringify(each));
+test("buttons: every question dgrm can ask, what the phone may press, and what happens without the user", async () => {
+  // A new question has to be added above, with whether the phone may press its buttons and whether it waits for the user.
+  assert.deepEqual(Object.keys(QUESTIONS).sort(), Object.keys(ASKS).sort());
+  for (const [kind, asks] of Object.entries(ASKS) as [Kind, (typeof ASKS)[Kind]][]) {
+    for (const [title, alone, buttons] of asks) {
+      const labels = buttons.map(([label]) => label);
+      for (const message of ["Really?", ...(labels.length > 2 ? [""] : [])]) {
+        // As pi hands it to the window, record after record.
+        const talk = new Talk();
+        const request = (method: string, more: object) => void talk.apply({ type: "extension_ui_request", id: "1", method, ...more });
+        const ui = {
+          setStatus: (statusKey: string, statusText: string | undefined) => request("setStatus", { statusKey, statusText }),
+          confirm: async (title: string, message: string) => (request("confirm", { title, message }), true),
+          select: async (title: string, options: string[]) => (request("select", { title, options }), undefined),
+        };
+        const listed = QUESTIONS[kind];
+        const subject = ("title" in listed ? kind : { kind, title }) as Subject;
+        await (labels.length === 2 && labels[0] === YES ? askYesNo({ ui }, subject, message) : askChoice({ ui }, subject, message, labels));
+        const [question, ...rest] = talk.questions;
+        assert.deepEqual([rest.length, question!.ours, question!.title, question!.message], [0, true, title, message], kind);
+        assert.deepEqual(question!.choices.map(({ label }) => label), labels, kind);
+        assert.deepEqual(fromPhone(labels), buttons.map(([, may]) => may), kind);
+        const at = agreesAt(question!);
+        assert.equal(at === undefined ? undefined : labels[at], alone, `${kind}: ${labels}`);
+      }
+    }
   }
+  const silent = { ui: { setStatus() {}, confirm: async () => true, select: async () => undefined } };
+  // @ts-expect-error A question that is not on the list does not pass the type check.
+  assert.throws(() => askYesNo(silent, "Delete everything", "Really?"));
   // The words of the buttons themselves, so that none is renamed without a look at this.
   assert.deepEqual([YES, NO, ALWAYS, SESSION, NOT_READ], ["Yes", "No", "Always allow", "Allow this session", "Do not read"]);
-  assert.deepEqual(VERBS.map((verb) => Object.values(changeButtons(verb))), PLACES[3]!.buttons.slice(0, VERBS.length).map((each) => each.map(([label]) => label)));
-  // Nothing else in the program asks with buttons.
-  const src = new URL("../src/", import.meta.url);
-  for (const name of readdirSync(src, { recursive: true, encoding: "utf8" }).filter((each) => each.endsWith(".ts"))) {
-    assert.doesNotMatch(readFileSync(new URL(name, src), "utf8"), /\bui\s*\.\s*(confirm|select)\(/, name);
-  }
+  assert.deepEqual(VERBS.map((verb) => Object.values(changeButtons(verb))), CHANGES.map((each) => each.map(([label]) => label)));
+});
+
+test("buttons: nothing asks past the list", () => {
+  const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
+  // Neither called nor handed on, whatever `ui` is called there.
+  const asks = /[.?]\s*(confirm|select)\b|\[\s*["'`](confirm|select)["'`]\s*\]|\{[^{}]*\b(confirm|select)\b[^{}]*\}\s*=[^=>]/g;
+  const commander = read("extensions/commander.ts");
+  assert.deepEqual(commander.match(asks), null);
+  assert.doesNotMatch(commander, /\bOURS\b|commander-asks/, "only src/ask.ts declares a question");
+  // Another button on an old question has to be added above as well.
+  assert.equal(commander.match(/\baskChoice\(/g)?.length, CHOICES.length, "a place where something is asked is not on the list");
+  for (const call of CHOICES) assert.ok(commander.includes(call), `this question changed: ${call}`);
+  const src = readdirSync(new URL("../src/", import.meta.url), { recursive: true, encoding: "utf8" }).filter((each) => each.endsWith(".ts"));
+  for (const name of src) assert.equal(read(`src/${name}`).match(/\bui\s*\.\s*(confirm|select)\b/g)?.length, name === "ask.ts" ? 2 : undefined, name);
 });
 
 test("buttons: whatever is not on the list can only be pressed at the computer", () => {

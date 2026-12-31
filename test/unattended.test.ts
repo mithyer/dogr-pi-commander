@@ -2,25 +2,37 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { Countdown, FAILURES, LANDING, LANDING_PASSED, LEAVE, NOT_READ, TAKING_OVER, YES, agreesAt, clock, duration } from "../src/unattended.ts";
+import { QUESTIONS } from "../src/ask.ts";
+import { Countdown, LEAVE, NOT_READ, YES, agreesAt, clock, duration } from "../src/unattended.ts";
 
 test("agreesAt: the button that goes on, and never one that allows more than this once", () => {
-  assert.equal(agreesAt("made-up", [YES, "No"]), 0);
-  assert.equal(agreesAt("made-up", ["Always allow", YES, "No"]), 1);
-  assert.equal(agreesAt("made-up", ["Allow this session", YES, "No"]), 1);
-  assert.equal(agreesAt("made-up", ["Commit, then start", `${LEAVE}start`, "Do not start"]), 1);
-  assert.equal(agreesAt("made-up", [`${LEAVE}start`, "Do not start"]), 0);
-  assert.equal(agreesAt("made-up", ["1. newest", "2. older", NOT_READ]), 0);
-  // A question of a plugin: nobody knows which of its buttons does what.
-  assert.equal(agreesAt("made-up", ["Delete all", "Cancel"]), undefined);
-  assert.equal(agreesAt("made-up", [NOT_READ]), undefined);
-  // Only the user lets the work go on after too many failures.
-  assert.equal(agreesAt(FAILURES, [YES, "No"]), undefined);
-  // And only the user lets a branch land that no debugger passed exactly as it is.
-  assert.equal(agreesAt(LANDING, [YES, "No"]), undefined);
-  assert.equal(agreesAt(LANDING_PASSED, [YES, "No"]), 0);
-  // Something half done may stand behind a lock.
-  assert.equal(agreesAt(TAKING_OVER, [YES, "No"]), undefined);
+  const choices = (labels: string[]) => labels.map((label) => ({ label }));
+  /** A question of ours that was declared to agree. */
+  const own = (labels: string[], title = "made-up") => agreesAt({ title, choices: choices(labels), ours: true, agrees: true });
+  /** A question of a plugin. */
+  const plugin = (labels: string[], title = "made-up") => agreesAt({ title, choices: choices(labels) });
+  assert.equal(own([YES, "No"]), 0);
+  assert.equal(own(["Always allow", YES, "No"]), 1);
+  assert.equal(own(["Allow this session", YES, "No"]), 1);
+  assert.equal(own(["Commit, then start", `${LEAVE}start`, "Do not start"]), 1);
+  assert.equal(own([`${LEAVE}start`, "Do not start"]), 0);
+  assert.equal(own(["1. newest", "2. older", NOT_READ]), 0);
+  assert.equal(own(["Delete all", "Cancel"]), undefined);
+  assert.equal(own([NOT_READ]), undefined);
+  // Without a declaration a question of ours waits, whatever its buttons are.
+  for (const agrees of [false, undefined]) {
+    for (const labels of [[YES, "No"], [`${LEAVE}start`, "Do not start"], ["1. newest", NOT_READ]]) {
+      assert.equal(agreesAt({ title: "made-up", choices: choices(labels), ours: true, agrees }), undefined);
+    }
+  }
+  assert.equal(agreesAt({ title: "made-up", choices: choices([YES, "No"]), agrees: false }), undefined, "a declaration that could not be read");
+  // Of a plugin only a plain yes is known. What its other buttons do nobody knows, also when they are called like ours.
+  assert.equal(plugin([YES, "No"]), 0);
+  assert.equal(plugin(["More", YES, "No"]), 1);
+  for (const labels of [["Delete all", "Cancel"], [`${LEAVE}start`, "Do not start"], ["1. newest", NOT_READ]]) assert.equal(plugin(labels), undefined);
+  // What always waits does so by its title, whoever asks.
+  for (const { title } of [QUESTIONS.failures, QUESTIONS.landing, QUESTIONS.takingOver]) assert.deepEqual([own([YES, "No"], title), plugin([YES, "No"], title)], [undefined, undefined], title);
+  assert.equal(own([YES, "No"], QUESTIONS.landingPassed.title), 0);
 });
 
 test("times: seconds and minutes as they are read", () => {

@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
-import { OURS } from "../src/unattended.ts";
+import { OURS } from "../src/ask.ts";
 import { Buttons } from "../src/ui/buttons.ts";
 import { Footer, LastLine, tokens } from "../src/ui/footer.ts";
 

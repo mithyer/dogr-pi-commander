@@ -2,7 +2,7 @@
 // shows in two lines of its own.
 
 import { type Component, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { OURS } from "../unattended.ts";
+import { OURS } from "../ask.ts";
 import type { Buttons } from "./buttons.ts";
 import { grey, ink } from "./colors.ts";
 import { type PiRecord, oneLine } from "./talk.ts";

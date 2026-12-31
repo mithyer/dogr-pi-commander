@@ -5,10 +5,10 @@ import { renameSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import type { TestContext } from "node:test";
 import commander from "../extensions/commander.ts";
+import { OURS, declaredBy } from "../src/ask.ts";
 import { claimSpace } from "../src/claim.ts";
 import { handOver } from "../src/launch.ts";
 import { openScope } from "../src/scope.ts";
-import { OURS } from "../src/unattended.ts";
 import { crewRig } from "./fixture.ts";
 
 /**
@@ -94,12 +94,13 @@ export async function inSpace(t: TestContext, settings: { roles?: Record<string,
   const user = { confirm: true, picks: [] as string[], idle: true };
   // The stand-in of dgrs cannot start the last one.
   const known = ["own/model", "a/one", "a/two", "made-up/norun"].map((name) => ({ provider: name.split("/")[0]!, id: name.split("/")[1]! }));
-  /** Whether the call before told the window that the extension itself asks next. */
-  let ours = false;
-  /** Notes a question. Every one has to be marked, or no phone could answer it. */
-  const question = () => {
-    assert.ok(ours, "the window was not told whose question this is");
-    ours = false;
+  /** What the call before told the window about the question that comes next. */
+  let declared: string | undefined;
+  /** Notes a question. Every one has to be declared, or no phone could answer it. */
+  const question = (title: string) => {
+    const before = { type: "extension_ui_request", method: "setStatus", statusKey: OURS, statusText: declared };
+    assert.equal(declaredBy(before, { title }).ours, true, "the window was not told what this question is");
+    declared = undefined;
   };
   const ctx = {
     cwd: r.dir,
@@ -112,9 +113,9 @@ export async function inSpace(t: TestContext, settings: { roles?: Record<string,
     },
     ui: {
       notify: (text: string) => notified.push(text),
-      setStatus: (key: string, text: string) => void (key === OURS ? (ours = true) : statuses.push(text)),
-      confirm: async (title: string, text: string) => (question(), asked.push(title), texts.push(text), user.confirm),
-      select: async (title: string, options: string[]) => (question(), texts.push(title), menus.push(options), options.find((option) => option.startsWith(user.picks[0] ?? "?") && user.picks.shift())),
+      setStatus: (key: string, text: string) => void (key === OURS ? (declared = text) : statuses.push(text)),
+      confirm: async (title: string, text: string) => (question(title), asked.push(title), texts.push(text), user.confirm),
+      select: async (title: string, options: string[]) => (question(title), texts.push(title), menus.push(options), options.find((option) => option.startsWith(user.picks[0] ?? "?") && user.picks.shift())),
     },
   };
   const world = join(r.dir, "world.json");

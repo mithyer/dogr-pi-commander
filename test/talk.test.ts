@@ -1,7 +1,8 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Talk, clean } from "../src/ui/talk.ts";
-import { OURS } from "../src/unattended.ts";
+import { OURS } from "../src/ask.ts";
+import { agreesAt } from "../src/unattended.ts";
 
 /** A finished message of the model. */
 const assistant = (text: string, more: object = {}) => ({ role: "assistant", content: [{ type: "text", text }], ...more });
@@ -128,33 +129,59 @@ test("news: the user reads the facts, not what the model is told", () => {
   ]);
 });
 
+/** What our extension sends right before a question. */
+const declares = (statusText?: string) => ({ type: "extension_ui_request", id: "0", method: "setStatus", statusKey: OURS, statusText });
+const PUSH = { type: "extension_ui_request", id: "1", method: "confirm", title: "Push", message: "Two commits" };
+
 test("requests: a question of a plugin is told from one of ours by where it comes from, not by its words", () => {
   const talk = new Talk();
-  const ask = { type: "extension_ui_request", id: "1", method: "confirm", title: "Push", message: "Two commits" };
-  const status = (statusKey: string) => ({ type: "extension_ui_request", id: "0", method: "setStatus", statusKey });
-  const ours = () => talk.questions.at(-1)!.ours;
-  talk.apply(status(OURS));
-  talk.apply(ask);
-  assert.equal(ours(), true);
+  const mark = declares(JSON.stringify({ kind: "push", title: "Push" }));
+  /** What is known about who asked last. */
+  const known = () => (({ ours, agrees }) => ({ ours, agrees }))(talk.questions.at(-1)!);
+  const plugin = { ours: undefined, agrees: undefined };
+  talk.apply(mark);
+  talk.apply(PUSH);
+  assert.deepEqual(known(), { ours: true, agrees: true });
   // It holds for one question.
-  talk.apply(ask);
-  assert.equal(ours(), undefined);
-  talk.apply(status("commander"));
-  talk.apply(ask);
-  assert.equal(ours(), undefined);
+  talk.apply(PUSH);
+  assert.deepEqual(known(), plugin);
+  talk.apply({ ...mark, statusKey: "commander", statusText: "" });
+  talk.apply(PUSH);
+  assert.deepEqual(known(), plugin);
   // And for nothing but the next record.
-  talk.apply(status(OURS));
+  talk.apply(mark);
   talk.apply({ type: "agent_start" });
-  talk.apply(ask);
-  assert.equal(ours(), undefined);
-  talk.apply(status(OURS));
+  talk.apply(PUSH);
+  assert.deepEqual(known(), plugin);
+  talk.apply(mark);
   talk.apply({ type: "response", command: "get_state", success: true, data: {} });
-  talk.apply(ask);
-  assert.equal(ours(), undefined);
-  talk.apply(status(OURS));
-  talk.apply({ ...ask, method: "select", options: ["Yes", "No"] });
-  assert.equal(ours(), true);
+  talk.apply(PUSH);
+  assert.deepEqual(known(), plugin);
+  // Nor for a question with another title.
+  talk.apply(mark);
+  talk.apply({ ...PUSH, title: "Push\nnow" });
+  assert.deepEqual(known(), plugin);
+  talk.apply(mark);
+  talk.apply({ ...PUSH, method: "select", options: ["Yes", "No"] });
+  assert.deepEqual(known(), { ours: true, agrees: true });
   assert.equal(talk.status, "", "the footer stays as it is");
+});
+
+test("requests: only what is declared to agree may be answered without the user", () => {
+  /** What is known about a question after this text. */
+  const after = (text?: string) => {
+    const talk = new Talk();
+    talk.apply(declares(text));
+    talk.apply(PUSH);
+    const [question] = talk.questions;
+    return [question!.ours, question!.agrees, agreesAt(question!)];
+  };
+  assert.deepEqual(after(JSON.stringify({ kind: "push", title: "Push" })), [true, true, 0]);
+  assert.deepEqual(after(JSON.stringify({ kind: "failures", title: "Push" })), [true, false, undefined]);
+  // Not on the list, also not by a name that every object has.
+  for (const kind of ["made-up", "constructor", "__proto__", 1, undefined]) assert.deepEqual(after(JSON.stringify({ kind, title: "Push" })), [true, false, undefined], String(kind));
+  // Nothing that says what comes.
+  for (const text of [undefined, "", "Push", "null", "[]", "{", '{"kind":"push"}', '{"kind":"push","title":1}']) assert.deepEqual(after(text), [undefined, false, undefined], text);
 });
 
 test("requests: the harmless button is last, and no dialog asks for text", () => {

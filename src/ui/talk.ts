@@ -1,9 +1,10 @@
 // What the user and the commander have said, built from the records of `pi --mode rpc`. No terminal is touched here.
 
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
+import { type Declared, declaredBy } from "../ask.ts";
 import { ASK_USER, type Asked } from "../questions.ts";
 import { NEW, NONE } from "../threads.ts";
-import { NO, OURS, YES, duration } from "../unattended.ts";
+import { NO, YES, duration } from "../unattended.ts";
 
 /** How urgent a line is. */
 export type Tone = "info" | "warning" | "error";
@@ -25,15 +26,13 @@ export type Entry =
   | { kind: "line"; text: string; tone: Tone; notice?: true; beside?: true };
 
 /** A question of the program that only the user can answer, and only with a button. */
-export interface Question {
+export interface Question extends Declared {
   /** The number under which pi waits for the answer. */
   id: string;
   title: string;
   message: string;
   /** The buttons. The harmless one is last: it is chosen at the start and by Escape. */
   choices: { label: string; reply: Record<string, unknown> }[];
-  /** Whether our own extension asks. Without this it is a plugin, whatever the words are. */
-  ours?: true;
 }
 
 /** A record of pi: an event, a response or a request of an extension. */
@@ -148,24 +147,24 @@ export class Talk {
   busy = false;
   /** Whether the user had the conversation shortened and pi has not finished that. It takes no text meanwhile. */
   shortening = false;
-  /** Whether the record before said that our own extension asks next, see {@link OURS}. */
-  #oursNext = false;
+  /** The record before: our own extension declares each of its questions there, see {@link declaredBy}. */
+  #before?: PiRecord;
   /** The text of the commander that still grows. */
   #growing?: Extract<Entry, { kind: "commander" }>;
   /** Plan cards shown for dispatches that have not finished yet; rolled back if the call fails or does not start. */
   #plans: { id?: string; entry: Extract<Entry, { kind: "plan" }> }[] = [];
 
   /**
-   * Takes in one record of pi. It has to get every one, also those it does nothing with: what our own extension says before a question of its
-   * own holds for the very next record alone.
+   * Takes in one record of pi. It has to get every one, also those it does nothing with: what our own extension declares before a question of
+   * its own holds for the very next record alone.
    *
    * @param record - an event, a request of an extension or a response
    * @returns the record to answer pi with at once, for a request that this program cannot show
    */
   // TEST:talk.test.ts[plugin]
   apply(record: PiRecord): PiRecord | undefined {
-    const ours = this.#oursNext;
-    this.#oursNext = record.type === "extension_ui_request" && record.method === "setStatus" && record.statusKey === OURS;
+    const before = this.#before;
+    this.#before = record;
     switch (record.type) {
       case "agent_start":
         this.busy = true;
@@ -200,7 +199,7 @@ export class Talk {
         this.#notice(`The commander failed: ${clean(record.error)}`, "error");
         break;
       case "extension_ui_request":
-        return this.#request(record, ours);
+        return this.#request(record, before);
     }
     return undefined;
   }
@@ -346,8 +345,8 @@ export class Talk {
     return at >= 0 ? this.#plans.splice(at, 1)[0]!.entry : undefined;
   }
 
-  /** Takes in what an extension asks or tells; `ours` when it is the one of this program. */
-  #request(record: PiRecord, ours: boolean): PiRecord | undefined {
+  /** Takes in what an extension asks or tells; `before` is the record of pi right before it. */
+  #request(record: PiRecord, before: PiRecord | undefined): PiRecord | undefined {
     const { id, method } = record;
     const cancel = { type: "extension_ui_response", id, cancelled: true };
     if (method === "confirm" || method === "select") {
@@ -363,7 +362,7 @@ export class Talk {
       // A choice has no text besides its title, so further lines of that are the message.
       const title = clean(record.title);
       const message = method === "confirm" ? clean(record.message) : title.slice(firstLine(title).length).trim();
-      this.questions.push({ id, title: method === "confirm" ? title : firstLine(title), message, choices, ...(ours ? { ours } : {}) });
+      this.questions.push({ id, title: method === "confirm" ? title : firstLine(title), message, choices, ...declaredBy(before, record) });
     } else if (method === "notify") {
       this.#notice(clean(record.message), record.notifyType ?? "info");
     } else if (method === "setStatus") {

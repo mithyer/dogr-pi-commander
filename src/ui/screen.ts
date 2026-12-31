@@ -966,7 +966,7 @@ export class Screen {
       this.#counter = undefined;
     }
     const wait = (card || form) && this.#unattended()?.[card ? "confirmations" : "form"];
-    const at = card && agreesAt(card.question.title, card.question.choices.map(({ label }) => label));
+    const at = card && agreesAt(card.question);
     const about = card ? (at === undefined ? undefined : card.question) : form && this.#talk.asked;
     const left = this.#countdown.look(about, wait || { on: false, seconds: 0 });
     const anew = "A key or the mouse starts the time anew.";
@@ -1033,7 +1033,7 @@ export class Screen {
     const { ends } = this.#countdown;
     if (top && top.kind !== "local" && ends !== undefined) {
       top.answersAt = ends;
-      if (top.kind === "card") top.answersWith = agreesAt(top.about.title, top.about.choices.map(({ label }) => label));
+      if (top.kind === "card") top.answersWith = agreesAt(top.about);
     }
     return asks;
   }

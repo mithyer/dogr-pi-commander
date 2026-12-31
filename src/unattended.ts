@@ -1,6 +1,8 @@
 // The buttons of the questions, and what happens to a question when the user is not there: which button lets the work go on, and how long
 // the window waits before it takes it. The user switches this on in the settings; without that every question waits for as long as it takes.
 
+import { type Declared, alwaysWaits } from "./ask.ts";
+
 /** The button that agrees to a question. */
 export const YES = "Yes";
 
@@ -12,13 +14,6 @@ export const ALWAYS = "Always allow";
 
 /** The button that allows a program that runs any code, until the commander restarts or opens another conversation. */
 export const SESSION = "Allow this session";
-
-/**
- * The key of the empty status that our extension sets right before each question of its own. pi does not tell which extension asks, and the
- * tools of plugins run beside ours. Both records leave pi in the same step, so nothing comes in between. It is no secret: it keeps apart
- * what looks alike, not a plugin that wants to deceive.
- */
-export const OURS = "commander-asks";
 
 /** How the button begins that goes on beside changes which are not committed, and leaves them as they are. */
 export const LEAVE = "Leave them and ";
@@ -37,24 +32,6 @@ export const changeButtons = (verb: (typeof VERBS)[number]) => ({ commit: `Commi
 /** The button that keeps every conversation of the user unread. The others of that question name one each, the newest first. */
 export const NOT_READ = "Do not read";
 
-/** The title of the question whether the work goes on after too many failures. It always waits for the user: nothing else stops agents that
- * fail again and again. */
-export const FAILURES = "Several failures";
-
-/** The title of the questions before a branch lands that no debugger passed exactly as it is. They always wait for the user (their decision of
- * 2026-12-30). */
-export const LANDING = "Landing";
-
-/** The title of the same questions when a debugger passed exactly the commits that would land. */
-export const LANDING_PASSED = "Landing, passed by a debugger";
-
-/** The title of the question whether a thread takes a lock over from one that nobody goes on with. It always waits for the user: something
- * half done may stand behind the lock. */
-export const TAKING_OVER = "Taking over a lock";
-
-/** The questions that are never answered without the user, by their titles. */
-const ALWAYS_WAIT: readonly string[] = [FAILURES, LANDING, TAKING_OVER];
-
 /** How the message begins with which the window answers the form in place of the user. */
 const ALONE = "[note of dgrm, not a message of the user] The user did not answer this form";
 
@@ -69,20 +46,26 @@ export interface Wait {
   seconds: number;
 }
 
+/** What decides whether a question is answered without the user: its words, and what was declared about it. */
+export interface Answerable extends Declared {
+  title: string;
+  choices: { label: string }[];
+}
+
 /**
  * Finds the button that agrees to a question and to nothing beyond it: never one that allows something for good or for the session.
  *
- * @param title - the title of the question
- * @param labels - what stands on the buttons
- * @returns the number of the button, or undefined when the question waits for the user: those about failures, about a landing that
- *   no debugger passed and about taking over a lock, and one with no button that is known to agree, as in a question of a plugin
+ * @param question - the question as the window holds it
+ * @returns the number of the button, or undefined when the question waits for the user: one of ours that was not declared to agree, one with
+ *   the title of those that always wait, whoever asks it, and one with no button that is known to agree. Of a plugin's buttons that is
+ *   "Yes" alone
  */
 // TEST:unattended.test.ts[agreesAt]
-export function agreesAt(title: string, labels: string[]): number | undefined {
-  if (ALWAYS_WAIT.includes(title)) return undefined;
-  const at = labels.findIndex((label) => label === YES || label.startsWith(LEAVE));
+export function agreesAt({ title, choices, ours, agrees }: Answerable): number | undefined {
+  if (alwaysWaits(title) || agrees === false || (ours && !agrees)) return undefined;
+  const at = choices.findIndex(({ label }) => label === YES || (ours && label.startsWith(LEAVE)));
   if (at >= 0) return at;
-  return labels.length > 1 && labels.at(-1) === NOT_READ ? 0 : undefined;
+  return ours && choices.length > 1 && choices.at(-1)!.label === NOT_READ ? 0 : undefined;
 }
 
 /**

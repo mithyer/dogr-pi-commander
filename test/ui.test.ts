@@ -314,6 +314,39 @@ test("unattended: whether the work goes on after failures waits for the user", a
   assert.equal(ofType(told, "extension_ui_response")[0].confirmed, false);
 });
 
+for (const seconds of [0, 1]) {
+  for (const [what, prompt, title] of [
+    ["a question that nobody declared", "ask undeclared", "Delete everything"],
+    ["a question that does not say what it is", "ask without a word", "Delete everything"],
+    ["a plugin with the title of one that always waits", "ask to land as plugin", "Landing"],
+  ] as const) {
+    test(`undeclared: ${what} waits for the user, after ${seconds} s`, async (t) => {
+      const { terminal, told, write, settings } = open(t);
+      attend(settings, { confirmations: { on: true, seconds } });
+      await until(() => told().length > 1, "pi listens");
+      write(prompt);
+      await until(() => terminal.text.includes(title), "the question is drawn");
+      await sleep(2_500);
+      assert.deepEqual(ofType(told, "extension_ui_response"), []);
+      assert.ok(!terminal.text.includes("Without you"), "no time is shown");
+      terminal.press("\x1b");
+      await until(() => ofType(told, "extension_ui_response").length > 0, "the user answers");
+      assert.equal(ofType(told, "extension_ui_response")[0].confirmed, false);
+    });
+  }
+
+  test(`undeclared: a question of a plugin gets its yes all the same, after ${seconds} s`, async (t) => {
+    const { told, write, settings } = open(t);
+    attend(settings, { confirmations: { on: true, seconds } });
+    await until(() => told().length > 1, "pi listens");
+    write("ask as plugin");
+    await until(() => ofType(told, "extension_ui_response").length > 0, "it is answered");
+    write("ask as plugin beside a mark");
+    await until(() => ofType(told, "extension_ui_response").length > 1, "that one as well");
+    assert.deepEqual(ofType(told, "extension_ui_response").map(({ confirmed }) => confirmed), [true, true]);
+  });
+}
+
 test("unattended: what the user begins in the window waits for the user", async (t) => {
   const { terminal, told, write, settings } = open(t);
   attend(settings, { confirmations: { on: true, seconds: 1 } });
@@ -757,18 +790,21 @@ test("reply: the same words from a plugin are answered at the computer alone", a
   await sleep(600);
 });
 
-test("reply: a mark that was left behind does not make a question of a plugin one of ours", async (t) => {
-  const rig = open(t);
-  const { told, write, phone } = rig;
-  const reply = phoneOf(rig);
-  await until(() => told().length > 1, "pi listens");
-  write("ask as plugin after a mark");
-  await until(() => phone().open !== undefined, "the card is there");
-  assert.deepEqual((phone().open as any).buttons, [{ label: "Yes", phone: false }, { label: "No", phone: false }]);
-  assert.deepEqual([await reply({ button: 0 }), await reply({ touch: true })], ["computer", "computer"]);
-  assert.deepEqual(ofType(told, "extension_ui_response"), []);
-  await sleep(600);
-});
+for (const where of ["after", "beside"]) {
+  // Left behind before another record, or about another question.
+  test(`reply: a mark ${where} which a plugin asks does not make its question one of ours`, async (t) => {
+    const rig = open(t);
+    const { told, write, phone } = rig;
+    const reply = phoneOf(rig);
+    await until(() => told().length > 1, "pi listens");
+    write(`ask as plugin ${where} a mark`);
+    await until(() => phone().open !== undefined, "the card is there");
+    assert.deepEqual((phone().open as any).buttons, [{ label: "Yes", phone: false }, { label: "No", phone: false }]);
+    assert.deepEqual([await reply({ button: 0 }), await reply({ touch: true })], ["computer", "computer"]);
+    assert.deepEqual(ofType(told, "extension_ui_response"), []);
+    await sleep(600);
+  });
+}
 
 test("reply: the keys come back after a moment, also when the clock is set back meanwhile", async (t) => {
   const rig = open(t);

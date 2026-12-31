@@ -7,6 +7,7 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext } from "@earendil-works/pi-coding-agent";
+import { type Named, askChoice, askYesNo } from "../src/ask.ts";
 import { keepCache, prepareRequests } from "../src/cache.ts";
 import { holdsSpace } from "../src/claim.ts";
 import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, usualAgentDir } from "../src/conversation.ts";
@@ -25,7 +26,7 @@ import { HandedOn, installedPlugins, judgePlugin, listCall, pluginOf } from "../
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
 import { purpose, purposeIn } from "../src/purpose.ts";
 import { ASK_PARAMETERS, ASK_USER, checkQuestions } from "../src/questions.ts";
-import { ALWAYS, FAILURES, LANDING, LANDING_PASSED, NO, NOT_READ, OURS, SESSION, TAKING_OVER, type VERBS, YES, changeButtons, isAlone } from "../src/unattended.ts";
+import { ALWAYS, NO, NOT_READ, SESSION, type VERBS, YES, changeButtons, isAlone } from "../src/unattended.ts";
 import { PLAIN_NAME } from "../src/review.ts";
 import { isAntigravity } from "../src/antigravity.ts";
 import { PRESET_VAR, chosenPreset } from "../src/preset.ts";
@@ -40,7 +41,7 @@ import { type Worktree, Worktrees } from "../src/worktrees.ts";
 import { type PaneFacts, oneLine } from "../src/world.ts";
 
 /** Asks the user a yes-or-no question that begins with what it is for. */
-type Ask = (title: string, question: string) => Promise<boolean>;
+type Ask = (kind: Named, question: string) => Promise<boolean>;
 
 /** The most files a question names. */
 const MOST_NAMED = 40;
@@ -105,13 +106,6 @@ function messageOf(message: string): string {
 
 /** The most file names that a line about a change holds. */
 const NAMED_FILES = 8;
-
-/**
- * Tells the window that the next question is one of this program and not of a plugin. It has to stand right before the question: with
- * anything in between that waits, the question counts as one of a plugin, and no phone can answer it.
- */
-// TEST:phone.test.ts[buttons], extension.test.ts[ours]
-const weAsk = (ctx: ExtensionContext): void => ctx.ui.setStatus(OURS, undefined);
 
 /** The longest call of a plugin's tool that is put to the user; a longer one could hide its end. */
 const LONGEST_CALL = 4_000;
@@ -766,7 +760,7 @@ export default function commander(pi: ExtensionAPI): void {
     const typed = crew.typedAt(agent.task);
     if (goesOn.get(agent.task) === typed) return true;
     const text = `You typed into ${agent.task} (${agent.title}). May the commander go on with it? A yes holds until you type there again.`;
-    if (!(await ask("The user typed there", text))) return false;
+    if (!(await ask("typed", text))) return false;
     goesOn.set(agent.task, typed);
     return true;
   };
@@ -786,7 +780,7 @@ export default function commander(pi: ExtensionAPI): void {
     const { rounds } = readSettings(file).limits;
     if (work < rounds && all < rounds * ALL_ROUNDS) return () => {};
     const failed = work < rounds ? `${all} results about different work are failures` : `${work} results in a row about the work of ${task} are failures`;
-    if (!(await ask(FAILURES, `${failed}. Let the agents go on?`))) return undefined;
+    if (!(await ask("failures", `${failed}. Let the agents go on?`))) return undefined;
     const at = Date.now();
     return () => void (userSpoke = Math.max(userSpoke, at));
   };
@@ -816,7 +810,7 @@ export default function commander(pi: ExtensionAPI): void {
     const unknown = changes.some((change) => !change.after) ? " What one of its runs changed is not known." : "";
     const listed = files.length ? ` Files: ${files.map((file) => JSON.stringify(file)).join(", ")}.` : "";
     const question = `No other debugger has checked what ${by.join(", ")} changed.${listed}${unknown} Let a coder go on anyway?`;
-    if (await ask("Unchecked changes", question)) {
+    if (await ask("unchecked", question)) {
       crew.accept(changes);
       return undefined;
     }
@@ -846,7 +840,7 @@ export default function commander(pi: ExtensionAPI): void {
     const question =
       `Another commander has agents in ${where}: ${who.join(", ")}. Changes of both would mix, and a commit of one could take files of ` +
       "the other along. A worktree avoids this. Let an agent of this commander work there anyway?";
-    if (!(await ask("Another commander is there", question))) return false;
+    if (!(await ask("shared", question))) return false;
     for (const other of others) beside.add(other.key);
     return true;
   };
@@ -1172,7 +1166,7 @@ export default function commander(pi: ExtensionAPI): void {
         "",
         `Something may be half done there, such as a release. Let ${nameThreads([threads.find(id)!])} take over ${lockText(missing)}? The other thread loses it and is told.`,
       ];
-      const yes = await ask(TAKING_OVER, text.join("\n"));
+      const yes = await ask("takingOver", text.join("\n"));
       if (threads.find(id)?.state !== "open") return `${nothing} ${id} is not open any more.`;
       if (!yes) {
         // Others have to find who waits, also when nothing is held here.
@@ -1405,7 +1399,7 @@ export default function commander(pi: ExtensionAPI): void {
       // Without a branch a commit would soon be hard to find.
       const offers = files.length > 0 && branch !== undefined;
       const text = [
-        ...["Uncommitted changes", about, ""],
+        ...[about, ""],
         ...(files.length ? [`These files in ${folder} have changes that are not committed:`, ...listed(files)] : []),
         ...(inside.length ? [`Changes inside of submodules, which a commit here cannot take: ${inside.map(oneLine).join(", ")}`] : []),
         ...(files.length || inside.length ? [] : [`Git cannot tell what is not committed in ${folder}.`]),
@@ -1413,9 +1407,8 @@ export default function commander(pi: ExtensionAPI): void {
         ...(offers ? [`"${commit}" makes one commit of all these files on ${branch}: "${SAVE_MESSAGE}".`] : []),
         `"${leave}" keeps them as they are; a later commit of an agent could take them along. You are not asked about the same changes again.`,
       ].join("\n");
-      // The window shows the first line as the title. The harmless button is last.
-      weAsk(ctx);
-      const answer = await ctx.ui.select(text, [...(offers ? [commit] : []), leave, stop]);
+      // The harmless button is last.
+      const answer = await askChoice(ctx, "uncommitted", text, [...(offers ? [commit] : []), leave, stop]);
       if (answer === leave) {
         uncommitted.agree(folder, open);
         return undefined;
@@ -1440,10 +1433,7 @@ export default function commander(pi: ExtensionAPI): void {
   };
 
   /** Asks with these lines above every question. */
-  const asking = (ctx: ExtensionContext, about: string): Ask => (title, question) => {
-    weAsk(ctx);
-    return ctx.ui.confirm(title, `${about}\n\n${question}`);
-  };
+  const asking = (ctx: ExtensionContext, about: string): Ask => (kind, question) => askYesNo(ctx, kind, `${about}\n\n${question}`);
 
   /** Opens the space and makes sure that the start command claimed it for this very pi. */
   const open = async (): Promise<Parts> => {
@@ -1932,7 +1922,7 @@ export default function commander(pi: ExtensionAPI): void {
     const { always, session } = verdict;
     const grants = always ?? session;
     if (JSON.stringify(input).length > LONGEST_CALL) return block("Refused: the call is too long to be judged by the user. Make it shorter.");
-    const title = `${plugin.name}: ${name}`;
+    const subject = { kind: "plugin", title: `${plugin.name}: ${name}` } as const;
     const all = [verdict.ask, ...(verdict.also ?? [])];
     // The call itself stands below, so a long list of reasons would only push it out of sight.
     const reasons = all.length > 6 ? [...all.slice(0, 5), `And ${all.length - 5} more like these.`] : all;
@@ -1943,8 +1933,7 @@ export default function commander(pi: ExtensionAPI): void {
     const each = `There is no "${ALWAYS}" here: a call like this can do something else the next time.`;
     if (!grants) {
       const onceText = `${question}\n${each}\n\n${listCall(input)}`;
-      weAsk(ctx);
-      return (await ctx.ui.confirm(title, onceText)) ? run() : no;
+      return (await askYesNo(ctx, subject, onceText)) ? run() : no;
     }
     const list = grants.map((grant) => `- ${grantText(grant)}`).join("\n");
     const any = list.includes(ANY) ? `\n${ANY} is any path, number or variable. Every other word has to be the same.` : "";
@@ -1953,10 +1942,9 @@ export default function commander(pi: ExtensionAPI): void {
       ? `"${ALWAYS}" lets every commander on this computer do this from now on. /setting takes it back.`
       : `"${SESSION}" lets this commander do this until it restarts or another conversation is opened. Nobody looks at the code then, and code can change files.`;
     const covers = `${lasts}\n${list}${any}`;
-    // The window shows the first line as the title. The harmless button is last, and the one beside it allows no more than this call.
-    const text = `${title}\n${question}\n\n${covers}\n\n${listCall(input)}`;
-    weAsk(ctx);
-    const answer = await ctx.ui.select(text, [button, YES, NO]);
+    // The harmless button is last, and the one beside it allows no more than this call.
+    const text = `${question}\n\n${covers}\n\n${listCall(input)}`;
+    const answer = await askChoice(ctx, subject, text, [button, YES, NO]);
     if (answer === SESSION && session) {
       for (const grant of session) {
         if ("program" in grant) passing.programs.push(grant.program);
@@ -2098,13 +2086,13 @@ export default function commander(pi: ExtensionAPI): void {
    * @param folder - the folder
    * @param home - the folder of the commander
    * @param ask - asks the user
-   * @param title - the title of the question
+   * @param kind - the kind of the question
    * @param step - what happens after a yes, such as "Switch x to y"
    * @returns whether it may
    * @throws Error while an agent of this commander changes the folder
    */
   // TEST:extension.test.ts[branch]
-  const mayMove = async ({ scope, crew }: Parts, folder: string, home: string, ask: Ask, title: string, step: string): Promise<boolean> => {
+  const mayMove = async ({ scope, crew }: Parts, folder: string, home: string, ask: Ask, kind: Named, step: string): Promise<boolean> => {
     crew.oneWriter(folder);
     const working = await usersAt(scope, folder, home);
     // Asked each time: a yes to share the folder is no yes to another branch.
@@ -2114,7 +2102,7 @@ export default function commander(pi: ExtensionAPI): void {
       ...(others ? [`${others} agent(s) of another commander work there; the files change for them too.`] : []),
       ...(working ? [`${working} agent(s) of yours are working there.`] : []),
     ];
-    return reasons.length === 0 || ask(title, `${reasons.join(" ")} ${step} anyway?`);
+    return reasons.length === 0 || ask(kind, `${reasons.join(" ")} ${step} anyway?`);
   };
 
   /** The parameter that names a submodule as the place of a step. */
@@ -2368,7 +2356,7 @@ export default function commander(pi: ExtensionAPI): void {
       const wentOn = await mayGoOn(parts, ask, checks);
       if (!wentOn) return "Not started: the user wants to stop after these failures. Ask how to go on.";
       if (params.model && !known.some(({ model }) => model === params.model)) {
-        const go = await ask("Another model", `${params.model} is not among your models for a ${role}. Use it for this task?`);
+        const go = await ask("model", `${params.model} is not among your models for a ${role}. Use it for this task?`);
         if (!go) return "Not started: the user does not want this model. Leave out the parameter model, or ask which one.";
       }
       const refused = role === "coder" ? await unchecked(crew, folder, ctx, ask) : undefined;
@@ -2378,7 +2366,7 @@ export default function commander(pi: ExtensionAPI): void {
         if (working) {
           const reason = params.here?.trim() ? ` The commander says why it does not use a worktree: ${oneLine(params.here)}` : "";
           const place = project ? `${folder} or in the project around it` : folder;
-          const go = await ask("Agents at work", `${working} agent(s) of yours are working in ${place}.${reason} Start a ${role} there anyway?`);
+          const go = await ask("busy", `${working} agent(s) of yours are working in ${place}.${reason} Start a ${role} there anyway?`);
           if (!go) return `Not started: the user does not want a ${role} there now. Ask how to go on, or use a worktree.`;
         }
         const held = await settle(parts, folder, ctx, about, "start", meant);
@@ -2482,7 +2470,7 @@ export default function commander(pi: ExtensionAPI): void {
       if (!git) throw new Error("Your folder is in no git repository.");
       const about = purpose(`switch ${folder} to the new branch ${params.branch}`, params.why);
       const ask = asking(ctx, about);
-      if (!(await mayMove(parts, folder, ctx.cwd, ask, "New branch", `Switch ${folder} to the new branch ${params.branch}`))) {
+      if (!(await mayMove(parts, folder, ctx.cwd, ask, "newBranch", `Switch ${folder} to the new branch ${params.branch}`))) {
         return "Not made: the user does not want to switch the branch now. Ask how to go on.";
       }
       const held = await settle(parts, folder, ctx, about, "switch");
@@ -2508,7 +2496,7 @@ export default function commander(pi: ExtensionAPI): void {
       if (!git) throw new Error("Your folder is in no git repository.");
       if (git.changed) throw new Error(`${git.changed} file(s) in ${folder} are not committed. Commit them first, or ask the user.`);
       const ask = asking(ctx, purpose(`switch ${folder} to the branch ${params.branch}`, params.why));
-      if (!(await mayMove(parts, folder, ctx.cwd, ask, "Switch the branch", `Switch ${folder} to ${params.branch}`))) {
+      if (!(await mayMove(parts, folder, ctx.cwd, ask, "switchBranch", `Switch ${folder} to ${params.branch}`))) {
         return "Not switched: the user does not want that now. Ask how to go on.";
       }
       await scope.switchBranch(folder, params.branch);
@@ -2550,7 +2538,7 @@ export default function commander(pi: ExtensionAPI): void {
       const before = snapshot(folder)?.tree;
       const text = [`These files in ${folder} go into one commit on ${branch}:`, ...listed(files), "", "Its message:", message, "", "Commit them?"];
       const ask = asking(ctx, purpose(`commit ${files.length} file(s) on ${branch}`, params.why));
-      if (!(await ask("Commit", text.join("\n")))) return "Not committed: the user does not want this commit. Ask how to go on.";
+      if (!(await ask("commit", text.join("\n")))) return "Not committed: the user does not want this commit. Ask how to go on.";
       // The question can stand for long. What is committed is what was there when it was asked.
       crew.oneWriter(folder);
       const after = snapshot(folder)?.tree;
@@ -2587,7 +2575,7 @@ export default function commander(pi: ExtensionAPI): void {
         ...["", `Push ${what}? What is pushed can hardly be taken back.`],
       ];
       const ask = asking(ctx, purpose(`push ${what} to ${remote}`, params.why));
-      if (!(await ask("Push", text.join("\n")))) return "Not pushed: the user does not want this push. Ask how to go on.";
+      if (!(await ask("push", text.join("\n")))) return "Not pushed: the user does not want this push. Ask how to go on.";
       // The question can stand for long, and somebody may have begun a release meanwhile.
       if (params.tag) await mayRelease(parts, folder, namedThread(params.thread), ctx.cwd);
       await scope.push(folder, plan);
@@ -2614,7 +2602,7 @@ export default function commander(pi: ExtensionAPI): void {
       }
       const ask = asking(ctx, purpose(`move ${folder} forward to ${upstream}`, params.why));
       try {
-        if (!(await mayMove(parts, folder, ctx.cwd, ask, "Pull", `Bring ${commits.length} commit(s) into ${folder}`))) {
+        if (!(await mayMove(parts, folder, ctx.cwd, ask, "pull", `Bring ${commits.length} commit(s) into ${folder}`))) {
           return `${got} Not moved: the user does not want the files to change now.\n${news}`;
         }
       } catch (error) {
@@ -2887,13 +2875,13 @@ export default function commander(pi: ExtensionAPI): void {
       const confirm = asking(ctx, purpose(`bring ${branch} into ${base}`, params.why));
       /** Whether the check counted when the last question opened. */
       let passed = false;
-      /** Asks with the title that fits the check at this very moment: it decides whether the question may be answered without the user. */
-      const ask: Ask = (_title, question) => {
+      /** Asks the question that fits the check at this very moment: its kind decides whether the question may be answered without the user. */
+      const ask: Ask = (_kind, question) => {
         passed = isPassed(parts, thread.id, found);
         const waits = passed ? "" : "No debugger passed exactly these commits, so this question waits for you, however long it takes.\n\n";
-        return confirm(passed ? LANDING_PASSED : LANDING, waits + question);
+        return confirm(passed ? "landingPassed" : "landing", waits + question);
       };
-      if (target && !(await mayMove(parts, target, ctx.cwd, ask, LANDING, `Move ${base} forward in ${target}`))) {
+      if (target && !(await mayMove(parts, target, ctx.cwd, ask, "landing", `Move ${base} forward in ${target}`))) {
         return "Not landed: the user does not want the files to change there now. Ask how to go on.";
       }
       const same = await alsoChanged(parts, thread.id, found);
@@ -2907,7 +2895,7 @@ export default function commander(pi: ExtensionAPI): void {
         "",
         `Move ${base} forward to ${tip.slice(0, 12)}? Nothing is pushed.`,
       ];
-      if (!(await ask(LANDING, text.join("\n")))) return "Not landed: the user does not want this now. Ask how to go on.";
+      if (!(await ask("landing", text.join("\n")))) return "Not landed: the user does not want this now. Ask how to go on.";
       // The question can stand for long. What goes in is what the user saw, or nothing.
       try {
         const now = (await survey(parts, mine(thread.id), named, ctx.cwd)).find((piece) => piece.folder === folder);
@@ -2963,7 +2951,7 @@ export default function commander(pi: ExtensionAPI): void {
         const files = [...new Set(changes.flatMap((change) => change.files))];
         const ask = asking(ctx, purpose(`leave out the check of what ${agent.task} changed (${agent.title})`, reason));
         const question = `No other debugger has checked it.${files.length ? ` Files: ${files.map((each) => JSON.stringify(each)).join(", ")}.` : ""} Use it unchecked?`;
-        if (!(await ask("Unchecked changes", question))) return `Not skipped: the user wants the change of ${agent.task} checked.`;
+        if (!(await ask("unchecked", question))) return `Not skipped: the user wants the change of ${agent.task} checked.`;
         crew.accept(changes);
         return `Noted: the change of ${agent.task} is used without a check.`;
       }
@@ -3086,7 +3074,7 @@ export default function commander(pi: ExtensionAPI): void {
         ...(working ? [`${working} agent(s) of yours are working in ${folder}${project ? " or in the project around it" : ""}.`] : []),
       ];
       if (reasons.length) {
-        const go = await ask("Open an agent again", `${reasons.join(" ")} Open ${agent.task} again?`);
+        const go = await ask("reopen", `${reasons.join(" ")} Open ${agent.task} again?`);
         if (!go) {
           // A no because of the user's own agents in the folder passes, and says nothing about this one.
           if (by === "user") kept.add(agent.task);
@@ -3221,8 +3209,7 @@ export default function commander(pi: ExtensionAPI): void {
     if (named) {
       if (shown.has(named)) return named;
       const question = `May the commander read the conversation of the pi in ${where}? It begins: "${titleOf(named)}". ${terms}`;
-      weAsk(ctx);
-      if (!(await ctx.ui.confirm("Read your pane", question))) return undefined;
+      if (!(await askYesNo(ctx, "pane", question))) return undefined;
       shown.add(named);
       return named;
     }
@@ -3244,8 +3231,8 @@ export default function commander(pi: ExtensionAPI): void {
     if (!choices.length) throw new Error(`No session of pi was found for ${pane.folder}. Ask the user for what you need.`);
     const options = choices.map(({ title, changed }, at) => `${at + 1}. ${title} (${new Date(changed).toLocaleString()})`);
     // The button that reads none is last: the window of the commander has the last button chosen at the start and takes it on Escape.
-    weAsk(ctx);
-    const chosen = await ctx.ui.select(`Which conversation is in ${where}? The commander asks to read it. ${terms}`, [...options, NOT_READ]);
+    const title = `Which conversation is in ${where}? The commander asks to read it. ${terms}`;
+    const chosen = await askChoice(ctx, { kind: "conversation", title }, "", [...options, NOT_READ]);
     const path = chosen === undefined ? undefined : choices[options.indexOf(chosen)]?.path;
     return path && keep(path);
   };

@@ -275,7 +275,7 @@ export function runUi(
     // TEST:ui.test.ts[at once]
     const agreeAtOnce = () => {
       for (const question of [...talk.questions]) {
-        const at = agreesAt(question.title, question.choices.map(({ label }) => label));
+        const at = agreesAt(question);
         if (at === undefined) continue;
         try {
           const { on, seconds } = readSettings(file).unattended.confirmations;
