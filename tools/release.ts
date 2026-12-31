@@ -11,6 +11,7 @@ import { type SpawnSyncOptions, spawnSync } from "node:child_process";
 import { mkdirSync, mkdtempSync, readFileSync, rmSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
+import { NEWEST_PI } from "../src/launch.ts";
 import { newestTag } from "../src/update.ts";
 import { isNewer } from "../src/version.ts";
 
@@ -121,9 +122,12 @@ function tryOut(root: string, dir: string, { commit, version }: Checked, env: No
   const place = join(dir, "pi");
   run("npm", ["install", "--prefix", place, "--ignore-scripts", "--no-audit", "--no-fund", `${PI}@latest`], { env });
   const pi = join(place, "node_modules/.bin/pi");
-  process.stdout.write(`pi ${ask(pi, ["--version"])}\n`);
+  const newest = ask(pi, ["--version"]);
+  process.stdout.write(`pi ${newest}\n`);
   check(pi);
   run(process.execPath, ["--test", "--test-timeout=120000", "--test-force-exit", "test/worker.test.ts"], { cwd: root, env: { ...env, DGRM_TEST_PI: pi } });
+  // It does not stop the release: until then the window only tells the user that nobody tried this pi.
+  if (isNewer(newest, NEWEST_PI)) process.stdout.write(`\npi ${newest} passed. NEWEST_PI in src/launch.ts still says ${NEWEST_PI} and can be raised.\n`);
 }
 
 /**

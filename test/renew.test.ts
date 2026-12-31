@@ -78,7 +78,7 @@ function start(t: TestContext, home: string, options: string[], prepare: (dir: s
   const fake = fileURLToPath(new URL("fake-rpc-pi.mjs", import.meta.url));
   const check = fileURLToPath(new URL("fake-check.mjs", import.meta.url));
   const checked = `case "$PI_CODING_AGENT_DIR" in *dgrm-check-*) exec "${process.execPath}" "${check}" ;; esac`;
-  writeFileSync(pi, `#!/bin/sh\n[ "$1" = --version ] && echo 1.11.0 && exit\n${checked}\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o755 });
+  writeFileSync(pi, `#!/bin/sh\n[ "$1" = --version ] && echo "\${FAKE_PI_VERSION:-1.11.0}" && exit\n${checked}\nexec "${process.execPath}" "${fake}" "$@"\n`, { mode: 0o755 });
   writeFileSync(join(r.dir, "session-1.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "made-up", cwd: r.dir })}\n`);
   // GitHub is never asked by a test. `prepare` can put another stand-in for curl there.
   const tools = join(r.dir, "tools");
@@ -203,6 +203,15 @@ test("unstarted: when the pi of a newer version ends at once, the older versions
   assert.ok(text().includes(`The version before is still there: ${join(realpathSync(home), "0.2.0/bin/dgrm.js")}`), text().slice(-600));
   assert.ok(existsSync(join(home, "0.2.0/bin/dgrm.js")));
   assert.equal(holder() ?? null, null);
+});
+
+test("untested: a pi that is newer than the tested ones starts all the same, and the window says so", async (t) => {
+  const { home } = install(t, ["0.2.0"]);
+  const { child, ended, text } = start(t, home, [], () => ({ FAKE_PI_VERSION: "99.0.0" }));
+  await until(() => text().includes("pi 99.0.0 is newer than"), "the window says it", text);
+  await until(() => text().includes("dgrm 0.2.0 · first"), "the commander runs", text);
+  child.stdin.write("\x04");
+  assert.equal(await ended, 0, text());
 });
 
 test("plugins: a broken one does not keep the commander from starting, and the window says so", async (t) => {

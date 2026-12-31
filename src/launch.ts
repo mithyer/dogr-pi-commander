@@ -1,14 +1,23 @@
 // What the start command hands to pi, and what the extension reads back.
 
+import { mkdirSync, readFileSync, writeFileSync } from "node:fs";
+import { join } from "node:path";
 import type { Bridge } from "./antigravity.ts";
 import type { Env } from "./backend.ts";
 import { agentTools } from "./guard.ts";
 import type { Choice, Role } from "./roles.ts";
 import { TASK_VAR } from "./tasks.ts";
+import { isNewer } from "./version.ts";
 import type { Home } from "./world.ts";
 
 /** The oldest pi the extensions were tested with. */
 export const OLDEST_PI = "1.11.0";
+
+/** The newest pi the extensions were tested with. tools/release.ts says when a newer one passed, so that it can be raised. */
+export const NEWEST_PI = "1.12.0";
+
+/** The file in the tasks of a space with the untested version of pi that the user was told about. */
+const TOLD_PI = "untested-pi";
 
 /** The variables through which the start command tells the extension what it claimed. */
 const VARS = {
@@ -177,6 +186,32 @@ export function isSupportedPi(version: string): boolean {
     if (have[i] !== need[i]) return have[i]! > need[i]!;
   }
   return true;
+}
+
+/**
+ * Finds out whether the user has to be told that nobody tested dgrm with their pi. Each version is told once in a space.
+ *
+ * @param version - what `pi --version` printed
+ * @param tasks - the folder with the tasks of the space, where it is kept what was told
+ * @returns the version, or undefined when it was tested or told already
+ */
+// TEST:launch.test.ts[untestedPi], renew.test.ts[untested]
+export function untestedPi(version: string, tasks: string): string | undefined {
+  const have = version.match(/\d+\.\d+\.\d+/)?.[0];
+  if (!have || !isNewer(have, NEWEST_PI)) return undefined;
+  const file = join(tasks, TOLD_PI);
+  try {
+    if (readFileSync(file, "utf8") === have) return undefined;
+  } catch {
+    // Nothing was told yet.
+  }
+  try {
+    mkdirSync(tasks, { recursive: true, mode: 0o700 });
+    writeFileSync(file, have);
+  } catch {
+    // Then it is said again the next time.
+  }
+  return have;
 }
 
 /**

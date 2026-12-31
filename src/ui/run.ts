@@ -6,7 +6,7 @@ import { StringDecoder } from "node:string_decoder";
 import { type Terminal, formatProgramResume, formatProgramResumeClear, takeProgramResumeToken } from "@earendil-works/pi-tui";
 import { findBridge } from "../antigravity.ts";
 import { conversationsOf, folderOf } from "../conversation.ts";
-import { STOP_ALL } from "../launch.ts";
+import { NEWEST_PI, STOP_ALL } from "../launch.ts";
 import { AskFile, type Move } from "../phone.ts";
 import { installedPlugins, pluginsFor } from "../plugins.ts";
 import { answersText } from "../questions.ts";
@@ -75,6 +75,8 @@ export interface Resume {
   unstarted?(): void;
   /** Why the extensions of the user were left out this time. */
   failure?: string;
+  /** The version of pi, when it is newer than the tested ones and the user was not told yet. */
+  untested?: string;
 }
 
 /**
@@ -630,6 +632,9 @@ export function runUi(
     describe();
     if (resume?.failure) {
       talk.note(`pi did not start with your plugins, so the commander runs without them. Switch off the broken one with /setting, under Plugins. ${resume.failure}`, "error");
+    }
+    if (resume?.untested) {
+      talk.note(`pi ${resume.untested} is newer than the newest one dgrm was tested with (${NEWEST_PI}). When something does not work, look for a newer dgrm first.`, "warning");
     }
     if (resume?.draft) screen.draft = resume.draft;
     screen.start();

@@ -10,7 +10,7 @@ import { findBridge, isAntigravity } from "../src/antigravity.ts";
 import { CHOOSE_VAR, RETENTION_VAR } from "../src/cache.ts";
 import { type Claim, claimSpace, releaseSpace } from "../src/claim.ts";
 import { processRuns } from "../src/crew.ts";
-import { OLDEST_PI, RENEWED_VAR, handOver, isSupportedPi, piArguments, withPreferred } from "../src/launch.ts";
+import { OLDEST_PI, RENEWED_VAR, handOver, isSupportedPi, piArguments, untestedPi, withPreferred } from "../src/launch.ts";
 import {
   conversationFile,
   conversationsPlace,
@@ -104,15 +104,16 @@ async function ownWindow(): Promise<typeof runUi> {
  * Makes sure that pi can be started and is new enough.
  *
  * @param within - how long it may take to tell its version, in milliseconds
- * @returns the program
+ * @returns the program and what it said about its version
  * @throws Error when it is not
  */
-function supportedPi(within = 20_000): string {
+function supportedPi(within = 20_000): { program: string; said: string } {
   const program = process.env.DOGR_PI || "pi";
   const asked = spawnSync(program, ["--version"], { encoding: "utf8", timeout: within });
   if (asked.error) throw new Error(`pi cannot be started: ${asked.error.message}`);
-  if (!isSupportedPi(`${asked.stdout}${asked.stderr}`)) throw new Error(`pi ${OLDEST_PI} or newer is needed.`);
-  return program;
+  const said = `${asked.stdout}${asked.stderr}`;
+  if (!isSupportedPi(said)) throw new Error(`pi ${OLDEST_PI} or newer is needed.`);
+  return { program, said };
 }
 
 /**
@@ -145,7 +146,7 @@ async function main(extra: string[]): Promise<number> {
     return update(process.env);
   }
   if (extra[0] === "--check") {
-    const program = supportedPi(CHECK_WITHIN - 2_000);
+    const { program } = supportedPi(CHECK_WITHIN - 2_000);
     await ownWindow();
     await loadExtensions(program, process.env, CHECK_WITHIN - performance.now());
     return 0;
@@ -167,7 +168,7 @@ async function main(extra: string[]): Promise<number> {
   build("", options);
 
   // Everything that can be refused is checked before the claim, so that a refusal leaves nothing behind.
-  const program = supportedPi();
+  const { program, said } = supportedPi();
   // Without a terminal pi runs with its own streams: there is nothing to tell the terminal and no way to ask pi for its session.
   const run: typeof runUi = process.stdin.isTTY && process.stdout.isTTY ? await ownWindow() : runPi;
 
@@ -226,6 +227,7 @@ async function main(extra: string[]): Promise<number> {
         if (before) process.stderr.write(`dgrm ${VERSION} did not start. The version before is still there: ${join(before, "bin", "dgrm.js")}\n`);
       },
       failure,
+      untested: run === runPi ? undefined : untestedPi(said, tasks),
       ...(bridge || plugins.length
         ? {
             without: (why, draft) => {

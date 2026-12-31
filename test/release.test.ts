@@ -75,6 +75,7 @@ test("release: without --push everything is checked and nothing is tagged or pus
   const done = r.release();
   assert.equal(done.status, 0, done.stdout + done.stderr);
   assert.match(done.stdout, /Everything passed for 0\.2\.0\. Nothing was tagged or pushed/);
+  assert.match(done.stdout, /pi 1\.99\.0 passed\. NEWEST_PI .* can be raised/);
   assert.ok(done.stdout.includes(r.git("rev-parse", "HEAD")));
   assert.deepEqual(readFileSync(r.log, "utf8").trim().split("\n"), ["npm run check", "npm test ", "npm ci --omit=dev", "check own", "npm install --prefix", "check newest", "worker true"]);
   assert.deepEqual(r.there(), before);
