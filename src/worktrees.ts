@@ -5,6 +5,7 @@ import { existsSync, mkdirSync, readFileSync, realpathSync } from "node:fs";
 import { homedir } from "node:os";
 import { basename, dirname, join } from "node:path";
 import type { Env } from "./backend.ts";
+import type { GoneCard } from "./cards.ts";
 import { below } from "./guard.ts";
 import type { SpaceScope } from "./scope.ts";
 import { replaceFile, tasksPlace } from "./tasks.ts";
@@ -21,6 +22,26 @@ export interface Worktree {
   /** The folder with the git data of the repository. */
   data: string;
 }
+
+/** A worktree that this commander removed itself, whose card in Dogr Desktop may still be there. */
+interface Removed extends GoneCard {
+  /** When it was removed, in milliseconds since 1970. */
+  at: number;
+  /** Whether its card was seen and taken away. */
+  cleared?: true;
+}
+
+/**
+ * How long after a removal the card is looked for often, in milliseconds. The desktop makes it only after it saw the last pane close, and
+ * each of its windows does.
+ */
+const CARD_SOON = 60_000;
+/** The time between two looks for it then. */
+const CARD_EVERY = 5_000;
+/** The time between two looks later: a desktop that has no connection makes the card once it is back. */
+const CARD_LATER = 10 * 60_000;
+/** After this time a card that never came is not looked for any more. */
+const CARD_FORGET = 7 * 24 * 60 * 60_000;
 
 /**
  * Makes the name of a folder from the name of a branch, in the same way as Dogr Desktop: `Feat/Login Page` is `feat-login-page`.
@@ -44,6 +65,10 @@ export class Worktrees {
   readonly #home: string;
   /** The file that remembers them; it lies next to the tasks of the space. */
   readonly #file: string;
+  /** The file with those this commander removed, as long as their cards are looked for. */
+  readonly #removedFile: string;
+  /** When the cards are looked for next. */
+  #cardsAt = 0;
 
   /**
    * @param scope - the space
@@ -53,6 +78,7 @@ export class Worktrees {
     this.#scope = scope;
     this.#home = env.HOME || homedir();
     this.#file = join(tasksPlace(env, scope.key), "worktrees.json");
+    this.#removedFile = join(tasksPlace(env, scope.key), "removed-worktrees.json");
   }
 
   /** @returns every worktree that was made and not removed */
@@ -102,21 +128,23 @@ export class Worktrees {
     await this.#scope.addWorktree(top, folder, branch, base);
 
     const all = this.list();
-    const numbers = all.map(({ space }) => Number(/\d+$/.exec(space)![0]));
+    // A space whose card may still be there is not used again, or the card of the new worktree would be taken for it.
+    const numbers = [...all, ...this.#removed()].map(({ space }) => Number(/\d+$/.exec(space)![0]));
     const made = { branch, folder: realpathSync(folder), space: worktreeSpace(this.#scope.home.space, Math.max(0, ...numbers) + 1), data };
     this.#save([...all, made]);
     return made;
   }
 
   /**
-   * Removes the folder of a worktree. Its branch with every commit stays.
+   * Removes the folder of a worktree and its card in Dogr Desktop. Its branch with every commit stays. When the folder is gone already,
+   * somebody else removed it, and its card is left to the user (asked, 2026-12-31).
    *
    * @param branch - the branch it was made for
-   * @returns the worktree that was removed
+   * @returns the worktree that was removed, and whether its folder was gone before
    * @throws Error when something in it would be lost or somebody still uses it
    */
-  // TEST:worktrees.test.ts[remove]
-  async remove(branch: string): Promise<Worktree> {
+  // TEST:worktrees.test.ts[remove], cards.test.ts[removed, outside]
+  async remove(branch: string): Promise<Worktree & { outside: boolean }> {
     const tree = this.find(branch);
     const open = (await this.#scope.status()).panes.filter((pane) => pane.space === tree.space);
     if (open.length > 0) {
@@ -124,7 +152,8 @@ export class Worktrees {
       throw new Error(`Not removed: ${names.join(", ")} is still open there.`);
     }
     // The user may have removed it already, for example in Dogr Desktop.
-    if (existsSync(tree.folder)) {
+    const outside = !existsSync(tree.folder);
+    if (!outside) {
       const facts = await this.#scope.folderFacts(tree.folder);
       // Commits on no branch would be lost with the folder, and git does not look for them.
       if (facts && !facts.branch) throw new Error("Not removed: no branch is checked out there, so commits could be lost. Ask the user.");
@@ -135,7 +164,46 @@ export class Worktrees {
       await this.#scope.removeWorktree(tree.data, tree.folder).catch(() => undefined);
     }
     this.#save(this.list().filter((each) => each.branch !== branch));
-    return tree;
+    if (!outside) {
+      replaceFile(this.#removedFile, [...this.#removed(), { space: tree.space, folder: tree.folder, at: Date.now() }]);
+      this.#cardsAt = 0;
+      await this.clearCards();
+    }
+    return { ...tree, outside };
+  }
+
+  /**
+   * Takes away the cards of the worktrees that this commander removed itself, when it is time to look for them again. A card is no reason to
+   * stop anything, so whatever goes wrong is tried again later without a word.
+   *
+   * @param now - the present time, in milliseconds since 1970
+   */
+  // TEST:cards.test.ts[late, restored]
+  async clearCards(now = Date.now()): Promise<void> {
+    if (now < this.#cardsAt) return;
+    this.#cardsAt = now + CARD_EVERY;
+    try {
+      const made = this.list();
+      const before = this.#removed();
+      // With its folder there again the user restored it from the card, unless this commander made another worktree in the same place.
+      const wanted = before.filter(({ folder }) => !existsSync(folder) || made.some((each) => each.folder === folder));
+      const cleared = wanted.length ? await this.#scope.removeCards(wanted) : [];
+      const left = wanted
+        .map((each): Removed => (cleared.includes(each.space) ? { ...each, cleared: true } : each))
+        .filter((each) => now - each.at < (each.cleared ? CARD_SOON : CARD_FORGET));
+      // Read again: a worktree can have been removed meanwhile.
+      const known = new Set(before.map(({ space }) => space));
+      const after = [...left, ...this.#removed().filter(({ space }) => !known.has(space))];
+      if (JSON.stringify(after) !== JSON.stringify(before)) replaceFile(this.#removedFile, after);
+      if (!after.some(({ at }) => now - at < CARD_SOON)) this.#cardsAt = now + CARD_LATER;
+    } catch {
+      // See above.
+    }
+  }
+
+  /** Those this commander removed and whose cards are still looked for. */
+  #removed(): Removed[] {
+    return existsSync(this.#removedFile) ? JSON.parse(readFileSync(this.#removedFile, "utf8")) : [];
   }
 
   /** Writes the file. */

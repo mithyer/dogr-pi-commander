@@ -482,7 +482,7 @@ kept outside the repository.
 | `agent_stop` | Interrupts or ends one of its agents | the worker extension; `shell kill` when it does not react | yes |
 | `project_facts` | Fixed read-only git questions: status, and the commits with their files, since a task began if wanted. A long answer is cut and says so | `shell exec` | yes |
 | `worktree_add` | Makes a branch and its folder for a task that runs next to another one (section 7) | `shell exec` with a fixed command | yes |
-| `worktree_remove` | Removes the folder of a worktree it made; the branch stays | `shell exec` with a fixed command | yes |
+| `worktree_remove` | Removes the folder of a worktree it made, and its card in Dogr Desktop; the branch stays (section 9) | `shell exec` with a fixed command; for the card a shared document of the backend | yes |
 | `branch_add` | Makes a new branch in the home folder and switches to it (section 7) | `shell exec` with a fixed command | yes |
 | `branch_switch` | Switches the home folder to a branch that exists (below) | `shell exec` with a fixed command | yes |
 | `git_commit` | Commits the files it names, after the user saw them and the message (below) | `shell exec` with fixed commands | yes |
@@ -1226,6 +1226,18 @@ How it works:
 - **Only worktrees the commander made can be removed.** They are listed in a file next to the tasks. Removal is never forced: git refuses
   when files are changed or new, and plain code refuses while a pane is open there or when no branch is checked out, because commits
   without a branch would be lost. Files git ignores are deleted with the folder.
+- **The card goes with the worktree** (asked, 2026-12-31; `src/cards.ts`). The backend knows a space only by its terminals. Dogr Desktop
+  itself remembers a card without panes, with the folder it had (`hollow`), and shares that through the document `dogr-workspaces` of the
+  backend. After `worktree_remove` the commander takes that one entry out, and every window of the desktop follows the document. It does so
+  only when it removed the folder itself: a worktree that was removed outside, for example in a terminal, keeps its card, because the user
+  decides about that one in the desktop. The entry has to be in a space of the commander, name that very folder and have no pane open.
+  - The desktop writes the entry only after it saw the last pane close, and each window may do so. So the removals are noted in
+    `removed-worktrees.json` next to the tasks, and looked at again every five seconds for a minute, then every ten minutes until the card came and
+    went, for seven days at most.
+    A folder that is there again, because the user restored it, ends that. The number of a noted space is not given to another worktree.
+  - The document is written with its version, so a change of the desktop in between is not lost. A form of it that is not known is left
+    alone. A desktop so old that it does not share its cards keeps the card.
+  - Cards from before 0.9.46 stay: nothing noted then whether the commander or somebody else had removed the folder.
 - **A new branch in the home folder** is refused while an agent of the commander changes it. Uncommitted changes and working agents of the
   user are asked about by plain code. Names that git could take for an option never reach it.
 - **A check goes where the work was done**, also when the model forgets to name the worktree.

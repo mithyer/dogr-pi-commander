@@ -131,7 +131,7 @@ once take all three places, so their checks wait until one of them is done; with
 
 The coder commits on the branch that is checked out, or on a new one the commander agreed on with you. Tasks that change files at the
 same time get a worktree each, except the first: a folder `~/.dogr/worktrees/<repository>/<branch>` with a branch of its own. The
-commander asks before such a branch goes into the one it started from, and removes the folder afterwards; the branch stays. You see its
+commander asks before such a branch goes into the one it started from, and removes the folder and its card in Dogr Desktop afterwards; the branch stays. You see its
 commits and what a debugger said, and decide; nothing is pushed by that. Your branch only moves forward to exactly those commits: when it went on meanwhile, the coder first brings
 that into its own branch and the checks run again.
 

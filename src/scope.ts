@@ -5,6 +5,7 @@ import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { join, relative } from "node:path";
 import { DgrsError, type Env, type RunDgrs, dgrsRunner, findDgrs, locate } from "./backend.ts";
+import { type GoneCard, LAYOUT, withoutCards } from "./cards.ts";
 import type { ClaimDoc } from "./claim.ts";
 import { REPORT_ARGS, type ResumeReport } from "./conversation.ts";
 import { below } from "./guard.ts";
@@ -71,6 +72,9 @@ const withoutLogin = (text: string) => text.replace(/(\w:\/\/)[^/\s@]*@/g, "$1")
 
 /** The document with the claims of all spaces of a machine. Dogr Desktop follows it by this name. */
 const CLAIMS = "dogr-pi-commander";
+
+/** How often the cards are written again after a window of Dogr Desktop wrote them in between. */
+const CARD_ROUNDS = 5;
 
 /** The most lines of one answer of git that reach the model: a long list of files or commits would fill its context. */
 const MOST_LINES = 300;
@@ -694,7 +698,33 @@ export class SpaceScope {
   }
 
   /**
-   * The document with the claims of the spaces of this machine. It is the only document the commander writes.
+   * Takes the cards of removed worktrees out of the document in which Dogr Desktop keeps them. A card of another space, and one with a pane
+   * open there, stays.
+   *
+   * @param gone - the worktrees; the caller knows that this commander removed them
+   * @returns the spaces whose cards were there and are gone now
+   */
+  // TEST:cards.test.ts[removed, others]
+  async removeCards(gone: GoneCard[]): Promise<string[]> {
+    for (let round = 0; round < CARD_ROUNDS; round++) {
+      const { version, value } = ((await this.#run(["doc", "get", LAYOUT])) as any).result;
+      // Looked at after the document was read: whoever opens a pane there later has the desktop write the card anew.
+      const { panes } = await this.status();
+      const mine = gone.filter(({ space }) => homeOf(space) === this.home.space && !panes.some((pane) => pane.space === space));
+      const next = withoutCards(value, mine);
+      if (!next) return [];
+      try {
+        await this.#run(["doc", "set", LAYOUT, "--version", String(version), "--value", JSON.stringify(next.value)]);
+        return next.spaces;
+      } catch (error) {
+        if (!(error instanceof DgrsError && error.kind === "conflict")) throw error;
+      }
+    }
+    return [];
+  }
+
+  /**
+   * The document with the claims of the spaces of this machine. Beside it the commander writes only the one in {@link removeCards}.
    *
    * @returns the document
    */

@@ -1692,6 +1692,8 @@ export default function commander(pi: ExtensionAPI): void {
       try {
         const all = await parts();
         const { scope, crew, threads } = all;
+        // The news of the agents does not wait for it.
+        void all.trees.clearCards();
         if (name === undefined) {
           const found = (await scope.status()).name;
           crew.prune();
@@ -2456,13 +2458,15 @@ export default function commander(pi: ExtensionAPI): void {
 
   tool(
     "worktree_remove",
-    "Removes the folder of a worktree you made. The branch and its commits stay. It is refused while a pane is open there or while files " +
+    "Removes the folder of a worktree you made, and its card in Dogr Desktop. The branch and its commits stay. It is refused while a pane is open there or while files " +
       "in it are not committed; ignored files in it are deleted.",
     { branch: { type: "string", description: "The branch the worktree was made for" } },
     async ({ trees, threads }, params) => {
-      const { folder } = await trees.remove(params.branch);
+      const { folder, outside } = await trees.remove(params.branch);
       threads.leave(folder);
-      return `Removed ${folder}. The branch ${params.branch} is still there.`;
+      const branch = `The branch ${params.branch} is still there.`;
+      if (!outside) return `Removed ${folder}. ${branch}`;
+      return `${folder} was gone already, so you did not remove it. ${branch} If Dogr Desktop still shows its card, the user decides there what becomes of it.`;
     },
   );
 
