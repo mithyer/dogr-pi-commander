@@ -376,8 +376,10 @@ export class AgentCards implements Component, Focusable {
     this.#chosen = task;
     // The chosen card has to be seen, and for the first ones of an area the line that says which thread it is.
     const { scrollTop, viewportHeight } = this.view;
-    if (top < scrollTop) this.view.scrollTo(top);
-    else if (line + height > scrollTop + viewportHeight) this.view.scrollTo(Math.min(top, line + height - viewportHeight));
+    // In a low window there is no room for both, and the lower edge of the card with its state counts more.
+    const from = line + height - top > viewportHeight ? line : top;
+    if (from < scrollTop) this.view.scrollTo(from);
+    else if (line + height > scrollTop + viewportHeight) this.view.scrollTo(Math.min(from, line + height - viewportHeight));
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {

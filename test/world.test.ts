@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { busyElsewhere, factsOf, findHome, hasTerminal, homeOf, oneLine, worktreeSpace } from "../src/world.ts";
+import { busyElsewhere, factsOf, findHome, hasTerminal, homeOf, numberOf, oneLine, worktreeSpace } from "../src/world.ts";
 import { pane, world } from "./fixture.ts";
 
 const home = { machine: "local", space: "sp-home" };
@@ -48,6 +48,7 @@ test("factsOf: a label of another commander does not make a pane ours, and argum
 
 test("worktree spaces: the id tells whose they are, and none of them gets a commander", () => {
   assert.equal(homeOf(worktreeSpace("sp-home", 2)), "sp-home");
+  assert.deepEqual(["sp-home.w12", "sp-home", "sp-5", `sp-home.w${"9".repeat(30)}`].map(numberOf), [12, undefined, undefined, undefined]);
   for (const id of ["sp-home", "sp-19a-0", "sp-home.w", ".w1"]) assert.equal(homeOf(id), undefined, id);
   const picture = world();
   const labels = { "dogr.commander": "sp-home", "dogr.task": "c2" };

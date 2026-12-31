@@ -5,12 +5,12 @@ import { createHash } from "node:crypto";
 import { existsSync, realpathSync } from "node:fs";
 import { join, relative } from "node:path";
 import { DgrsError, type Env, type RunDgrs, dgrsRunner, findDgrs, locate } from "./backend.ts";
-import { type GoneCard, LAYOUT, withoutCards } from "./cards.ts";
+import { type GoneCard, LAYOUT, textsIn, withoutCards } from "./cards.ts";
 import type { ClaimDoc } from "./claim.ts";
 import { REPORT_ARGS, type ResumeReport } from "./conversation.ts";
 import { below } from "./guard.ts";
 import { busyElsewhere, type Home, type PaneFacts, type World, factsOf, findHome, hasTerminal } from "./world.ts";
-import { DIRECTED_LABEL, ROLE_LABEL, TASK_LABEL, homeOf, oneLine } from "./world.ts";
+import { DIRECTED_LABEL, ROLE_LABEL, TASK_LABEL, homeOf, numberOf, oneLine } from "./world.ts";
 
 /** A submodule that is checked out. */
 export interface Submodule {
@@ -698,20 +698,39 @@ export class SpaceScope {
   }
 
   /**
-   * Takes the cards of removed worktrees out of the document in which Dogr Desktop keeps them. A card of another space, and one with a pane
-   * open there, stays.
+   * Lists the numbers of worktree spaces that the backend or Dogr Desktop knows: of open panes, and of cards. A worktree that the user
+   * restored can have a pane and no card yet. Without a document of the desktop that can be read only the panes count.
+   *
+   * @returns the numbers
+   * @throws Error when the backend does not tell its spaces
+   */
+  // TEST:cards.test.ts[reused]
+  async usedNumbers(): Promise<number[]> {
+    const spaces = (await this.#world()).machines.flatMap(({ workspaces }) => workspaces.map(({ id }) => id.native));
+    const shown = await this.#run(["doc", "get", LAYOUT]).then((answer) => textsIn((answer as any).result?.value), () => []);
+    return [...spaces, ...shown].flatMap((space) => (homeOf(space) === this.home.space ? (numberOf(space) ?? []) : []));
+  }
+
+  /**
+   * Takes the cards of removed worktrees out of the document in which Dogr Desktop keeps them. A card of another space, one with a pane
+   * open there, and one whose folder is there again, stays.
    *
    * @param gone - the worktrees; the caller knows that this commander removed them
+   * @param taken - is told of those that have a pane open or their folder back, so that the caller can forget them
    * @returns the spaces whose cards were there and are gone now
    */
   // TEST:cards.test.ts[removed, others]
-  async removeCards(gone: GoneCard[]): Promise<string[]> {
+  async removeCards(gone: GoneCard[], taken: (each: GoneCard) => void = () => {}): Promise<string[]> {
+    let left = gone.filter(({ space }) => homeOf(space) === this.home.space);
     for (let round = 0; round < CARD_ROUNDS; round++) {
       const { version, value } = ((await this.#run(["doc", "get", LAYOUT])) as any).result;
       // Looked at after the document was read: whoever opens a pane there later has the desktop write the card anew.
       const { panes } = await this.status();
-      const mine = gone.filter(({ space }) => homeOf(space) === this.home.space && !panes.some((pane) => pane.space === space));
-      const next = withoutCards(value, mine);
+      const theirs = left.filter(({ space, folder }) => existsSync(folder) || panes.some((pane) => pane.space === space));
+      theirs.forEach(taken);
+      // Also in the next round, when the pane may be closed again.
+      left = left.filter((each) => !theirs.includes(each));
+      const next = withoutCards(value, left);
       if (!next) return [];
       try {
         await this.#run(["doc", "set", LAYOUT, "--version", String(version), "--value", JSON.stringify(next.value)]);

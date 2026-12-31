@@ -9,7 +9,7 @@ import type { GoneCard } from "./cards.ts";
 import { below } from "./guard.ts";
 import type { SpaceScope } from "./scope.ts";
 import { replaceFile, tasksPlace } from "./tasks.ts";
-import { worktreeSpace } from "./world.ts";
+import { numberOf, worktreeSpace } from "./world.ts";
 
 /** A worktree the commander made. */
 export interface Worktree {
@@ -27,21 +27,15 @@ export interface Worktree {
 interface Removed extends GoneCard {
   /** When it was removed, in milliseconds since 1970. */
   at: number;
-  /** Whether its card was seen and taken away. */
-  cleared?: true;
 }
 
 /**
- * How long after a removal the card is looked for often, in milliseconds. The desktop makes it only after it saw the last pane close, and
- * each of its windows does.
+ * How long after a removal the card is looked for, in milliseconds. The desktop makes it only after it saw the last pane close, and each of
+ * its windows does. Later nobody can tell any more whether the user wants the card, so one that comes then stays.
  */
-const CARD_SOON = 60_000;
-/** The time between two looks for it then. */
+const CARD_TIME = 60_000;
+/** The time between two looks for it. */
 const CARD_EVERY = 5_000;
-/** The time between two looks later: a desktop that has no connection makes the card once it is back. */
-const CARD_LATER = 10 * 60_000;
-/** After this time a card that never came is not looked for any more. */
-const CARD_FORGET = 7 * 24 * 60 * 60_000;
 
 /**
  * Makes the name of a folder from the name of a branch, in the same way as Dogr Desktop: `Feat/Login Page` is `feat-login-page`.
@@ -67,6 +61,8 @@ export class Worktrees {
   readonly #file: string;
   /** The file with those this commander removed, as long as their cards are looked for. */
   readonly #removedFile: string;
+  /** The file with the highest number that a space of a worktree ever got. */
+  readonly #numberFile: string;
   /** When the cards are looked for next. */
   #cardsAt = 0;
 
@@ -79,6 +75,7 @@ export class Worktrees {
     this.#home = env.HOME || homedir();
     this.#file = join(tasksPlace(env, scope.key), "worktrees.json");
     this.#removedFile = join(tasksPlace(env, scope.key), "removed-worktrees.json");
+    this.#numberFile = join(tasksPlace(env, scope.key), "worktree-number.json");
   }
 
   /** @returns every worktree that was made and not removed */
@@ -110,7 +107,7 @@ export class Worktrees {
    * @returns the worktree
    * @throws Error when there is no repository, or when git refuses
    */
-  // TEST:worktrees.test.ts[add, refused]
+  // TEST:worktrees.test.ts[add, refused], cards.test.ts[reused]
   async add(from: string, branch: string, base?: string): Promise<Worktree> {
     const repository = await this.#scope.repository(from);
     if (!repository) throw new Error("Your folder is in no git repository, so there can be no worktree. Let the tasks run one after the other.");
@@ -125,12 +122,19 @@ export class Worktrees {
     }
     if (below(place, top)) throw new Error(`The worktree would lie inside the repository ${top}.`);
     const folder = join(place, name);
+    // Asked for first: when it fails, there is no folder yet that nobody would know.
+    const used = await this.#scope.usedNumbers();
     await this.#scope.addWorktree(top, folder, branch, base);
 
+    // From here on nothing waits, or two worktrees made at once could get the same number. None is given out twice: the desktop may
+    // still have a card of the old one, or write it later, and would take the new worktree for it.
     const all = this.list();
-    // A space whose card may still be there is not used again, or the card of the new worktree would be taken for it.
-    const numbers = [...all, ...this.#removed()].map(({ space }) => Number(/\d+$/.exec(space)![0]));
-    const made = { branch, folder: realpathSync(folder), space: worktreeSpace(this.#scope.home.space, Math.max(0, ...numbers) + 1), data };
+    const known = [...all, ...this.#removed()].map(({ space }) => numberOf(space) ?? 0);
+    const highest: number = existsSync(this.#numberFile) ? JSON.parse(readFileSync(this.#numberFile, "utf8")).highest : 0;
+    const number = Math.max(highest, ...known, ...used) + 1;
+    const made = { branch, folder: realpathSync(folder), space: worktreeSpace(this.#scope.home.space, number), data };
+    mkdirSync(dirname(this.#numberFile), { recursive: true, mode: 0o700 });
+    replaceFile(this.#numberFile, { highest: number });
     this.#save([...all, made]);
     return made;
   }
@@ -173,32 +177,34 @@ export class Worktrees {
   }
 
   /**
-   * Takes away the cards of the worktrees that this commander removed itself, when it is time to look for them again. A card is no reason to
-   * stop anything, so whatever goes wrong is tried again later without a word.
+   * Takes away the cards of the worktrees that this commander removed itself within the last minute. With its folder there again or a pane
+   * open in its space, a worktree is the user's, and its card is not looked for any more. A card is no reason to stop anything, so whatever
+   * goes wrong is tried again later without a word. It is called about once a second.
    *
    * @param now - the present time, in milliseconds since 1970
    */
-  // TEST:cards.test.ts[late, restored]
+  // TEST:cards.test.ts[late, restored, reopened pane, closed]
   async clearCards(now = Date.now()): Promise<void> {
-    if (now < this.#cardsAt) return;
-    this.#cardsAt = now + CARD_EVERY;
     try {
-      const made = this.list();
-      const before = this.#removed();
-      // With its folder there again the user restored it from the card, unless this commander made another worktree in the same place.
-      const wanted = before.filter(({ folder }) => !existsSync(folder) || made.some((each) => each.folder === folder));
-      const cleared = wanted.length ? await this.#scope.removeCards(wanted) : [];
-      const left = wanted
-        .map((each): Removed => (cleared.includes(each.space) ? { ...each, cleared: true } : each))
-        .filter((each) => now - each.at < (each.cleared ? CARD_SOON : CARD_FORGET));
-      // Read again: a worktree can have been removed meanwhile.
-      const known = new Set(before.map(({ space }) => space));
-      const after = [...left, ...this.#removed().filter(({ space }) => !known.has(space))];
-      if (JSON.stringify(after) !== JSON.stringify(before)) replaceFile(this.#removedFile, after);
-      if (!after.some(({ at }) => now - at < CARD_SOON)) this.#cardsAt = now + CARD_LATER;
+      // Before the waiting time: the user can restore a folder and remove it again between two looks. A clock that was set back must not
+      // make the time longer.
+      this.#keepNoted(({ folder, at }) => Math.abs(now - at) < CARD_TIME && !existsSync(folder));
+      if (now < this.#cardsAt || !this.#removed().length) return;
+      this.#cardsAt = now + CARD_EVERY;
+      const { panes } = await this.#scope.status();
+      this.#keepNoted(({ space }) => !panes.some((pane) => pane.space === space));
+      const wanted = this.#removed();
+      if (wanted.length) await this.#scope.removeCards(wanted, (taken) => this.#keepNoted(({ space }) => space !== taken.space));
     } catch {
       // See above.
     }
+  }
+
+  /** Forgets the removed worktrees that do not pass. Nothing waits in here, so calls side by side cannot bring one back. */
+  #keepNoted(passes: (each: Removed) => boolean): void {
+    const before = this.#removed();
+    const after = before.filter(passes);
+    if (after.length < before.length) replaceFile(this.#removedFile, after);
   }
 
   /** Those this commander removed and whose cards are still looked for. */

@@ -1242,9 +1242,15 @@ How it works:
   only when it removed the folder itself: a worktree that was removed outside, for example in a terminal, keeps its card, because the user
   decides about that one in the desktop. The entry has to be in a space of the commander, name that very folder and have no pane open.
   - The desktop writes the entry only after it saw the last pane close, and each window may do so. So the removals are noted in
-    `removed-worktrees.json` next to the tasks, and looked at again every five seconds for a minute, then every ten minutes until the card came and
-    went, for seven days at most.
-    A folder that is there again, because the user restored it, ends that. The number of a noted space is not given to another worktree.
+    `removed-worktrees.json` next to the tasks, and looked at again every five seconds for one minute. The age is checked before anything is
+    removed, so a commander that is started later touches no card. The price: a desktop that was offline meanwhile keeps a card too many.
+    Where in doubt a card stays, because one too many can be removed by hand and a lost one cannot be brought back.
+  - A folder that is there again, because the user restored it, ends the note at once; that is looked at about every second. So does a pane
+    seen in that space.
+  - **The number of a space is never given out again**, or a new worktree would take over a card that the user keeps. The next one is above
+    the highest ever given (`worktree-number.json`), those of both lists, those of the spaces the backend shows, and every one the document
+    of the desktop names, also in a form that is not known. A document that cannot be read stops no `worktree_add`. What is not covered: a
+    number from before 0.9.46 that neither a list nor the backend nor the document names at that moment.
   - The document is written with its version, so a change of the desktop in between is not lost. A form of it that is not known is left
     alone. A desktop so old that it does not share its cards keeps the card.
   - Cards from before 0.9.46 stay: nothing noted then whether the commander or somebody else had removed the folder.

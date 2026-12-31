@@ -9,6 +9,19 @@ export const LAYOUT = "dogr-workspaces";
 /** The forms of the document that are known. In both a card looks the same. */
 const SCHEMAS = [1, 2];
 
+/**
+ * Lists every name and every text in the document, so that a space it knows in any way is found, also in a form that is not known.
+ *
+ * @param value - the document as the backend gave it, or a part of it
+ * @returns the texts
+ */
+// TEST:cards.test.ts[textsIn]
+export function textsIn(value: unknown): string[] {
+  if (typeof value === "string") return [value];
+  if (typeof value !== "object" || value === null) return [];
+  return Object.entries(value).flatMap(([name, part]) => [name, ...textsIn(part)]);
+}
+
 /** A worktree whose card is to go. */
 export interface GoneCard {
   /** The id of its space. */

@@ -99,6 +99,18 @@ export function homeOf(space: string): string | undefined {
   return /^(.+)\.w\d+$/.exec(space)?.[1];
 }
 
+/**
+ * Tells the number of the space of a worktree.
+ *
+ * @param space - the id of a space
+ * @returns the number, or undefined when it is not the space of a worktree or the number is too large to count on
+ */
+// TEST:world.test.ts[worktree spaces]
+export function numberOf(space: string): number | undefined {
+  const number = homeOf(space) === undefined ? NaN : Number(/\d+$/.exec(space)![0]);
+  return number < Number.MAX_SAFE_INTEGER ? number : undefined;
+}
+
 /** The longest text that is taken over from a pane. */
 const MAX_TEXT = 160;
 

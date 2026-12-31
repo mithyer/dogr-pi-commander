@@ -277,6 +277,22 @@ test("threads: the keys go from area to area and show the line above the first c
   assert.equal(look("\x1b[A"), 0);
 });
 
+test("threads: in a low window the keys show the lower edge of the card rather than the line above it", () => {
+  const cards = new AgentCards(() => {}, () => 9);
+  cards.exchanges = [of("t1", "One", "c1", "working"), of("t2", "Two", "c2", "report")];
+  cards.focused = true;
+  const lines = plain(cards.render(50));
+  for (const room of [9, 10]) {
+    cards.view.updateLayout(lines.length, room, () => {});
+    for (const [key, task] of [["\x1b[B", "c2"], ["\x1b[A", "c1"]] as const) {
+      cards.handleInput(key);
+      const seen = lines.slice(cards.view.scrollTop, cards.view.scrollTop + room);
+      const top = seen.findIndex((line) => line.includes(` ${task} coder`));
+      assert.ok(top >= 0 && /^[╰┗]/.test(seen[top + 8] ?? ""), `${task} in ${room} lines`);
+    }
+  }
+});
+
 test("state: a finding that was repaired does not look as if it were still there", () => {
   const found: Turn = { kind: "report", text: "Two defects.", verdict: "attention", word: "found problems" };
   const debuggerOf = (state: AgentFacts["state"], repair?: Exchange["repair"]): Exchange => ({ ...exchange("d1", state, [found], { role: "debugger", checks: "c1" }), ...(repair ? { repair } : {}) });
