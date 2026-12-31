@@ -12,6 +12,9 @@ import { VERSION } from "../src/version.ts";
 /** The folder of the program. */
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
+/** A process id that no system gives. */
+const NOBODY = 999_999_999;
+
 /** An empty home with a download and a stand-in for npm, which notes its arguments and ends with `npm.status`. */
 function rig(t: TestContext) {
   const dir = mkdtempSync(join(tmpdir(), "dgrm-install-"));
@@ -62,12 +65,12 @@ test("install: puts the program in its folder, links dgrm to it, and updates it 
     assert.equal(readlinkSync(join(r.home, "current")), VERSION);
     // Who uses the version stays known when it is installed once more.
     mkdirSync(join(r.home, VERSION, "users"), { recursive: true });
-    writeFileSync(join(r.home, VERSION, "users", "1"), "5");
+    writeFileSync(join(r.home, VERSION, "users", String(NOBODY)), "5");
     const help = spawnSync(r.link, ["--help"], { encoding: "utf8", env: { PATH: dirname(process.execPath) } });
     assert.match(help.stdout, /Usage: dgrm/);
   }
   assert.equal(readFileSync(join(r.dir, "npm.log"), "utf8"), "ci --omit=dev --ignore-scripts --no-audit --no-fund\n".repeat(2));
-  assert.equal(readFileSync(join(r.home, VERSION, "users", "1"), "utf8"), "5");
+  assert.equal(readFileSync(join(r.home, VERSION, "users", String(NOBODY)), "utf8"), "5");
 });
 
 test("install: another version gets a folder of its own, and the files of the present one stay", (t) => {
@@ -91,6 +94,34 @@ test("install: another version gets a folder of its own, and the files of the pr
   assert.equal(refused.status, 1);
   assert.match(refused.stderr, /is not a version/);
   assert.equal(readlinkSync(join(r.home, "current")), "99.0.0");
+});
+
+test("install: the same version again leaves files that are in use alone, and takes their place once nobody uses them", (t) => {
+  const r = rig(t);
+  assert.equal(r.install().status, 0);
+  /** Whether this version is still the one that was there. */
+  const mark = (name: string) => join(r.home, name, "mark");
+  const use = (name: string, pid: number) => {
+    writeFileSync(mark(name), name);
+    mkdirSync(join(r.home, name, "users"), { recursive: true });
+    writeFileSync(join(r.home, name, "users", String(pid)), String(Date.now()));
+  };
+  use(VERSION, process.pid);
+  for (const next of [`${VERSION}-2`, `${VERSION}-3`]) {
+    const done = r.install();
+    assert.equal(done.status, 0, done.stderr);
+    assert.equal(readlinkSync(join(r.home, "current")), next);
+    assert.ok(existsSync(mark(VERSION)), "the files in use stay");
+    use(next, process.pid);
+  }
+  assert.equal(spawnSync(r.link, ["--version"], { encoding: "utf8", env: { PATH: dirname(process.execPath) } }).stdout, `dgrm ${VERSION}\n`);
+  // Its process has ended without taking the note back.
+  rmSync(join(r.home, `${VERSION}-2`, "users", String(process.pid)));
+  use(`${VERSION}-2`, NOBODY);
+  assert.equal(r.install().status, 0);
+  assert.equal(readlinkSync(join(r.home, "current")), `${VERSION}-2`);
+  assert.deepEqual([VERSION, `${VERSION}-2`, `${VERSION}-3`].map((name) => existsSync(mark(name))), [true, false, true]);
+  assert.deepEqual(readdirSync(r.home).sort(), [VERSION, `${VERSION}-2`, `${VERSION}-3`, "current"]);
 });
 
 test("install: a first try that fails can be repeated", (t) => {

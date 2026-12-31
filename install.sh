@@ -6,7 +6,7 @@
 # It takes the newest version tag. Another tag, a commit or a branch can be named after `sh -s --`; Dogr Desktop names the tag it
 # found, and versions before 2026-12-26 a commit. Every version gets a folder of its own, the link
 # `current` beside them names the newest, and `dgrm` leads through it. So an update does not touch the files of a commander that runs;
-# `dgrm` removes older versions once nobody uses them. Nothing else changes: no shell profile is edited, and a `dgrm` that somebody
+# `dgrm` removes older versions once nobody uses them, except the one to go back to. Nothing else changes: no shell profile is edited, and a `dgrm` that somebody
 # else put there is left alone.
 #
 # DGRM_HOME, DGRM_BIN and DGRM_ARCHIVE name other places for the program, the link and the download.
@@ -17,6 +17,14 @@ set -eu
 fail() {
   echo "dgrm was not installed: $1" >&2
   exit 1
+}
+
+# Tells whether a process still uses the version in this folder: each leaves a file named after its id in `users`.
+in_use() {
+  for user in "$1"/users/*; do
+    if kill -0 "${user##*/}" 2>/dev/null; then return 0; fi
+  done
+  return 1
 }
 
 # Everything runs from here, so that a download of this script that breaks off does nothing.
@@ -66,14 +74,22 @@ main() {
   # It becomes the name of a folder.
   case $version in "" | .* | *[!0-9.]*) fail "\"$version\" is not a version." ;; esac
 
-  if [ -e "$home/$version" ]; then
-    # The same version once more, for example to repair it. Who uses it has to stay known.
-    mv "$home/$version" "$old"
+  # The same version once more, for example to repair it. A commander or an agent that runs from its folder keeps its files, so then the
+  # new copy goes beside it. `dgrm` compares only the three numbers and removes the copies with the version.
+  name=$version
+  again=1
+  while in_use "$home/$name"; do
+    again=$((again + 1))
+    name=$version-$again
+  done
+  if [ -e "$home/$name" ]; then
+    # Who begins to use it at this moment has to stay known.
+    mv "$home/$name" "$old"
     if [ -d "$old/users" ]; then mv "$old/users" "$new/users"; fi
   fi
-  mv "$new" "$home/$version"
+  mv "$new" "$home/$name"
   rm -rf "$old"
-  ln -sfn "$version" "$home/current"
+  ln -sfn "$name" "$home/current"
   ln -sfn "$program" "$link"
 
   echo "dgrm $version is installed in $home, as $link."
