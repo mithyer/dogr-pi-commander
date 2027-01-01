@@ -28,6 +28,11 @@ const REOPENED =
   "You were closed and are open again, with your conversation so far. A step that was cut off is not finished. Files, branches and " +
   "commits may have changed since, also by others: look at what is there before you go on.";
 
+/** Stands behind that when its worktree had been removed. */
+const REMADE =
+  "Your folder had been removed and was made again from its branch. What git ignores is missing there, such as dependencies, build output " +
+  "and local settings: prepare what you need.";
+
 /**
  * Stands behind the first instruction of an agent in a submodule.
  *
@@ -57,7 +62,7 @@ const CLOSED_NAMED = 3;
 /** How long ago the last work of a closed agent may be for that, in milliseconds: two days. After that hardly anything goes on with it. */
 const CLOSED_WITHIN = 2 * 24 * 60 * 60_000;
 
-/** How long the files of an agent that is gone are kept, in milliseconds: 30 days. */
+/** How long the files of an agent that is gone are kept after it last came to rest, in milliseconds: 30 days. */
 const KEEP = 30 * 24 * 60 * 60_000;
 
 /** The files the crew hands to an agent, and how it starts one. */
@@ -269,6 +274,8 @@ export interface ReopenWanted extends Needs {
   thread?: string;
   /** For a debugger that checks a plan: how it may work. Left out, it only reads. */
   plan?: PlanMode;
+  /** Set when its folder was made again, which the agent is told. */
+  remade?: boolean;
 }
 
 /** An agent with what tells whether it is the right one for further work. */
@@ -481,16 +488,17 @@ export class Crew {
    *
    * @param id - the id of its task
    * @param limits - the limits of the user
+   * @param noFolder - set when its folder may be missing, because the caller makes it again
    * @returns who closed it: the commander, somebody else (the user, or whatever closed its terminal), or nobody, when its pi crashed
    * @throws Error when it is still there, when its conversation or folder is gone, when a limit is reached, or when another agent is
    *   changing the folder
    */
   // TEST:crew.test.ts[reopen]
-  canReopen(id: string, limits: Limits): "commander" | "user" | "nobody" {
+  canReopen(id: string, limits: Limits, { noFolder = false } = {}): "commander" | "user" | "nobody" {
     const kept = this.#find(id);
     const { role, folder, checks, planCheck } = kept.task();
     if (factsOfTask(kept).state !== "gone") throw new Error(`The agent of ${id} is still open. Use agent_send.`);
-    const lost = lostOf(kept);
+    const lost = lostOf(kept, noFolder);
     if (lost) throw new Error(`${lost} Start a new agent.`);
     this.room(role, folder, limits, checks, planCheck);
     const notes = kept.notes();
@@ -528,7 +536,7 @@ export class Crew {
     // Everything that can fail comes before the first change.
     const bridge = bridgeFor(wanted.models, this.#parts.env);
     const plugins = pluginsFor("agents", this.#parts.env).map((plugin) => plugin.folder);
-    const brief = await this.#brief(task, `${REOPENED}\n\n${wanted.instruction}`, wanted.thread, wanted.plan);
+    const brief = await this.#brief(task, `${REOPENED}${wanted.remade ? ` ${REMADE}` : ""}\n\n${wanted.instruction}`, wanted.thread, wanted.plan);
     const spare = this.#leaves(wanted.limits, task.checks);
     const plan = holdsIn(wanted.plan);
     const writes = !onlyReads({ role: task.role, ...(task.planCheck ? { planCheck: true } : {}), ...plan });
@@ -1338,7 +1346,8 @@ export class Crew {
     for (const folder of TaskFolder.all(this.#place)) {
       if (!folder.seen().gone) continue;
       keepSessionsOf(folder);
-      if (Date.now() - folder.task().since > KEEP) folder.remove();
+      // Somebody may have gone on with an old task yesterday. Only one that never rested is as old as its beginning.
+      if (Date.now() - (factsOfTask(folder).rested ?? folder.task().since) > KEEP) folder.remove();
     }
   }
 
@@ -1617,11 +1626,14 @@ function levelOf(folder: TaskFolder, model: string, opened = 0): string | undefi
   return told?.model === model && told.at >= opened ? told.level : undefined;
 }
 
-/** Says what is missing for ever to open a closed agent again; nothing when it is all there. A limit or a busy folder passes. */
-function lostOf(kept: TaskFolder): string | undefined {
+/**
+ * Says what is missing for ever to open a closed agent again; nothing when it is all there. A limit or a busy folder passes. With
+ * `noFolder` its folder may be missing.
+ */
+function lostOf(kept: TaskFolder, noFolder = false): string | undefined {
   const { id, folder } = kept.task();
   if (!kept.lastSession()) return `The conversation of ${id} is not there any more.`;
-  return existsSync(folder) ? undefined : `The folder ${id} worked in is not there any more: ${folder}.`;
+  return noFolder || existsSync(folder) ? undefined : `The folder ${id} worked in is not there any more: ${folder}.`;
 }
 
 /**

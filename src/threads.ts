@@ -182,6 +182,12 @@ export class Threads {
     return this.#state.threads.filter(({ state }) => state === "parked");
   }
 
+  /** The branches that the commander made, also those whose worktree was removed. */
+  // TEST:extension.test.ts[reopen: a removed worktree]
+  get branches(): MadeBranch[] {
+    return this.#state.bases ?? [];
+  }
+
   /**
    * Finds a thread, also one that ended.
    *

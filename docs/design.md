@@ -513,7 +513,7 @@ kept outside the repository.
 | `review_skip` | Leaves out the check of a coder's change and shows the user why (section 6). For a debugger's change the user is asked | the task files | yes |
 | `agent_start` | Starts the pi of a role with a task and the models of that role. While an agent of that role rests in the folder, or was closed there not long ago, it names it instead, until `fresh` says why it does not fit (section 7). `locks` names what this agent alone may use, and `newLock` what a new name protects (section 7) | `shell run`; before it fixed git commands that read; `git commit` of the files shown, only when the user presses that button (section 7) | yes |
 | `agent_send` | Gives an instruction to one of its agents, with a new title when it is another piece of work. `locks` and `newLock` as for a start | the worker extension | yes |
-| `agent_reopen` | Opens a closed agent again under its task, with its conversation (below), and with a new title when it is another piece of work. `locks` and `newLock` as for a start | `shell run`; the kept conversation is moved back | yes |
+| `agent_reopen` | Opens a closed agent again under its task, with its conversation (below), and with a new title when it is another piece of work. A worktree that was removed is made again from its branch. `locks` and `newLock` as for a start | `shell run`; the kept conversation is moved back; `shell exec` with a fixed command for the worktree | yes |
 | `agent_answer` | Allows or refuses one tool call of an agent that waits, with `further` also the same step on the same device until the next instruction (section 8) | the worker extension | yes |
 | `agent_stop` | Interrupts or ends one of its agents | the worker extension; `shell kill` when it does not react | yes |
 | `project_facts` | Fixed read-only git questions: status, and the commits with their files, since a task began if wanted. A long answer is cut and says so | `shell exec` | yes |
@@ -662,7 +662,8 @@ from a running commander, and how a real model uses these tools.
 | What comes back | The same task with a new pi that continues the conversation file (`--session`), so reports, commits and checks stay with it. It gets the worker extension, the tools of its role and the first of its models that has a login. |
 | Who decides | The commander calls `agent_reopen`. Plain code asks the user when somebody else than the commander closed the agent. One that the commander closed or that crashed is opened without that question. |
 | Checks | Those of a new start: the limit of agents, one writer per folder, unchecked changes, failures in a row, files that are not committed, other commanders. |
-| Not possible | After 30 days, when the files of the task are removed, or when its conversation, its folder or its worktree is gone. |
+| A removed worktree | Its folder is made again at its old place from its branch, which `worktree_remove` never deletes (`Worktrees.whileThere`, 2027-01-01). Which branch it had is told by the name of the folder among the branches that the commander made (`bases` in `threads.json`), so this works for worktrees that were removed long ago as well. It is refused, with the reason, when none or more than one fits, when the branch is gone (one of a remote never takes its place), or when it is checked out somewhere else. The space gets a new number and the branch keeps its base. Without an open agent at the end, such as after a no of the user, the folder goes again. The agent and the commander are told that what git ignores is missing. The folder is at the tip of the branch, whatever the agent saw last. |
+| Not possible | 30 days after its last rest, when the files of the task are removed, or when its conversation is gone, or its folder and that cannot be made again. |
 | Orders from before | They are void: the commander adds `reopened` to the notes while no agent is there to write. An `end` that was never taken would close the new pi at once. |
 | Instruction | Plain code puts before it that the agent was closed and has to look at what changed. |
 | Not covered | A conversation that the user has open in a pi of their own at that moment is not noticed; both would write to one file. |
@@ -1337,7 +1338,8 @@ parts it needs, and returns what others need of it or registers its tools.
   for each work alone would start again with every new task, which the commander can make itself. Until 0.9.35 there was only one count for the
   space. It stopped everything for two nights, once for two agents that had each corrected something and once for the wording of a test.
 - **Time** counts from the moment an instruction was taken. The agent is not stopped; the commander hears of it once.
-- Files of agents that are gone are removed 30 days after the task began. Their conversations are kept (section 3).
+- Files of agents that are gone are removed 30 days after they last came to rest, or after the task began when they never did (until 0.9.58
+  always after that). Their conversations are kept (section 3).
 
 ### Worktrees and their cards
 

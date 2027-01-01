@@ -419,6 +419,21 @@ export class SpaceScope {
   }
 
   /**
+   * Makes the folder of a worktree again, with a branch that is there already. The branch stays as it is.
+   *
+   * @param data - the folder with the git data of the repository
+   * @param folder - the folder; nothing is there
+   * @param branch - the name of the local branch
+   * @throws Error when there is no such branch, or with the words of git, for example when the branch is checked out somewhere else
+   */
+  // TEST:worktrees.test.ts[again]
+  async restoreWorktree(data: string, folder: string, branch: string): Promise<void> {
+    // Git would take a branch of a remote with this name instead, and make a new one here.
+    if (!(await this.tipOf(data, branch))) throw new Error(`The branch ${JSON.stringify(branch)} is not there any more.`);
+    await this.#change(data, ["worktree", "add", "--quiet", "--", folder, refName(branch)]);
+  }
+
+  /**
    * Removes the folder of a worktree. The branch stays. Git refuses when files in it are changed or new, and it is never forced.
    *
    * @param data - the folder with the git data of the repository

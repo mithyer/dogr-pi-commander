@@ -7,6 +7,7 @@ import { purpose } from "../purpose.ts";
 import { type Choice, ROLES, type Role, isModelName, modelsSet, troubleOf } from "../roles.ts";
 import { tasksPlace } from "../tasks.ts";
 import { oneLine } from "../world.ts";
+import type { Worktree } from "../worktrees.ts";
 import { elsewhereText, experience, REUSE } from "./texts.ts";
 import type { Context } from "./context.ts";
 import type { Models } from "./models.ts";
@@ -344,7 +345,7 @@ export function agentTools(context: Context, models: Models, messages: Messages,
     "agent_reopen",
     "Opens one of your agents again whose pi was closed or crashed. It goes on with its own conversation, under the same task, so it " +
       "knows what it did. Use it when the rest of its work, a correction or the next step of the same matter needs that; for anything else start a new agent. When you did not " +
-      "close it yourself, the user is asked first. It works on its own afterwards; you are woken when it needs you.",
+      "close it yourself, the user is asked first. A worktree of yours that was removed is made again from its branch. It works on its own afterwards; you are woken when it needs you.",
     {
       ...card,
       task,
@@ -355,78 +356,84 @@ export function agentTools(context: Context, models: Models, messages: Messages,
       newLock,
     },
     async (parts, params, ctx) => {
-      const { scope, crew } = parts;
+      const { scope, crew, trees, threads } = parts;
       const { limits } = settingsNow();
       // What cannot happen is refused first; only then is the user asked anything.
-      const by = crew.canReopen(params.task, limits);
+      const by = crew.canReopen(params.task, limits, { noFolder: true });
       const agent = crew.report(params.task).agent;
-      const { role, title } = agent;
-      const meant = parts.threads.which({ named: namedThread(params.thread), role, present: agent.thread, finding: findingIn(crew, agent, namedThread(params.thread)) });
-      mayGoTo(parts, agent.task, meant, namedThread(params.thread));
-      const { folder, tree, around: project } = await placeOf(parts, { checks: params.task }, ctx.cwd);
-      await mayWrite(parts, meant, agent);
-      const needed = await lockNames(parts, params, ctx.cwd, folder);
-      await orWait(parts, meant, needed, () => crew.unlocked(needed, undefined, meant));
-      const plan = agent.planCheck && (await planMode(parts, meant, agent, ctx.cwd));
-      const writes = role !== "planner" && !(plan && "because" in plan);
-      const others = othersFor(crew, ctx, agent, true);
-      const set = others && "models" in others ? others : undefined;
-      const models = set?.models ?? crew.modelsOf(params.task).models.filter((choice) => usable(ctx, choice));
-      if (!models.length) throw new Error(`pi has no login any more for the models of ${agent.task}. Tell the user, or start a new agent.`);
+      /** Opens it once its folder is there. `remade` is its worktree when that had been removed. */
+      const open = async (remade?: Worktree): Promise<string> => {
+        const { role, title } = agent;
+        const meant = parts.threads.which({ named: namedThread(params.thread), role, present: agent.thread, finding: findingIn(crew, agent, namedThread(params.thread)) });
+        mayGoTo(parts, agent.task, meant, namedThread(params.thread));
+        const { folder, tree, around: project } = await placeOf(parts, { checks: params.task }, ctx.cwd);
+        await mayWrite(parts, meant, agent);
+        const needed = await lockNames(parts, params, ctx.cwd, folder);
+        await orWait(parts, meant, needed, () => crew.unlocked(needed, undefined, meant));
+        const plan = agent.planCheck && (await planMode(parts, meant, agent, ctx.cwd));
+        const writes = role !== "planner" && !(plan && "because" in plan);
+        const others = othersFor(crew, ctx, agent, true);
+        const set = others && "models" in others ? others : undefined;
+        const models = set?.models ?? crew.modelsOf(params.task).models.filter((choice) => usable(ctx, choice));
+        if (!models.length) throw new Error(`pi has no login any more for the models of ${agent.task}. Tell the user, or start a new agent.`);
 
-      const bound = role === "debugger" && agent.checks ? onlyFinder(crew, ctx, agent.checks, meant, agent) : undefined;
-      if (bound) return `Not opened: ${bound}`;
-      const about = purpose(`open ${role} ${agent.task} (${title}) again with its conversation`, params.plan, params.saw);
-      const ask = asking(ctx, about);
-      const wentOn = await mayGoOn(parts, ctx, about, `agent_reopen for ${agent.task}`, meant, agent.checks ?? agent.task);
-      if (!wentOn) return "Not opened: the user wants to stop after these failures. Ask how to go on.";
-      const refused = role === "coder" ? await unchecked(crew, folder, ctx, ask) : undefined;
-      if (refused) return `Not opened: ${refused}`;
-      // One question for both, so that the user does not confirm the same step twice.
-      const working = writes ? await usersAt(scope, folder, ctx.cwd) : 0;
-      const reasons = [
-        ...(by === "user" ? ["You closed it, or its terminal was closed."] : []),
-        ...(working ? [`${working} agent(s) of yours are working in ${folder}${project ? " or in the project around it" : ""}.`] : []),
-      ];
-      if (reasons.length) {
-        const go = await ask("reopen", `${reasons.join(" ")} Open ${agent.task} again?`);
-        if (!go) {
-          // A no because of the user's own agents in the folder passes, and says nothing about this one.
-          if (by === "user") kept.add(agent.task);
-          return `Not opened: the user does not want ${agent.task} back now. Ask how to go on.`;
+        const bound = role === "debugger" && agent.checks ? onlyFinder(crew, ctx, agent.checks, meant, agent) : undefined;
+        if (bound) return `Not opened: ${bound}`;
+        const about = purpose(`open ${role} ${agent.task} (${title}) again with its conversation`, params.plan, params.saw);
+        const ask = asking(ctx, about);
+        const wentOn = await mayGoOn(parts, ctx, about, `agent_reopen for ${agent.task}`, meant, agent.checks ?? agent.task);
+        if (!wentOn) return "Not opened: the user wants to stop after these failures. Ask how to go on.";
+        const refused = role === "coder" ? await unchecked(crew, folder, ctx, ask) : undefined;
+        if (refused) return `Not opened: ${refused}`;
+        // One question for both, so that the user does not confirm the same step twice.
+        const working = writes ? await usersAt(scope, folder, ctx.cwd) : 0;
+        const reasons = [
+          ...(by === "user" ? ["You closed it, or its terminal was closed."] : []),
+          ...(working ? [`${working} agent(s) of yours are working in ${folder}${project ? " or in the project around it" : ""}.`] : []),
+        ];
+        if (reasons.length) {
+          const go = await ask("reopen", `${reasons.join(" ")} Open ${agent.task} again?`);
+          if (!go) {
+            // A no because of the user's own agents in the folder passes, and says nothing about this one.
+            if (by === "user") kept.add(agent.task);
+            return `Not opened: the user does not want ${agent.task} back now. Ask how to go on.`;
+          }
         }
-      }
-      kept.delete(agent.task);
-      const held = writes ? await settle(parts, folder, ctx, about, "open it", meant) : undefined;
-      if (held) return `Not opened: ${held}`;
-      if (writes && !(await mayShare(scope, folder, ask))) {
-        return `Not opened: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
-      }
-      const covered = covering(crew, agentOf(crew, agent.checks), meant);
-      const now = await orWait(parts, meant, needed, () =>
-        crew.reopen(agent.task, {
-          ...{ instruction: params.instruction, gist: params.gist, limits, ...(set ?? { models }) },
-          ...(tree ? { space: tree.space } : {}),
-          ...(params.title ? { title: params.title } : {}),
-          ...(meant ? { thread: meant } : {}),
-          ...(plan ? { plan } : {}),
-          locks: needed,
-          others: othersIn(scope, folder),
-        }),
-      );
-      gotLocks(parts, meant, needed);
-      await claimPlace(parts, meant, now);
-      wentOn();
-      reminders.moved();
-      const git = await scope.folderFacts(folder);
-      return [
-        `Opened ${role} ${now.task} again in terminal ${now.terminal} with ${now.model}, in ${folder}${git ? `, on branch ${git.branch ?? "(none)"}` : ""}.`,
-        ...(now.closed ? [`${now.closed} was closed for it, because the limit of agents was reached.`] : []),
-        ...lockLine(needed),
-        ...modeLine(plan),
-        ...covered(now.task),
-        "End your turn now; you are woken when it needs you.",
-      ].join("\n");
+        kept.delete(agent.task);
+        const held = writes ? await settle(parts, folder, ctx, about, "open it", meant) : undefined;
+        if (held) return `Not opened: ${held}`;
+        if (writes && !(await mayShare(scope, folder, ask))) {
+          return `Not opened: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
+        }
+        const covered = covering(crew, agentOf(crew, agent.checks), meant);
+        const now = await orWait(parts, meant, needed, () =>
+          crew.reopen(agent.task, {
+            ...{ instruction: params.instruction, gist: params.gist, limits, ...(set ?? { models }) },
+            ...(tree ? { space: tree.space } : {}),
+            ...(params.title ? { title: params.title } : {}),
+            ...(meant ? { thread: meant } : {}),
+            ...(plan ? { plan } : {}),
+            ...(remade ? { remade: true } : {}),
+            locks: needed,
+            others: othersIn(scope, folder),
+          }),
+        );
+        gotLocks(parts, meant, needed);
+        await claimPlace(parts, meant, now);
+        wentOn();
+        reminders.moved();
+        const git = await scope.folderFacts(folder);
+        return [
+          `Opened ${role} ${now.task} again in terminal ${now.terminal} with ${now.model}, in ${folder}${git ? `, on branch ${git.branch ?? "(none)"}` : ""}.`,
+          ...(now.closed ? [`${now.closed} was closed for it, because the limit of agents was reached.`] : []),
+          ...(remade ? [`Its worktree had been removed and was made again from the branch ${remade.branch}. What git ignores is missing there; the agent knows it.`] : []),
+          ...lockLine(needed),
+          ...modeLine(plan),
+          ...covered(now.task),
+          "End your turn now; you are woken when it needs you.",
+        ].join("\n");
+      };
+      return trees.whileThere(agent.folder, threads.branches, open, () => crew.list().some(({ folder, state }) => folder === agent.folder && state !== "gone"));
     },
     ["thread", "locks", "newLock"],
   );

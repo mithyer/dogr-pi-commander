@@ -523,12 +523,25 @@ test("prune: files of agents that are gone for long are removed", async (t) => {
   await crew.start({ ...wanted(r, "report", "planner") });
   await crew.end("c1");
   const [key] = readdirSync(place);
+  const at = (id: string) => join(place, key!, id);
   for (const id of ["c1", "p1"]) {
-    const file = join(place, key!, id, "task.json");
+    const file = join(at(id), "task.json");
     writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), since: 1 }));
   }
   crew.prune();
+  assert.deepEqual(readdirSync(join(place, key!)), ["c1", "p1"], "it rested a moment ago, however long ago it began");
+  // The time of its last rest counts, and the beginning only for one that never rested.
+  const notes = join(at("c1"), "notes.jsonl");
+  const kept = readFileSync(notes, "utf8");
+  writeFileSync(notes, kept.replace(/("kind":"rest".*"at":)\d+/, "$11"));
+  crew.prune();
   assert.deepEqual(readdirSync(join(place, key!)), ["p1"], "one that is still open stays");
+  await crew.start(wanted(r, "work"));
+  await crew.end("c1");
+  const file = join(at("c1"), "task.json");
+  writeFileSync(file, JSON.stringify({ ...JSON.parse(readFileSync(file, "utf8")), since: 1 }));
+  crew.prune();
+  assert.deepEqual(readdirSync(join(place, key!)), ["p1"]);
 });
 
 test("broken start: the error shows the screen, and nothing is left", async (t) => {
@@ -1219,6 +1232,26 @@ test("reopen: refused without a conversation, over a limit and beside a writer; 
     assert.deepEqual([crew.list(), crew.news(30), existsSync(session)], [[], [], false]);
   }
   assert.equal((await crew.reopen("c2", { instruction: "report", models: [{ model: "made-up/fake" }], limits })).task, "c2");
+});
+
+test("reopen: a folder that is gone may be missing only for who makes it again, and the agent is told of it", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  const limits = { agents: 3, rounds: 3, minutes: 30 };
+  const place = join(r.dir, "tree");
+  mkdirSync(place);
+  await crew.start({ ...wanted(r, "report"), folder: place });
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  converse(r, folder);
+  await crew.end("c1");
+  rmSync(place, { recursive: true });
+  assert.throws(() => crew.canReopen("c1", limits), /folder c1 worked in is not there any more/);
+  assert.equal(crew.canReopen("c1", limits, { noFolder: true }), "commander");
+  const again = { instruction: "report again", models: [{ model: "made-up/fake" }], limits };
+  await assert.rejects(crew.reopen("c1", again), /is not there any more/);
+  mkdirSync(place);
+  await crew.reopen("c1", { ...again, remade: true });
+  assert.match(folder.orders().at(-1)!.text!, /^You were closed[^]*made again from its branch[^]*dependencies[^]*report again$/);
 });
 
 test("reopen: one that never came up because its commander was closed does not stay open for ever", async (t) => {

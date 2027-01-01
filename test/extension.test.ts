@@ -1,5 +1,5 @@
 import assert from "node:assert/strict";
-import { mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
+import { existsSync, mkdirSync, mkdtempSync, readFileSync, rmSync, utimesSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -1323,6 +1323,47 @@ test("reopen: the user is asked about an agent the commander did not close, and 
   await call("agent_send", { task: "c1", instruction: "report", gist: "three" });
   const given = folder.orders().filter(({ kind }) => kind === "instruction");
   assert.deepEqual(given.map(({ gist }) => gist), ["one", "two", "two", "three"]);
+});
+
+test("reopen: a removed worktree is made again with its branch, and a no of the user leaves no folder", async (t) => {
+  const { r, scope, user, asked, call, start, ctx } = await inSpace(t, {});
+  const { folder: project, git } = repository(ctx.cwd);
+  ctx.cwd = project;
+  const bases = () => JSON.parse(readFileSync(join(tasksPlace(r.env, scope.key), "threads.json"), "utf8")).bases;
+  await call("goal_status", { state: "active", summary: "one" });
+  await call("worktree_add", { branch: "side" });
+  await start("coder", "report", { worktree: "side" });
+  const c1 = taskOf(r.env, scope.key, "c1");
+  await rests(c1, 1);
+  const place = c1.task().folder;
+  writeFileSync(join(r.dir, "one.jsonl"), "made-up");
+  c1.note({ ...c1.notes().find((note) => note.kind === "started")!, session: join(r.dir, "one.jsonl") });
+  await call("agent_stop", { task: "c1", how: "end" });
+  c1.note({ kind: "ended" });
+  await call("worktree_remove", { branch: "side" });
+  const before = bases();
+  const orders = c1.orders().length;
+  const again = () => call("agent_reopen", { task: "c1", instruction: "report" });
+
+  // The branch is in use by the user, and then they say no.
+  git("switch", "--quiet", "side");
+  await assert.rejects(again(), /is not there any more[^]*Git refused: .*side/);
+  git("switch", "--quiet", "main");
+  c1.note({ kind: "reopened", orders, at: 1 });
+  c1.note({ kind: "ended" });
+  user.confirm = false;
+  asked.length = 0;
+  assert.match(await again(), /^Not opened: the user does not want c1 back/);
+  assert.deepEqual([asked, existsSync(place), c1.orders().length], [["Open an agent again"], false, orders]);
+  assert.doesNotMatch(await call("space_status"), /Worktrees you made/);
+
+  user.confirm = true;
+  const opened = await again();
+  assert.match(opened, /^Opened coder c1 again in terminal .*side, on branch side/);
+  assert.match(opened, /was made again from the branch side/);
+  assert.match(c1.orders().at(-1)!.text!, /made again from its branch/);
+  assert.match(await call("space_status"), /"branch":"side","folder":"[^"]*side","space":"sp-home\.w3"/);
+  assert.deepEqual(bases(), before, "the branch keeps its base");
 });
 
 test("reuse: a resting agent of the same role is offered before a new one starts, with what it knows", async (t) => {

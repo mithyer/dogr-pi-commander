@@ -9,6 +9,7 @@ import type { GoneCard } from "./cards.ts";
 import { below } from "./guard.ts";
 import type { SpaceScope } from "./scope.ts";
 import { replaceFile, tasksPlace } from "./tasks.ts";
+import type { MadeBranch } from "./threads.ts";
 import { numberOf, worktreeSpace } from "./world.ts";
 
 /** A worktree the commander made. */
@@ -51,6 +52,11 @@ export function slug(branch: string): string {
     .replace(/^-|-$/g, "");
 }
 
+/** Writes a path as the system names it, also when its last parts are not there. */
+function settled(path: string): string {
+  return existsSync(path) ? realpathSync(path) : join(settled(dirname(path)), basename(path));
+}
+
 /** The worktrees of one space. Only those the commander made itself are in here, so it can never remove one of the user. */
 export class Worktrees {
   /** The space. */
@@ -65,6 +71,8 @@ export class Worktrees {
   readonly #numberFile: string;
   /** When the cards are looked for next. */
   #cardsAt = 0;
+  /** The folders that were made again and are in use, each with how many use it, and what ends once nobody does. */
+  readonly #lent = new Map<string, { users: number; made: Promise<Worktree>; over?: Promise<void> }>();
 
   /**
    * @param scope - the space
@@ -114,25 +122,105 @@ export class Worktrees {
     const name = slug(branch);
     if (!name) throw new Error("The name of the branch needs a Latin letter or a digit, because the folder is named after it.");
     const { top, data } = repository;
-    // The place Dogr Desktop uses. A submodule has its git data in a folder with its name, every other repository in `.git`.
-    const place = join(this.#home, ".dogr", "worktrees", basename(basename(data) === ".git" ? dirname(data) : data));
-    // Two repositories can have a branch of the same name, and a worktree is named by its branch alone.
-    if (this.list().some((each) => each.branch === branch && each.data !== data)) {
-      throw new Error(`You have a worktree for a branch ${JSON.stringify(branch)} of another repository already. Take another name.`);
-    }
+    const place = this.#placeOf(data);
+    this.#mustBeFree(branch, data);
     if (below(place, top)) throw new Error(`The worktree would lie inside the repository ${top}.`);
     const folder = join(place, name);
     // Asked for first: when it fails, there is no folder yet that nobody would know.
     const used = await this.#scope.usedNumbers();
     await this.#scope.addWorktree(top, folder, branch, base);
+    return this.#note({ branch, folder: realpathSync(folder), data }, used);
+  }
 
+  /**
+   * Has the folder of an agent there while something is done. One that was removed is made again from its branch, at its old place, and is
+   * removed again at the end when nobody stays in it.
+   *
+   * @param folder - the folder
+   * @param made - the branches that the commander made, among which that of the folder is looked for
+   * @param run - what is done; it gets the worktree when its folder was made again for this
+   * @param stays - tells at the end whether an agent is open in the folder
+   * @returns what `run` returned
+   * @throws Error when the folder is gone and cannot be made again, or whatever `run` throws
+   */
+  // TEST:worktrees.test.ts[again, submodule]
+  async whileThere<T>(folder: string, made: Pick<MadeBranch, "data" | "branch">[], run: (again?: Worktree) => Promise<T>, stays: () => boolean): Promise<T> {
+    // The commander and the user can want agents of one folder back at the same time. Neither may lose it because the other gives up.
+    for (let over; (over = this.#lent.get(folder)?.over); ) await over;
+    let lent = this.#lent.get(folder);
+    if (!lent) {
+      if (existsSync(folder)) return run();
+      this.#lent.set(folder, (lent = { users: 0, made: this.#again(folder, made) }));
+    }
+    lent.users++;
+    try {
+      return await run(await lent.made);
+    } finally {
+      if (--lent.users === 0) {
+        const { made } = lent;
+        // It was just made, so git refuses only what somebody else put there. Then it stays, and the list still names it.
+        const giveUp = async () => void (!stays() && (await this.remove((await made).branch)));
+        lent.over = giveUp().catch(() => undefined).finally(() => this.#lent.delete(folder));
+        await lent.over;
+      }
+    }
+  }
+
+  /**
+   * Makes the folder of a removed worktree again. Which branch it had is told by its name, because that is made from the branch.
+   *
+   * @param folder - the folder
+   * @param made - the branches that the commander made
+   * @returns the worktree, with a new space
+   * @throws Error that says why it cannot be made
+   */
+  async #again(folder: string, made: Pick<MadeBranch, "data" | "branch">[]): Promise<Worktree> {
+    const gone = `The folder ${folder} is not there any more, and it cannot be made again:`;
+    const fits = made.filter(({ data, branch }) => settled(join(this.#placeOf(data), slug(branch))) === folder);
+    const [found] = fits;
+    if (!found) throw new Error(`${gone} no branch of yours is known for it.`);
+    if (fits.length > 1) throw new Error(`${gone} it could belong to ${fits.map(({ branch }) => JSON.stringify(branch)).join(", ")}.`);
+    const { data, branch } = found;
+    try {
+      if (!existsSync(data)) throw new Error("Its repository is gone.");
+      this.#mustBeFree(branch, data);
+      const used = await this.#scope.usedNumbers();
+      // Git still knows a folder that was deleted by hand, see `remove`.
+      await this.#scope.removeWorktree(data, folder).catch(() => undefined);
+      await this.#scope.restoreWorktree(data, folder, branch);
+      return this.#note({ branch, folder, data }, used);
+    } catch (error) {
+      throw new Error(`${gone} ${(error as Error).message}`);
+    }
+  }
+
+  /** Tells where the worktrees of a repository lie, which is the place Dogr Desktop uses. */
+  #placeOf(data: string): string {
+    // A submodule has its git data in a folder with its name, every other repository in `.git`.
+    return join(this.#home, ".dogr", "worktrees", basename(basename(data) === ".git" ? dirname(data) : data));
+  }
+
+  /** Makes sure that no other repository has a worktree for a branch of this name: a worktree is named by its branch alone. */
+  #mustBeFree(branch: string, data: string): void {
+    if (!this.list().some((each) => each.branch === branch && each.data !== data)) return;
+    throw new Error(`You have a worktree for a branch ${JSON.stringify(branch)} of another repository already. Take another name.`);
+  }
+
+  /**
+   * Gives a new worktree its space and remembers it.
+   *
+   * @param tree - the worktree, whose folder is there
+   * @param used - the numbers of spaces that somebody knows, asked for before the folder was made
+   * @returns the worktree with its space
+   */
+  #note(tree: Omit<Worktree, "space">, used: number[]): Worktree {
     // From here on nothing waits, or two worktrees made at once could get the same number. None is given out twice: the desktop may
     // still have a card of the old one, or write it later, and would take the new worktree for it.
-    const all = this.list();
-    const known = [...all, ...this.#removed()].map(({ space }) => numberOf(space) ?? 0);
+    const all = this.list().filter(({ folder }) => folder !== tree.folder);
+    const known = [...this.list(), ...this.#removed()].map(({ space }) => numberOf(space) ?? 0);
     const highest: number = existsSync(this.#numberFile) ? JSON.parse(readFileSync(this.#numberFile, "utf8")).highest : 0;
     const number = Math.max(highest, ...known, ...used) + 1;
-    const made = { branch, folder: realpathSync(folder), space: worktreeSpace(this.#scope.home.space, number), data };
+    const made = { branch: tree.branch, folder: tree.folder, space: worktreeSpace(this.#scope.home.space, number), data: tree.data };
     mkdirSync(dirname(this.#numberFile), { recursive: true, mode: 0o700 });
     replaceFile(this.#numberFile, { highest: number });
     this.#save([...all, made]);

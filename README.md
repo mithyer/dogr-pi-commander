@@ -64,7 +64,8 @@ pi --session-dir ~/.local/state/dogr-pi-commander/<space>/agent-conversations --
 ```
 
 An agent that is closed can come back: ask the commander to open it again. It goes on with its own conversation under the same task. You
-are asked first when it was not the commander that closed it. This works as long as the files of its task are there, which is 30 days.
+are asked first when it was not the commander that closed it. This works as long as the files of its task are there, which is
+30 days after its last work. When its worktree was removed, the folder is made again from its branch; what git ignores, such as dependencies, is missing there.
 
 The commander has its own window: the conversation, a frame that says what it sees and who it gives what, floating windows with buttons
 for questions, and a box for plain text. Click the buttons or choose with the arrows and Enter. Escape stops the commander.
