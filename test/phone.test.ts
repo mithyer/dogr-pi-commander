@@ -126,7 +126,7 @@ test("buttons: nothing asks past the list", () => {
   const read = (path: string) => readFileSync(new URL(`../${path}`, import.meta.url), "utf8");
   // Neither called nor handed on, whatever `ui` is called there.
   const asks = /[.?]\s*(confirm|select)\b|\[\s*["'`](confirm|select)["'`]\s*\]|\{[^{}]*\b(confirm|select)\b[^{}]*\}\s*=[^=>]/g;
-  const pieces = readdirSync(new URL("../src/commander/", import.meta.url)).sort().map((name) => `src/commander/${name}`);
+  const pieces = readdirSync(new URL("../src/commander/", import.meta.url)).filter((each) => each.endsWith(".ts")).sort().map((name) => `src/commander/${name}`);
   const commander = ["extensions/commander.ts", ...pieces].map(read).join("\n");
   assert.deepEqual(commander.match(asks), null);
   assert.doesNotMatch(commander, /\bOURS\b|commander-asks/, "only src/ask.ts declares a question");
