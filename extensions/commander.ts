@@ -7,7 +7,7 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { ASK_WAIT, type Matter, type Named, OpenQuestions, StillOpen, askChoice, askYesNo } from "../src/ask.ts";
+import { ASK_WAIT, WAITS, type Matter, type Named, OpenQuestions, StillOpen, askChoice, askYesNo } from "../src/ask.ts";
 import { keepCache, prepareRequests } from "../src/cache.ts";
 import { holdsSpace } from "../src/claim.ts";
 import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, usualAgentDir } from "../src/conversation.ts";
@@ -138,6 +138,15 @@ const NOTE = "[note of dgrm, not a message of the user] ";
 
 /** Stands before notes that are told once more. */
 const AGAIN = "Said again, because dgrm ended before it was sure that you got this; look with space_status whether it still holds: ";
+
+/** How the calls begin that stand for the question after too many failures. All tools that set an agent to work share it. */
+const FAILURES = "failures ";
+
+/** What the model is told when the user wrote while that question was open. */
+const GOES_ON = `${NOTE}The user wrote, so the failures before that do not count any more, and the question about them is closed without an answer. Nobody waits for it: do what the user says, and make the call again when it is still needed.`;
+
+/** Stands behind the answer of a call that ended although a question of it was open. */
+const CLOSED = " The question about it that was still open is closed without an answer; when it is needed again, the user is asked anew.";
 
 /** What the model is told when a newer version took over before it could answer the last news. */
 const RENEWED = "[note of dgrm, not a message of the user] dgrm was restarted. Go on with the news above.";
@@ -789,13 +798,14 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
    * @param ctx - the context of the call
    * @param purpose - what the question is for, as the user reads it
    * @param again - the call for the model, such as "agent_send for c1"
+   * @param thread - the thread of the instruction, if any
    * @param about - the task whose work goes on; without it nobody knows whether it is the one that failed, so any work counts
    * @returns undefined when the user wants to stop, else what to call once the work really went on: only then does a yes count as
    *   the user's last word on the failures, so that a start that fails is asked about again
    * @throws StillOpen when there is no answer yet
    */
   // TEST:extension.test.ts[failures, a yes counts, failures later]
-  const mayGoOn = async (parts: Parts, ctx: ExtensionContext, purpose: string, again: string, about?: string): Promise<(() => void) | undefined> => {
+  const mayGoOn = async (parts: Parts, ctx: ExtensionContext, purpose: string, again: string, thread: string | undefined, about?: string): Promise<(() => void) | undefined> => {
     const { crew, threads } = parts;
     const { rounds } = readSettings(file).limits;
     /** Counts the failures since a time, and tells whether these are too many. */
@@ -804,22 +814,22 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       return { ...found, many: found.work >= rounds || found.all >= rounds * ALL_ROUNDS };
     };
     const { work, task, all, many } = since(userSpoke);
-    if (!many) return () => {};
-    const call = `failures ${work < rounds ? "" : task}`;
+    if (!many) {
+      // Whatever was asked about this is settled.
+      for (const which of ["", about ?? ""]) questions.done(`${FAILURES}${which}`);
+      return () => {};
+    }
+    const call = `${FAILURES}${work < rounds ? "" : task}`;
     const agreed = questions.agreedTo(call);
     if (agreed !== undefined) {
-      if (agreed >= userSpoke && !since(agreed).many) {
-        return () => {
-          userSpoke = Math.max(userSpoke, agreed);
-          questions.done(call);
-        };
-      }
-      // The user has written since, or there were as many again. That yes was about others.
+      // It is for this call, whatever comes of it, as a yes that comes at once.
       questions.done(call);
+      if (agreed >= userSpoke && !since(agreed).many) return () => void (userSpoke = Math.max(userSpoke, agreed));
+      // The user has written since, or there were as many again. That yes was about others.
     }
     const failed = work < rounds ? `${all} results about different work are failures` : `${work} results in a row about the work of ${task} are failures`;
     const goal = `let the agents go on although ${failed}`;
-    if (!(await askBeside(parts, ctx, "failures", `${purpose}\n\n${failed}. Let the agents go on?`, { call, again, step: "failures", goal, facts: failed }))) return undefined;
+    if (!(await askBeside(parts, ctx, "failures", `${purpose}\n\n${failed}. Let the agents go on?`, { call, again, step: "failures", goal, facts: failed, ...(thread ? { thread, bound: work >= rounds } : {}) }))) return undefined;
     // This call goes on with it at once. When it fails, the user is asked again.
     questions.done(call);
     const at = Date.now();
@@ -1183,11 +1193,13 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
    * @param locks - the full names of all that it is to have
    * @param ctx - the context of the call
    * @param unsure - those of its locks that somebody may be taking over; they are not said to be held
+   * @param call - the call, as in `Matter`
    * @returns what the model is told
+   * @throws StillOpen when the user was asked and has not answered yet
    * @throws Error when it would give back a lock while an agent of it works
    */
   // TEST:thread-locks.test.ts[a thread, taking over]
-  const holdLocks = async (parts: Parts, id: string, locks: string[], ctx: ExtensionContext, unsure: string[]): Promise<string> => {
+  const holdLocks = async (parts: Parts, id: string, locks: string[], ctx: ExtensionContext, unsure: string[], call: string): Promise<string> => {
     const { scope, crew, threads } = parts;
     /** Leaves out what may be lost already. */
     const sure = (all: string[]) => all.filter((lock) => !unsure.includes(lock));
@@ -1198,8 +1210,6 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     const looker = { ...lookerFor(scope, id), whole: true };
     const holders = holdersOf(missing, looker);
     const claimOf = ({ lock, task, claim }: Holder) => `${claim?.place}\0${task}\0${lock}\0${claim?.at}`;
-    /** The call for which the user may be asked. */
-    const call = `goal_status ${id}`;
     /** What it waits for when it is refused: not for what its own agents use, which does not keep it from anything. */
     const wanted = () => notItsOwn(missing, looker);
     const nothing = `${id} did not get ${lockText(missing)}${sure(has).length ? ` and still has ${lockText(sure(has))}` : ""}.`;
@@ -1218,7 +1228,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       };
       const goal = `let ${nameThreads([threads.find(id)!])} take over ${lockText(missing)}`;
       const about = {
-        ...{ call, step: "takingOver", goal, thread: id, facts: [missing, holders.map((each) => [claimOf(each), each.claim?.left])] },
+        ...{ call, step: "takingOver", goal, thread: id, bound: true, facts: [missing, holders.map((each) => [claimOf(each), each.claim?.left])] },
         // The thread is there by now. With the parameters of the first call a second one could be opened.
         ...{ again: `goal_status for ${id}`, same: `with state "active", thread "${id}" and the same locks, and nothing else` },
       };
@@ -1228,12 +1238,9 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       } catch (error) {
         if (!(error instanceof StillOpen)) throw error;
         if (threads.find(id)?.state === "open") queue();
-        return `${nothing} ${error.message} The thread is ${id}; it waits for the lock meanwhile, and you are told when that is free without an answer.`;
+        throw new StillOpen(`${nothing} ${error.message} The thread is ${id}; it waits for the lock meanwhile, and you are told when that is free without an answer.`);
       }
-      if (threads.find(id)?.state !== "open") {
-        questions.done(call);
-        return `${nothing} ${id} is not open any more.`;
-      }
+      if (threads.find(id)?.state !== "open") return `${nothing} ${id} is not open any more.`;
       if (!yes) {
         queue();
         return `${nothing} The user does not want it taken over. Ask how to go on; you are told when it is free.`;
@@ -1252,10 +1259,8 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
           take: () => threads.claimLocks(id, missing, holders.map(({ lock, task, claim }) => ({ place: claim!.place, thread: task, lock, at: claim!.at }))),
           giveBack: () => threads.unclaimLocks(id),
         });
-        questions.done(call);
       } catch (error) {
         if (!(error instanceof Taken)) throw error;
-        questions.done(call);
         return `${nothing} ${error.message}${waitFor(parts, id, wanted())}`;
       }
     }
@@ -1508,7 +1513,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
    * @param ctx - the context of the call
    * @param kind - the kind of the question
    * @param question - the question, with what it is for
-   * @param about - `call`, `step` and `facts` are as in `Matter`, `again` names the call for the model, such as "branch_land for t1", `goal`
+   * @param about - `call`, `step`, `state`, `facts` and `bound` are as in `Matter`, `again` names the call for the model, such as "branch_land for t1", `goal`
    *   says what happens after a yes, such as "bring x into y", and `thread` is the thread; without it that is the only open one. `same` says
    *   what the call has to be made with, when not everything may be as before
    * @returns whether the user said yes
@@ -1520,7 +1525,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     ctx: ExtensionContext,
     kind: Named,
     question: string,
-    { again: named, goal, same = "with the same parameters", ...matter }: Pick<Matter, "call" | "step" | "facts" | "thread"> & { again: string; goal: string; same?: string },
+    { again: named, goal, same = "with the same parameters", ...matter }: Pick<Matter, "call" | "step" | "state" | "facts" | "thread" | "bound"> & { again: string; goal: string; same?: string },
   ): Promise<boolean> => {
     const again = `call ${named} again`;
     const [only, ...more] = threads.open;
@@ -1976,6 +1981,8 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     if (isAlone(event.text)) return;
     userSpoke = Date.now();
     hidden.clear();
+    // The failures before this do not count any more, so nobody has to decide about them.
+    if (questions.doneAll(FAILURES)) pi.sendMessage({ customType: "commander-question-over", content: GOES_ON, display: false }, { triggerTurn: false });
     if (opened) {
       try {
         const { followup } = await opened;
@@ -2127,14 +2134,16 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
    * @param description - what the model reads about it
    * @param properties - its parameters; all are needed except those in `optional`
    * @param run - does the work and returns the text for the model; with `last` the model has nothing to add and is not called again,
-   * and `details` are for the window
+   * and `details` are for the window. A tool with a question that does not hold up the work calls `about` with what this call is for, as
+   * soon as it knows that, and gets the name of the call for `Matter`; without a value the call has nothing to do with such a question.
+   * However the call ends, a yes for it is used up then, unless the question is still open: by StillOpen, or `waits` in the result
    * @param optional - the names of parameters that may be missing
    */
   const tool = (
     name: string,
     description: string,
     properties: Record<string, object>,
-    run: (parts: Parts, params: any, ctx: ExtensionContext) => Promise<string | { text: string; last: boolean; details?: object }>,
+    run: (parts: Parts, params: any, ctx: ExtensionContext, about: (of?: string) => string) => Promise<string | { text: string; last: boolean; details?: object; waits?: boolean }>,
     optional: string[] = [],
   ) => {
     const required = Object.keys(properties).filter((key) => !optional.includes(key));
@@ -2148,13 +2157,25 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       async execute(_id, params, _signal, _update, ctx) {
         const all = await parts();
         if (!releases) await nameReleases(all.scope, ctx.cwd);
-        const said = await run(all, params, ctx).catch((error) => {
+        /** What this call is for; empty for nothing that the user is asked about in this way, and nothing as long as that is not known. */
+        let call: string | undefined;
+        /** Uses up what the user agreed to for this call, and says so when a question was open. */
+        // TEST:land.test.ts[gone], git.test.ts[gone], thread-locks.test.ts[a yes is gone]
+        const over = (): string => {
+          if (call === undefined) questions.forget(`${name} `);
+          return call && questions.done(call) ? CLOSED : "";
+        };
+        try {
+          const said = await run(all, params, ctx, (of) => (call = of === undefined ? "" : `${name} ${of}`));
+          const { text, last, details, waits } = typeof said === "string" ? { text: said, last: false } : said;
+          if (waits) return { content: [{ type: "text", text }], details: WAITS };
+          return { content: [{ type: "text", text: `${text}${over()}` }], details, ...(last ? { terminate: true } : {}) };
+        } catch (error) {
           // That is no failure: the question stays open, and the work goes on beside it.
-          if (error instanceof StillOpen) return error.message;
-          throw error;
-        });
-        const { text, last, details } = typeof said === "string" ? { text: said, last: false } : said;
-        return { content: [{ type: "text", text }], details, ...(last ? { terminate: true } : {}) };
+          if (error instanceof StillOpen) return { content: [{ type: "text", text: error.message }], details: WAITS };
+          const closed = over();
+          throw closed ? new Error(`${(error as Error).message}${closed}`) : error;
+        }
       },
     });
   };
@@ -2514,7 +2535,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       }
 
       // Asked by plain code, so that the model cannot decide any of this for the user.
-      const wentOn = await mayGoOn(parts, ctx, about, "agent_start", checks);
+      const wentOn = await mayGoOn(parts, ctx, about, "agent_start", meant, checks);
       if (!wentOn) return "Not started: the user wants to stop after these failures. Ask how to go on.";
       if (params.model && !known.some(({ model }) => model === params.model)) {
         const go = await ask("model", `${params.model} is not among your models for a ${role}. Use it for this task?`);
@@ -2666,6 +2687,13 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     ["submodule"],
   );
 
+  /** Names the open thread whose work is in a folder, for a question about that folder; nothing when there is none. */
+  // TEST:git.test.ts[reminder]
+  const workedFor = ({ threads }: Parts, folder: string): { thread?: string } => {
+    const its = threads.open.find(({ places }) => places?.some((place) => place.folder === folder));
+    return its ? { thread: its.id } : {};
+  };
+
   /** The parameters that name another checkout than the folder of the commander. */
   const elsewhere = { worktree: { type: "string", description: "The branch of a worktree you made. Left out: your folder" }, submodule };
 
@@ -2683,11 +2711,12 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       message: { type: "string", description: "The message, in the way this repository writes them. Say only what you know about the change" },
       ...{ why, ...elsewhere },
     },
-    async (parts, params, ctx) => {
+    async (parts, params, ctx, about) => {
       const { scope, crew } = parts;
       const { folder } = await placeOf(parts, params, ctx.cwd);
-      const message = messageOf(params.message);
       const files: string[] = [...new Set<string>(params.files)];
+      const call = about(JSON.stringify([folder, ...files.toSorted()]));
+      const message = messageOf(params.message);
       const branch = (await scope.folderFacts(folder))?.branch;
       // Without a branch a commit would soon be hard to find.
       if (!branch) throw new Error(`No branch is checked out in ${folder}.`);
@@ -2702,9 +2731,8 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       // What the commit would change, file by file: the names alone would let through what somebody writes while the question is open.
       const head = headTree(folder);
       const change = (head && before && differences(folder, head, before)?.filter(({ path }) => files.includes(path))) || undefined;
-      const call = `git_commit ${JSON.stringify([folder, ...files.toSorted()])}`;
-      const about = { call, again: `git_commit for these files in ${folder}`, step: "commit", goal, facts: [folder, branch, message, change] };
-      if (!(await askBeside(parts, ctx, "commit", `${purpose(goal, params.why)}\n\n${text.join("\n")}`, about))) {
+      const matter = { call, again: `git_commit for these files in ${folder}`, step: "commit", goal, facts: [folder, branch, message, change], ...workedFor(parts, folder) };
+      if (!(await askBeside(parts, ctx, "commit", `${purpose(goal, params.why)}\n\n${text.join("\n")}`, matter))) {
         return "Not committed: the user does not want this commit. Ask how to go on.";
       }
       // The question can stand for long. What is committed is what was there when it was asked.
@@ -2712,11 +2740,9 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       const after = snapshot(folder)?.tree;
       const changed = before && after ? differences(folder, before, after) : undefined;
       if (!change || !changed || changed.some(({ path }) => files.includes(path)) || (await scope.folderFacts(folder))?.branch !== branch) {
-        questions.done(call);
         return "Not committed: the files or the branch changed while the user was asked. Look with project_facts and ask again.";
       }
       await scope.commitFiles(folder, files, message);
-      questions.done(call);
       const now = await scope.folderFacts(folder);
       return `Committed ${files.length} file(s) on ${branch}: ${now?.commit}. ${now?.changed ?? 0} file(s) are still not committed.`;
     },
@@ -2728,9 +2754,10 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     "Pushes the branch that is checked out, or one tag, to its remote. The user sees the commits and decides, each time. It is never " +
       "forced, and it takes no other branch or tag along.",
     { why, tag: { type: "string", description: "A tag to push instead of the branch. It can start a release" }, thread: releasing, ...elsewhere },
-    async (parts, params, ctx) => {
+    async (parts, params, ctx, about) => {
       const { scope } = parts;
       const { folder } = await placeOf(parts, params, ctx.cwd);
+      const call = about(JSON.stringify([folder, params.tag ?? null]));
       if (params.tag) await mayRelease(parts, folder, namedThread(params.thread), ctx.cwd);
       const plan = await scope.pushPlan(folder, params.tag);
       const { remote, commits } = plan;
@@ -2745,18 +2772,20 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
         ...["", `Push ${what}? What is pushed can hardly be taken back.`],
       ];
       const goal = `push ${what} to ${remote}`;
-      const call = `git_push ${JSON.stringify([folder, plan.ref])}`;
-      // The commits stand for what the remote has: when that went back meanwhile, more would go out than the user saw.
-      const facts = [folder, remote, plan.addresses, plan.ref, plan.id, plan.known, commits];
+      /** What goes out. The commits stand for what the remote has: when that went back meanwhile, more would go out than the user saw. */
+      const factsOf = ({ remote, addresses, ref, id, known, commits }: typeof plan) => [folder, remote, addresses, ref, id, known, commits];
+      const facts = factsOf(plan);
       const thread = namedThread(params.thread);
-      const about = { call, again: `git_push for ${what} in ${folder}`, step: "push", goal, facts, ...(thread && thread !== NONE ? { thread } : {}) };
-      if (!(await askBeside(parts, ctx, "push", `${purpose(goal, params.why)}\n\n${text.join("\n")}`, about))) {
+      const matter = { call, again: `git_push for ${what} in ${folder}`, step: "push", goal, facts, ...(thread && thread !== NONE ? { thread } : workedFor(parts, folder)) };
+      if (!(await askBeside(parts, ctx, "push", `${purpose(goal, params.why)}\n\n${text.join("\n")}`, matter))) {
         return "Not pushed: the user does not want this push. Ask how to go on.";
       }
       // The question can stand for long, and somebody may have begun a release meanwhile.
       if (params.tag) await mayRelease(parts, folder, namedThread(params.thread), ctx.cwd);
+      if (JSON.stringify(factsOf(await scope.pushPlan(folder, params.tag))) !== JSON.stringify(facts)) {
+        return "Not pushed: the branch, the tag or the remote changed while the user was asked. Call this again, so that the user sees how it is now.";
+      }
       await scope.push(folder, plan);
-      questions.done(call);
       return `Pushed ${what} to ${remote}, ${commits.length} commit(s), at ${plan.id}.`;
     },
     ["tag", "thread", "worktree", "submodule"],
@@ -3016,8 +3045,11 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       thread: { type: "string", description: "The thread whose branch it is. Left out, it is the only open one" },
       base: { type: "string", description: "The local branch it goes into, only when you were told that it is not known" },
     },
-    async (parts, params, ctx) => {
+    async (parts, params, ctx, about) => {
       const { scope, crew, threads, followup } = parts;
+      // Before anything can refuse it. Without a name it is the only open one; with several nobody knows, and it is about none.
+      const meant = namedThread(params.thread) ?? (threads.open.length === 1 ? threads.open[0]!.id : undefined);
+      const call = about(meant);
       const named = params.base?.trim() || undefined;
       /** Finds the thread, whose turn it has to be. Its end gives its locks back, so nobody may still work on what they protect. */
       const mine = (id: string | undefined): Thread => {
@@ -3030,6 +3062,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       /** Ends the thread as landed and says so. */
       const finish = (id: string): string => {
         const over = threads.land(id);
+        questions.over(id);
         const woken = followup.cancelWake(over.id) ? " Its scheduled wake-up was cleared." : "";
         const working = crew.list().filter((agent) => agent.thread === over.id && agent.state === "working").map(({ task }) => task);
         const still = working.length ? ` Still working for it: ${working.join(", ")}.` : "";
@@ -3051,7 +3084,6 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       const others = async () => (target ? (await writersThere(scope, target)).length + (await usersAt(scope, target, ctx.cwd)) : 0);
       const busy = await others();
       const goal = `bring ${branch} into ${base}`;
-      const call = `branch_land ${thread.id}`;
       /** Whether the check counted when the last question opened. */
       let passed = false;
       /** Asks the question that fits the check at this very moment: its kind decides whether the question may be answered without the user. */
@@ -3059,8 +3091,10 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
         passed = isPassed(parts, thread.id, found);
         const waits = passed ? "" : "No debugger passed exactly these commits, so this question waits for you, however long it takes.\n\n";
         // Who else changed the same files is only a hint: it changes all the time while others work, and nobody decides by it.
-        const about = { call, again: `branch_land for ${thread.id}`, step, goal, thread: thread.id, facts: [data, folder, branch, base, tip, old, target, facts] };
-        return askBeside(parts, ctx, passed ? "landingPassed" : "landing", `${purpose(goal, params.why)}\n\n${waits}${question}`, about);
+        const state = [data, folder, branch, base, tip, old, target];
+        const same = `with thread "${thread.id}" and otherwise the same parameters`;
+        const matter = { call, again: `branch_land for ${thread.id}`, same, step, goal, thread: thread.id, bound: true, state, facts };
+        return askBeside(parts, ctx, passed ? "landingPassed" : "landing", `${purpose(goal, params.why)}\n\n${waits}${question}`, matter);
       };
       if (target && !(await mayMove(parts, target, ctx.cwd, (_kind, question) => ask("moving", question, question), "landing", `Move ${base} forward in ${target}`))) {
         return "Not landed: the user does not want the files to change there now. Ask how to go on.";
@@ -3079,24 +3113,19 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       ];
       if (!(await ask("landing", text.join("\n"), check))) return "Not landed: the user does not want this now. Ask how to go on.";
       // The question can stand for long. What goes in is what the user saw, or nothing.
-      const changed = (why: string) => {
-        questions.done(call);
-        return why;
-      };
       try {
         const now = (await survey(parts, mine(thread.id), named, ctx.cwd)).find((piece) => piece.folder === folder);
         if (now?.reason) throw new Error(now.reason);
         if (!now?.landing || !sameLanding(found, now.landing) || (await others()) > busy || (passed && !isPassed(parts, thread.id, found))) {
-          return changed("Not landed: a branch, or who works there, changed while the user was asked, or its check did. Call this again, so that the user sees how it is now.");
+          return "Not landed: a branch, or who works there, changed while the user was asked, or its check did. Call this again, so that the user sees how it is now.";
         }
         // Once more: looking at the branches took a while, and after the base has moved it is too late to refuse.
         mine(thread.id);
       } catch (error) {
-        return changed(`Not landed, because something changed while the user was asked: ${(error as Error).message}`);
+        return `Not landed, because something changed while the user was asked: ${(error as Error).message}`;
       }
       if (target) await scope.forward(target, tip);
       else await scope.moveBranch(folder, base, tip, old);
-      questions.done(call);
       // Also for a base that the call named: the branch must never go into another one later.
       threads.made({ data, branch, base, thread: thread.id, landed: tip, landedBy: thread.id });
       const behind = threads.open.filter((each) => {
@@ -3188,7 +3217,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       if (writes && !(await mayShare(scope, agent.folder, ask))) {
         return `Not sent: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
       }
-      const wentOn = await mayGoOn(parts, ctx, about, `agent_send for ${agent.task}`, agent.checks ?? agent.task);
+      const wentOn = await mayGoOn(parts, ctx, about, `agent_send for ${agent.task}`, meant, agent.checks ?? agent.task);
       if (!wentOn) return "Not sent: the user wants to stop after these failures. Ask how to go on.";
       // A word to an agent at work stays in its run. Any other instruction could commit what was left for another thread.
       const held = !writes || agent.state === "working" ? undefined : await settle(parts, agent.folder, ctx, about, "send it", meant);
@@ -3249,7 +3278,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       if (bound) return `Not opened: ${bound}`;
       const about = purpose(`open ${role} ${agent.task} (${title}) again with its conversation`, params.plan, params.saw);
       const ask = asking(ctx, about);
-      const wentOn = await mayGoOn(parts, ctx, about, `agent_reopen for ${agent.task}`, agent.checks ?? agent.task);
+      const wentOn = await mayGoOn(parts, ctx, about, `agent_reopen for ${agent.task}`, meant, agent.checks ?? agent.task);
       if (!wentOn) return "Not opened: the user wants to stop after these failures. Ask how to go on.";
       const refused = role === "coder" ? await unchecked(crew, folder, ctx, ask) : undefined;
       if (refused) return `Not opened: ${refused}`;
@@ -3553,10 +3582,11 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       },
       newLock,
     },
-    async (parts, params, ctx) => {
+    async (parts, params, ctx, about) => {
       const { followup, threads, crew } = parts;
       reminders.moved();
       const named = namedThread(params.thread);
+      about();
       // Models fill in what they leave out with nothing.
       const after = ((params.after ?? []) as string[]).flatMap((id) => namedThread(id) ?? []);
       // What is no list goes on to be refused with the right words.
@@ -3567,11 +3597,13 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
         return left.length ? ` Also open: ${nameThreads(left)}.` : "";
       };
       if (params.state === "active") {
+        // Only a call about locks has to do with a taking over, and it is known for which thread before anything can refuse it.
+        const its = threads.find(named) ?? (named === undefined && threads.open.length === 1 ? threads.open[0] : undefined);
+        if (says) about(its?.id);
         const { full: locks, remember } = says ? await findLocks(parts, params, ctx.cwd) : { full: [], remember: () => {} };
         if (locks.some((lock) => lock.startsWith("device:"))) throw new Error("A device belongs to one agent at a time: name it in locks of agent_start, agent_send or agent_reopen.");
         const parked = threads.find(named)?.state === "parked";
         // Refused before anything is recorded.
-        const its = threads.find(named) ?? (named === undefined && threads.open.length === 1 ? threads.open[0] : undefined);
         const back = says ? (its?.locks ?? []).filter(({ lock }) => !locks.includes(lock)) : [];
         if (its && back.length) mayGiveBack(crew, its.id, heldText({ locks: back }));
         const { id, goal } = threads.activate(params.summary, named, Date.now(), after.length ? after : undefined, says);
@@ -3584,11 +3616,23 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
         const lost = [...gone, ...still.map(({ text }) => text)].map((line) => ` ${line}`).join("");
         const open = still.filter(({ thread }) => thread === id).map(({ lock }) => lock);
         const kept = (threads.find(id)?.locks ?? []).filter(({ lock }) => !open.includes(lock));
-        const held = says ? ` ${await holdLocks(parts, id, locks, ctx, open)}` : parked && kept.length ? ` It holds ${heldText({ locks: kept })}.` : "";
+        let waits = false;
+        /** What came of the locks. While the user is asked about them, the rest of this call counts all the same. */
+        const taking = async () => {
+          try {
+            return await holdLocks(parts, id, locks, ctx, open, about(id));
+          } catch (error) {
+            if (!(error instanceof StillOpen)) throw error;
+            waits = true;
+            return error.message;
+          }
+        };
+        const held = says ? ` ${await taking()}` : parked && kept.length ? ` It holds ${heldText({ locks: kept })}.` : "";
         const before = threads.waitsFor(threads.find(id)!);
         const order = before.length ? ` It waits for ${nameThreads(before)}: no coder starts for it before.` : "";
         const more = `${lost}${held}${says ? waitText(parts) : ""}`;
-        return named === undefined && !after.length ? `Active goal recorded: ${goal}${more && `.${more}`}` : `Active goal recorded as ${id}: ${goal}.${order}${more}${others(id)}`;
+        const text = named === undefined && !after.length ? `Active goal recorded: ${goal}${more && `.${more}`}` : `Active goal recorded as ${id}: ${goal}.${order}${more}${others(id)}`;
+        return { text, last: false, waits };
       }
       if (after.length || says) throw new Error(`${after.length ? "after" : "locks"} goes with state "active" only.`);
       // Parked it keeps them. With its end they are free, and an agent that still works would not know.
@@ -3597,7 +3641,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       const over = threads.close(params.state, named);
       if (!over) return "No active goal was set.";
       const { id, state } = over;
-      const woken = followup.cancelWake(id) ? " Its scheduled wake-up was cleared." : "";
+      const woken = `${followup.cancelWake(id) ? " Its scheduled wake-up was cleared." : ""}${questions.over(id) ? " Its question to the user is closed without an answer." : ""}`;
       if (state === "done" && named === undefined) return `Marked the goal finished.${woken}${waitText(parts)}`;
       const working = crew.list().filter((agent) => agent.thread === id && agent.state === "working").map(({ task }) => task);
       const still = working.length ? ` Still working for it: ${working.join(", ")}.` : "";

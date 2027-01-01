@@ -620,3 +620,38 @@ test("taking over, later: a yes does nothing while the other one works again, an
   assert.match(await call("space_status"), /waits for staging/);
   assert.equal(theirs.find("t1")?.locks?.length, 1);
 });
+
+test("taking over, later: with its goal the question goes, and a call without locks leaves it", async (t) => {
+  for (const state of ["done", "dropped", "parked"]) {
+    const space = await beside(t, 20);
+    const { goal, give, theirs, runBy, call, asked, sent } = space;
+    const answer = answersLater(space);
+    give("staging");
+    runBy(NOBODY);
+    await goal({ summary: "one", locks: ["staging"], newLock: "x" });
+    assert.doesNotMatch(await goal({ thread: "t1", summary: "one, in other words" }), /closed without an answer/);
+    assert.match(await call("goal_status", { state, thread: "t1" }), /Its question to the user is closed without an answer\./);
+    sent.length = 0;
+    await answer(true, false);
+    assert.deepEqual([asked.length, sent, theirs.find("t1")?.locks?.length], [1, [], 1], state);
+  }
+});
+
+test("taking over, later: a yes is gone once the other commander works again, even if it closes again later", async (t) => {
+  const space = await beside(t, 20);
+  const { goal, give, theirs, runBy, asked } = space;
+  const answer = answersLater(space);
+  give("staging");
+  runBy(NOBODY);
+  assert.match(await goal({ summary: "one", locks: ["staging"], newLock: "x" }), /The user is asked/);
+  runBy(process.pid);
+  await answer(true);
+  assert.match(await goal({ thread: "t1", locks: ["staging"] }), /t1 did not get staging\..*until that thread gives it back/);
+  assert.equal(theirs.find("t1")?.locks?.length, 1);
+  // The other commander closes again while still holding the same claim: the earlier yes must not count.
+  runBy(NOBODY);
+  const again = await goal({ thread: "t1", locks: ["staging"] });
+  assert.match(again, /The user is asked/, "the earlier yes was for before the other commander worked again");
+  assert.equal(asked.length, 2);
+  assert.equal(theirs.find("t1")?.locks?.length, 1);
+});

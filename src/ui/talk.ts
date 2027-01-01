@@ -322,7 +322,7 @@ export class Talk {
   }
 
   /** Shows a tool call that did not do what it was called for, and opens the questions of one that asks the user. */
-  // TEST:talk.test.ts[asked, steps]
+  // TEST:talk.test.ts[asked, steps, still open]
   #result(result: PiRecord | undefined, failed: boolean, name?: string, id?: string): void {
     const pending = this.#takePlan(name, id);
     if (name === ASK_USER && !failed && Array.isArray(result?.details?.questions)) {
@@ -334,8 +334,8 @@ export class Talk {
     }
     const text = clean(textOf(result?.content));
     const undone = failed || /^Not [a-z]+:/.test(text);
-    // Drop the unexecuted plan card when a dispatch call fails or refuses, so a retry does not show the same card twice.
-    if (undone && pending) {
+    // Drop the unexecuted plan card when a dispatch call fails, refuses or waits for the user, so a retry does not show the same card twice.
+    if ((undone || result?.details?.waits === true) && pending) {
       const at = this.entries.indexOf(pending);
       if (at >= 0) this.entries.splice(at, 1);
     }

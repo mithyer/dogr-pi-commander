@@ -6,7 +6,7 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { listed } from "../extensions/commander.ts";
 import { answersLater, inSpace } from "./space.ts";
-import { repository } from "./fixture.ts";
+import { repository, until } from "./fixture.ts";
 
 /** Opens a space whose folder is a repository with a remote that has its first commit. */
 async function withRemote(t: TestContext, askWait?: number) {
@@ -239,4 +239,73 @@ test("later: a push sends the commits that the user saw, and nothing when there 
   assert.equal(asked.length, 3);
   git("push", "--quiet", "--force", url, `${first}:refs/heads/main`);
   assert.match(await call("git_push", { why: "x" }), /^The user is asked/, "the yes was for one push");
+});
+
+test("later: a push yes is gone once the remote already has it, even if the remote moves back later", async (t) => {
+  const { call, git, commit, there, asked, yes } = await later(t);
+  const first = git("rev-parse", "HEAD");
+  const url = git("remote", "get-url", "origin");
+  commit("a.txt", "two\n");
+  assert.match(await call("git_push", { why: "x" }), /^The user is asked whether to push the branch main to origin/);
+  await yes();
+  // Pushed outside the commander, so the call finds nothing left to push.
+  git("push", "--quiet", "origin", "main");
+  assert.match(await call("git_push", { why: "x" }), /^Nothing to push:/);
+  // Later the remote is rolled back: the earlier yes must not push it back without asking.
+  git("push", "--quiet", "--force", url, `${first}:refs/heads/main`);
+  assert.match(await call("git_push", { why: "x" }), /^The user is asked/, "the earlier yes is gone");
+  assert.equal(there("refs/heads/main"), first);
+  assert.equal(asked.length, 2);
+});
+
+test("later: a commit yes is gone once the files had no changes, even if the same changes come back", async (t) => {
+  const { call, git, folder, asked, yes } = await later(t);
+  const one = { files: ["a.txt"], message: "feat: change a file", why: "a rest" };
+  writeFileSync(join(folder, "a.txt"), "two\n");
+  await call("git_commit", one);
+  await yes();
+  // Somebody else commits it, and takes that back after the call.
+  git("commit", "--quiet", "-a", "-m", "theirs");
+  await assert.rejects(call("git_commit", one), /These are no files with changes/);
+  git("reset", "--quiet", "--mixed", "HEAD~1");
+  assert.match(await call("git_commit", one), /^The user is asked/);
+  assert.deepEqual([asked.length, git("log", "-1", "--format=%s")], [2, "first"]);
+  await yes();
+  // Before it is known which files are meant no yes can be told from another.
+  await assert.rejects(call("git_commit", { ...one, worktree: "none" }));
+  assert.match(await call("git_commit", one), /^The user is asked/);
+});
+
+test("push: what changed while the question stood is not pushed", async (t) => {
+  const { call, git, commit, there, ctx, remote } = await withRemote(t);
+  const first = git("rev-parse", "HEAD");
+  commit("a.txt", "two\n");
+  commit("b.txt", "b\n");
+  git("push", "--quiet", "origin", "HEAD~1:refs/heads/main");
+  const { confirm } = ctx.ui;
+  // The remote goes back, so more would go out than the user sees.
+  ctx.ui.confirm = async (...words) => (git("push", "--quiet", "--force", remote, `${first}:refs/heads/main`), confirm(...words));
+  assert.match(await call("git_push", { why: "x" }), /^Not pushed: the branch, the tag or the remote changed while the user was asked/);
+  ctx.ui.confirm = confirm;
+  assert.equal(there("refs/heads/main"), first);
+  assert.match(await call("git_push", { why: "x" }), /^Pushed the branch main to origin, 2 commit\(s\)/);
+});
+
+test("later: no reminder of a goal whose work waits for the user, also beside another goal", async (t) => {
+  const { call, commit, folder, start, sent, handlers } = await later(t);
+  await call("goal_status", { state: "active", summary: "one" });
+  await start("coder", "report", { thread: "t1" });
+  await until(() => sent.some((line) => line.includes("handed in a report")));
+  await call("review_skip", { task: "c1", reason: "small" });
+  await call("goal_status", { state: "active", summary: "two", thread: "new" });
+  commit("a.txt", "two\n");
+  writeFileSync(join(folder, "b.txt"), "b\n");
+  for (const [tool, params] of [["git_push", { why: "x" }], ["git_commit", { files: ["b.txt"], message: "feat: b", why: "x" }]] as const) {
+    assert.match(await call(tool, params), /^The user is asked/);
+    await call("goal_status", { state: "active", summary: "two", thread: "t2" });
+    sent.length = 0;
+    await handlers.get("agent_settled")!({});
+    assert.ok(sent.some((line) => /still open \("two"\)/.test(line)) && !sent.some((line) => /"one"/.test(line)), `${tool}: ${sent.join("|")}`);
+    await handlers.get("session_shutdown")!({ reason: "new" });
+  }
 });

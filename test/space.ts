@@ -134,15 +134,16 @@ export async function inSpace(t: TestContext, settings: { roles?: Record<string,
  * Has the user of a space answer only when the test says so.
  *
  * @param space - the space, opened with a short `askWait`
- * @returns what answers the newest question and waits until the model hears of it
+ * @returns what answers the newest question and waits until the model hears of it; with `heard` false it waits a moment in which it may not
  */
-export function answersLater({ ctx, sent }: Pick<Awaited<ReturnType<typeof inSpace>>, "ctx" | "sent">): (yes: boolean) => Promise<void> {
+export function answersLater({ ctx, sent }: Pick<Awaited<ReturnType<typeof inSpace>>, "ctx" | "sent">): (yes: boolean, heard?: boolean) => Promise<void> {
   const open: ((yes: boolean) => void)[] = [];
   const { confirm } = ctx.ui;
   ctx.ui.confirm = async (...words) => (await confirm(...words), new Promise<boolean>((resolve) => open.push(resolve)));
-  return async (yes) => {
+  return async (yes, heard = true) => {
     const before = sent.length;
     open.at(-1)!(yes);
+    if (!heard) return new Promise((resolve) => setTimeout(resolve, 20));
     await until(() => sent.slice(before).some((line) => (yes ? /was answered with yes/ : /The user said no to this/).test(line)));
   };
 }

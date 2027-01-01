@@ -284,7 +284,8 @@ export function runUi(
     const agreeAtOnce = () => {
       for (const question of [...talk.questions]) {
         const at = agreesAt(question);
-        if (at === undefined) continue;
+        // What the user put aside they want to decide themselves.
+        if (at === undefined || screen.isAside(question)) continue;
         try {
           const { on, seconds } = readSettings(file).unattended.confirmations;
           if (on && seconds === 0) answer(at, question, { alone: 0 });

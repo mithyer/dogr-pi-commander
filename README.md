@@ -90,7 +90,7 @@ A slash in the empty box lists the commands. They belong to the window: pi and t
 | `/compact` | Shortens the older part of the conversation, so that the model has room again. |
 | `/preset` | Switches this space to another preset of models. |
 | `/setting` | Opens the settings in a floating window: models, limits, plugins, permissions and about. Ctrl+O does the same. |
-| `/stop` | Interrupts the commander and all of its agents. Nothing goes on until you write again. |
+| `/stop` | Interrupts the commander and all of its agents, and closes the questions that did not hold up the work. Nothing goes on until you write again. |
 
 `/new`, `/resume` and `/stop` ask first when something is at work. A path such as `/tmp/log.txt` goes to the commander as text.
 
@@ -269,7 +269,7 @@ Every question waits until you answer it. Some of them do not hold up the comman
 into its base, a commit, a push, taking over a lock, and going on after several failures. Escape puts such a question aside, and a button
 below the box brings it back; only "No" refuses it. Meanwhile the commander goes on with other goals. After your "Yes" it checks everything
 once more, and when something changed since, it asks you again. `/stop`, a new conversation, a restart and an update close the question
-without an answer.
+without an answer, and so does the end of the goal that it is about.
 
 If you want the work to go on while you are away, type `/setting` and go to the page
 **Permissions**. It has two switches for this, both off at first, each with a time of its own:

@@ -177,3 +177,76 @@ test("when: a yes tells when it was asked for, until it is used up", async () =>
   questions.done("land t1");
   assert.equal(questions.agreedTo("land t1"), undefined);
 });
+
+test("race: an answer arriving together with an abort is never lost", async () => {
+  for (const yes of [true, false]) {
+    const { open, became, run, ask, settle } = asking(10_000);
+    const waiting = ask("a");
+    open[0]!(yes);
+    run.abort();
+    const result = await waiting;
+    await settle();
+    const word = yes ? "yes a" : "no a";
+    assert.ok(result === yes || became.includes(word), `answer ${yes} was lost: result=${String(result)}, became=${JSON.stringify(became)}`);
+  }
+});
+
+/** Asks as a call with two questions does: both are about the same state. */
+function landing() {
+  const rig = asking();
+  const ctx = { ui: { setStatus: () => {}, confirm: () => new Promise<boolean>((resolve) => rig.open.push(resolve)), select: async () => undefined } };
+  const step = (step: string, state: string, facts: string, bound = false) => {
+    const matter = { call: "land t1", step, state, facts, thread: "t1", bound, open: "open", left: () => {}, answered: () => {}, dropped: () => rig.became.push("dropped") };
+    return rig.questions.ask(ctx, "landing", "?", matter).catch((error) => error.message);
+  };
+  /** Answers the newest question with yes. */
+  const yes = async () => (rig.open.at(-1)!(true), rig.settle());
+  return { ...rig, step, yes };
+}
+
+test("other step: what changed for one question of a call takes the yes to the others along, and a new question does not", async () => {
+  const { step, yes, open } = landing();
+  await step("moving", "1", "busy");
+  await yes();
+  await step("landing", "1", "check");
+  await yes();
+  assert.deepEqual([await step("moving", "1", "busy"), await step("landing", "1", "check")], [true, true], "the second question left the first yes alone");
+
+  // Only the facts of one of them are others.
+  assert.equal(await step("landing", "1", "other check"), "open");
+  await yes();
+  assert.equal(await step("moving", "1", "busy"), "open", "it was given together with the other one");
+  await yes();
+  assert.equal(await step("landing", "1", "other check"), true);
+
+  // What both are about is another: a question that comes up for the first time finds that out as well.
+  const { step: again, yes: agree, open: second } = landing();
+  await again("landing", "1", "check");
+  await agree();
+  await again("moving", "2", "busy");
+  await agree();
+  assert.equal(await again("landing", "1", "check"), "open", "the older yes is gone");
+  assert.deepEqual([open.length, second.length], [4, 3]);
+});
+
+test("unknown: a call that ended before it was known what it is for takes every yes of its kind and no question", async () => {
+  const { questions, open, ask, settle } = asking();
+  await ask("a");
+  open[0]!(true);
+  await settle();
+  await ask("b", { call: "land t2" });
+  questions.forget("push ");
+  assert.equal(await ask("a"), true);
+  questions.forget("land ");
+  assert.deepEqual(questions.threads, ["t2"]);
+  assert.equal(await ask("a"), "a is open");
+});
+
+test("over: with its thread a question goes that only this needed", async () => {
+  const { step, questions, became } = landing();
+  await step("landing", "1", "check", true);
+  assert.deepEqual([questions.over("t2"), questions.over("t1"), questions.over("t1")], [false, true, false]);
+  assert.deepEqual(became, ["dropped"]);
+  await step("landing", "1", "check");
+  assert.equal(questions.over("t1"), false, "one that is about more stays");
+});

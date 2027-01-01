@@ -628,3 +628,40 @@ test("later: a commander that closes leaves word of the open question, one that 
     assert.ok(!sent.some((line) => /answered with yes/.test(line)));
   }
 });
+
+test("later, gone: a yes does not outlive a call that found the branch could not land, also when all is as before", async (t) => {
+  const { land, folder, open, word, asked, sent } = await later(t);
+  const first = at(folder, "main");
+  await land();
+  open[0]!(true);
+  await word(/was answered with yes.*with thread "t1" and otherwise the same parameters/);
+  commit(folder, "other.txt");
+  await assert.rejects(land(), /main has 1 commit\(s\) that feat\/one lacks/);
+  gitIn(folder)("reset", "--quiet", "--hard", first);
+  assert.match(await land(), /^The user is asked/);
+  assert.deepEqual([asked.length, at(folder, "main")], [2, first]);
+  // A question that is still open then goes as well, and the model hears of that.
+  commit(folder, "other.txt");
+  await assert.rejects(land(), /lacks[^]*The question about it that was still open is closed without an answer/);
+  sent.length = 0;
+  open[1]!(true);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.deepEqual(sent, []);
+});
+
+test("later, gone: with its thread the question goes, and a call that names none of several threads changes nothing", async (t) => {
+  const { call, goal, land, folder, open, word, asked, tip } = await later(t);
+  const first = at(folder, "main");
+  await land();
+  assert.match(await call("goal_status", { state: "parked", thread: "t1" }), /is parked now\..*Its question to the user is closed without an answer\./);
+  await goal("one", "t1");
+  await goal("two", "new");
+  assert.match(await land("t1"), /^The user is asked/);
+  open[1]!(true);
+  await word(/was answered with yes/);
+  await assert.rejects(land(), /2 threads are open/);
+  await goal("one, nearly done", "t1");
+  assert.equal(at(folder, "main"), first);
+  assert.match(await land("t1"), /^Landed: main/);
+  assert.deepEqual([asked.length, at(folder, "main")], [2, tip]);
+});

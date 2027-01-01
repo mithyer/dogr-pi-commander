@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Talk, clean } from "../src/ui/talk.ts";
-import { OURS, TAKEN_BACK } from "../src/ask.ts";
+import { OURS, TAKEN_BACK, WAITS } from "../src/ask.ts";
 import { agreesAt } from "../src/unattended.ts";
 
 /** A finished message of the model. */
@@ -74,6 +74,20 @@ test("steps: a failed or refused dispatch removes its plan card so retries do no
     { role: "toolResult", toolCallId: "h2", toolName: "agent_start", isError: false, content: [{ type: "text", text: "Started planner p1." }] },
   ]);
   assert.equal(talk.entries.filter((entry) => entry.kind === "plan").length, 1);
+});
+
+test("steps, still open: the plan card comes with the call that does it, not with the one that waits for the user", () => {
+  const talk = new Talk();
+  const plans = () => talk.entries.filter((entry) => entry.kind === "plan").length;
+  const args = { saw: "It failed.", plan: "Send it back.", task: "c1" };
+  const call = (toolCallId: string, text: string, details?: object) => {
+    talk.apply({ type: "tool_execution_start", toolCallId, toolName: "agent_send", args });
+    talk.apply({ type: "tool_execution_end", toolCallId, toolName: "agent_send", isError: false, result: { content: [{ type: "text", text }], details } });
+  };
+  call("c1", "The user is asked.", WAITS);
+  assert.equal(plans(), 0);
+  call("c2", "Sent to c1.");
+  assert.equal(plans(), 1);
 });
 
 test("steps: a push names the tag it is about", () => {

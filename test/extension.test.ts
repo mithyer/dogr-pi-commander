@@ -607,6 +607,18 @@ test("failures later: a yes lets the work go on that failed until the user was a
   fails();
   assert.match(await again(), /^The user is asked/);
   assert.equal(asked.length, 5);
+
+  // It also closes the question that is open: those failures do not count any more.
+  sent.length = 0;
+  await new Promise((next) => setTimeout(next, 5));
+  await handlers.get("input")!({ source: "interactive" });
+  assert.match(sent.join(), /the question about them is closed without an answer/);
+  sent.length = 0;
+  await answer(true, false);
+  assert.deepEqual(sent, []);
+  await handlers.get("input")!({ source: "interactive" });
+  assert.deepEqual(sent, [], "nothing was open");
+  assert.match(await again(), /^Sent/);
 });
 
 test("failures: work that did not fail goes on without a question", async (t) => {

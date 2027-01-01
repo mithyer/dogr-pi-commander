@@ -217,7 +217,7 @@ export class Card implements Component {
   counts?: string;
   readonly #buttons: Buttons;
   /** Before this time nothing is taken. */
-  readonly #armedAt: number;
+  #armedAt: number;
   readonly #answer: (choice: number) => void;
   /** Puts the question aside. One for which the work stands still has none. */
   readonly #later?: () => void;
@@ -295,7 +295,10 @@ export class Card implements Component {
     else if (matchesKey(data, Key.right) || matchesKey(data, Key.down) || matchesKey(data, Key.tab)) {
       this.#buttons.chosen = (this.#buttons.chosen + 1) % count;
     } else if (matchesKey(data, Key.enter)) this.#choose(this.#buttons.chosen);
-    else if (matchesKey(data, Key.escape)) this.#later ? this.#later() : this.#choose(count - 1);
+    else if (matchesKey(data, Key.escape)) {
+      if (!this.#later) this.#choose(count - 1);
+      else if (this.#now() >= this.#armedAt) this.#later();
+    }
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
@@ -304,6 +307,11 @@ export class Card implements Component {
   }
 
   invalidate(): void {}
+
+  /** Takes keys at once, because the user has just asked for the question. */
+  ready(): void {
+    this.#armedAt = 0;
+  }
 
   /** Takes an answer, unless the question has only just appeared. */
   #choose(at: number): void {
@@ -1022,6 +1030,16 @@ export class Screen {
     return this.#talk.questions.filter((each) => this.#cardsAside.has(each));
   }
 
+  /**
+   * Tells whether the user put a question aside.
+   *
+   * @param question - the question
+   */
+  // TEST:ui.test.ts[beside]
+  isAside(question: Question): boolean {
+    return this.#cardsAside.has(question);
+  }
+
   /** Whether the question that is shown is one beside the work. */
   get #besides(): boolean {
     return this.#card?.question.beside !== undefined;
@@ -1038,6 +1056,7 @@ export class Screen {
   #openCards(): void {
     for (const each of this.#aside) this.#cardsAside.delete(each);
     this.update();
+    this.#card?.ready();
     this.#actions.turned();
   }
 
@@ -1271,9 +1290,15 @@ export class Screen {
       return problem === undefined ? this.#showSteps(this.#settings) : this.#refuse(problem);
     }
     if (command === "stop") {
-      if (!working.length) return busy ? this.#actions.stop() : this.#refuse("Nothing is at work.");
+      const open = this.#talk.questions.filter(({ beside }) => beside !== undefined).map(({ title }) => `"${title}"`);
+      if (!working.length && !open.length) return busy ? this.#actions.stop() : this.#refuse("Nothing is at work.");
       const all = [...(busy ? ["the commander"] : []), ...working].join(", ");
-      return this.#ask("Stop all work?", `This interrupts ${all}. Changes that were made stay, and everyone can go on later.`, "Stop all", () => this.#actions.stopAll());
+      const notes = [
+        ...(all ? [`This interrupts ${all}. Changes that were made stay, and everyone can go on later.`] : []),
+        // Only our extension can take them back, and it does that when everything stops.
+        ...(open.length ? [`Questions that are closed without an answer: ${open.join(", ")}.`] : []),
+      ];
+      return this.#ask("Stop all work?", notes.join("\n"), "Stop all", () => this.#actions.stopAll());
     }
     if (shortening) return this.#refuse("Wait until the conversation is shortened.");
     if (command === "compact") return busy ? this.#refuse("The commander is at work. Wait until it is done, or stop it with Escape.") : this.#actions.shorten();

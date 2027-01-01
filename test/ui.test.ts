@@ -1542,6 +1542,10 @@ test("beside: a question that holds up the work comes first, and a form is not h
   await until(() => answersOf(told).length > 0, "Escape refuses that one");
   assert.deepEqual(answersOf(told), [{ type: "extension_ui_response", id: "q1", confirmed: false }]);
   assert.deepEqual(last(), waiting("Landing"));
+  // It has just come back, so a second Escape that was meant for the other one does not put it aside.
+  terminal.press("\x1b");
+  assert.deepEqual(last(), waiting("Landing"));
+  await sleep(600);
 });
 
 test("beside: stopping the run and beginning anew refuse nothing; our extension takes the question back", async (t) => {
@@ -1561,6 +1565,26 @@ test("beside: stopping the run and beginning anew refuse nothing; our extension 
   write("take back");
   await until(() => phone().open === undefined, "it is gone");
   assert.deepEqual([answersOf(told), phone().closed.at(-1)?.how], [[], "gone"]);
+});
+
+test("beside: /stop takes a question back even when no agent works", async (t) => {
+  for (const busy of [false, true]) {
+    const { terminal, told, write } = await besides(t);
+    await sleep(600);
+    terminal.press("\x1b");
+    if (busy) {
+      write("work");
+      await until(() => terminal.text.includes("Stop (Esc)"), "the commander works");
+    }
+    write("/stop");
+    await sleep(600);
+    if (terminal.text.includes("Stop all work?")) {
+      terminal.press("\x1b[D");
+      terminal.press("\r");
+    }
+    await until(() => ofType(told, "prompt").some((record) => record.message === `/${STOP_ALL}`), `/${STOP_ALL} is sent (${busy ? "busy" : "idle"})`);
+    assert.deepEqual(answersOf(told), [], "taking back is not an answer");
+  }
 });
 
 test("beside: a newer version does not wait for it", async (t) => {
@@ -1593,6 +1617,17 @@ test("beside: without the user only what is declared is agreed to, and nothing w
       terminal.press("\x1b");
     }
   }
+});
+
+test("beside: put aside, it is not agreed to at once either", async (t) => {
+  const { terminal, told, write, settings } = await besides(t, "ask beside passed");
+  await sleep(600);
+  terminal.press("\x1b");
+  attend(settings, { confirmations: { on: true, seconds: 0 } });
+  write("hello");
+  await until(() => terminal.text.includes("Heard hello."), "something came of pi");
+  await sleep(300);
+  assert.deepEqual(answersOf(told), []);
 });
 
 test("beside: the phone is told whether it is aside, and can answer it there", async (t) => {

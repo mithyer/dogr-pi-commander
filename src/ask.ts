@@ -175,6 +175,9 @@ export function declaredBy(before: Record<string, unknown> | undefined, question
 /** How long a call waits for the answer to a question that may stay open beside the work, in milliseconds (asked, 2027-01-01). */
 export const ASK_WAIT = 30_000;
 
+/** What the window finds in the details of such a call: it did nothing yet, and the same call comes once more after a yes. */
+export const WAITS = { waits: true };
+
 /** Ends a call whose question stays open. The message is for the model and is no failure. */
 export class StillOpen extends Error {}
 
@@ -186,8 +189,12 @@ export interface Matter {
   step: string;
   /** Everything the answer holds for. With anything else in it a yes does not count. The words of the model do not belong here. */
   facts: unknown;
-  /** The thread it is for, if any. */
+  /** What all questions of the call have in common. Once that is another, no yes to any of them counts any more. */
+  state?: unknown;
+  /** The thread that waits for the answer, if any. */
   thread?: string;
+  /** Whether nobody needs the answer any more once that thread is over or parked. */
+  bound?: boolean;
   /** What the model is told when the question stays open. */
   open: string;
   /** Called when the call ends without an answer. */
@@ -204,20 +211,29 @@ interface Waiting extends Matter {
   number: number;
   /** The context of the call that asked. */
   ctx: Asking;
-  /** Its kind and facts as one text. */
+  /** Its kind and everything the answer holds for, as one text. */
   key: string;
+  /** What it has in common with the others of the call, as one text. */
+  common: string;
   /** When it was asked, in milliseconds since 1970. */
   asked: number;
   /** Takes it back. */
   back: AbortController;
   /** Whether the call that asked is over. */
   alone: boolean;
+  /** The answer, once there is one. */
+  said?: boolean;
 }
+
+/** What the user agreed to. */
+type Agreed = Pick<Waiting, "call" | "step" | "key" | "common" | "asked" | "thread" | "bound">;
 
 /**
  * Keeps the questions that do not hold up the work. A call waits for a moment as with every question. After that the question stays in the
  * window and the call ends. A yes is then a permission for the same call with the same facts: the call does all of its checks once more
- * and finds the permission in place of asking. Nothing is ever done from here, and nothing of it outlives the commander.
+ * and finds the permission in place of asking. Whoever makes the calls says with {@link OpenQuestions.done} when one ended in any other
+ * way than by {@link StillOpen}: nothing that was agreed to outlives that. Nothing is ever done from here, and nothing of it outlives the
+ * commander.
  */
 // TEST:ask.test.ts
 export class OpenQuestions {
@@ -226,7 +242,7 @@ export class OpenQuestions {
   /** What waits for the user. */
   #waiting: Waiting[] = [];
   /** What the user agreed to and no call has used up yet. */
-  #agreed: Pick<Waiting, "call" | "step" | "key" | "asked">[] = [];
+  #agreed: Agreed[] = [];
   /** The number of the last question. */
   #last = 0;
 
@@ -250,33 +266,37 @@ export class OpenQuestions {
    * @returns whether they said yes
    * @throws StillOpen when there is no answer yet
    */
-  // TEST:ask.test.ts[later, other facts, twice]
+  // TEST:ask.test.ts[later, other facts, other step, twice, race]
   async ask(ctx: Asking & { signal?: AbortSignal }, subject: Subject, message: string, matter: Matter): Promise<boolean> {
     const { call, step } = matter;
-    const key = JSON.stringify([named(subject), matter.facts]);
-    if (this.#agreed.some((each) => each.call === call && each.step === step && each.key === key)) return true;
-    // What was agreed to is not so any more. Should it become so again, the user has seen something else since.
-    this.#agreed = this.#agreed.filter((each) => each.call !== call || each.step !== step);
+    const common = JSON.stringify([matter.state]);
+    const key = JSON.stringify([named(subject), matter.state, matter.facts]);
     const before = this.#waiting.find((each) => each.call === call);
-    if (before?.key === key) throw new StillOpen(matter.open);
+    // What was agreed to is not so any more. Should it become so again, the user has seen something else since. The yes to another question
+    // of the call was given for the same thing, so it goes, too. A question that comes up for the first time changes nothing about it.
+    const other = (each: Agreed) => each.call === call && (each.common !== common || (each.step === step && each.key !== key));
+    if (this.#agreed.some(other) || (before && other(before))) this.#agreed = this.#agreed.filter((each) => each.call !== call);
+    if (this.#agreed.some((each) => each.call === call && each.step === step)) return true;
+    if (before?.key === key && before.step === step) throw new StillOpen(matter.open);
     if (before) this.#takeBack(before, true);
 
-    const one: Waiting = { ...matter, number: ++this.#last, ctx, key, asked: Date.now(), back: new AbortController(), alone: false };
+    const one: Waiting = { ...matter, number: ++this.#last, ctx, key, common, asked: Date.now(), back: new AbortController(), alone: false };
     this.#waiting.push(one);
-    /** The answer, or nothing when the question was taken back: pi says no then, which nobody did. */
+    /** Over once the answer was taken in. When the question was taken back pi says no, which nobody did. */
     const answer = askYesNo(ctx, subject, message, { number: one.number, signal: one.back.signal }).then(
       (yes) => this.#take(one, yes),
       (error) => {
         this.#waiting = this.#waiting.filter((each) => each !== one);
         if (!one.alone) throw error;
-        return undefined;
       },
     );
-    const said = await this.#within(answer, ctx.signal);
-    if (said !== undefined) return said;
+    await this.#within(answer, ctx.signal);
+    // A run that was stopped does nothing any more, also when the answer came at the same moment: it is told like one that comes later.
+    if (one.said !== undefined && !ctx.signal?.aborted) return one.said;
     one.alone = true;
     // Taken back, it is not asked any more, and whoever did that says so.
-    if (this.#waiting.includes(one)) one.left();
+    if (one.said !== undefined || this.#waiting.includes(one)) one.left();
+    if (one.said !== undefined) one.answered(one.said);
     throw new StillOpen(matter.open);
   }
 
@@ -292,14 +312,47 @@ export class OpenQuestions {
   }
 
   /**
-   * A call did what it was for, or found that it cannot be done as the user saw it. What was agreed to for it is used up.
+   * A call ended: it did what it was for, or it cannot be done as the user saw it. What was agreed to for it is used up, and nobody needs
+   * the answer to a question of it that is still open.
    *
    * @param call - the call, as in {@link Matter}
+   * @returns whether such a question was open
    */
   // TEST:ask.test.ts[once]
-  done(call: string): void {
-    this.#agreed = this.#agreed.filter((each) => each.call !== call);
-    for (const one of this.#waiting.filter((each) => each.call === call)) this.#takeBack(one, true);
+  done(call: string): boolean {
+    return this.#end((each) => each.call === call);
+  }
+
+  /**
+   * The same for all calls of a kind.
+   *
+   * @param kind - how they begin
+   * @returns whether a question of them was open
+   */
+  // TEST:extension.test.ts[failures later]
+  doneAll(kind: string): boolean {
+    return this.#end((each) => each.call.startsWith(kind));
+  }
+
+  /**
+   * A call ended before it was known what it is for, so no yes of its kind counts any more. Questions stay open.
+   *
+   * @param kind - how such calls begin
+   */
+  // TEST:ask.test.ts[unknown]
+  forget(kind: string): void {
+    this.#agreed = this.#agreed.filter((each) => !each.call.startsWith(kind));
+  }
+
+  /**
+   * A thread is over or parked, so nobody needs the answers any more that only it waited for.
+   *
+   * @param thread - the thread
+   * @returns whether such a question was open
+   */
+  // TEST:ask.test.ts[over]
+  over(thread: string): boolean {
+    return this.#end((each) => each.bound === true && each.thread === thread);
   }
 
   /**
@@ -313,15 +366,23 @@ export class OpenQuestions {
     for (const one of [...this.#waiting]) this.#takeBack(one, !closes);
   }
 
+  /** Takes back what fits; tells whether a question was among it. */
+  #end(fits: (each: Agreed) => boolean): boolean {
+    this.#agreed = this.#agreed.filter((each) => !fits(each));
+    const open = this.#waiting.filter(fits);
+    for (const one of open) this.#takeBack(one, true);
+    return open.length > 0;
+  }
+
   /** Waits for an answer for a while, and no longer than the run that asked goes on. */
-  async #within(answer: Promise<boolean | undefined>, signal: AbortSignal | undefined): Promise<boolean | undefined> {
+  async #within(answer: Promise<unknown>, signal: AbortSignal | undefined): Promise<void> {
     let timer: NodeJS.Timeout | undefined;
     let stopped: (() => void) | undefined;
     try {
-      return await Promise.race([
+      await Promise.race([
         answer,
-        new Promise<undefined>((resolve) => {
-          stopped = () => resolve(undefined);
+        new Promise<void>((resolve) => {
+          stopped = resolve;
           timer = setTimeout(stopped, this.#wait);
           if (signal?.aborted) stopped();
           signal?.addEventListener("abort", stopped, { once: true });
@@ -334,15 +395,15 @@ export class OpenQuestions {
   }
 
   /** Takes an answer in. A question that is not open any more has none. */
-  #take(one: Waiting, yes: boolean): boolean | undefined {
-    if (!this.#waiting.includes(one)) return undefined;
+  #take(one: Waiting, yes: boolean): void {
+    if (!this.#waiting.includes(one)) return;
+    one.said = yes;
     this.#waiting = this.#waiting.filter((each) => each !== one);
-    const { call, step, key, asked } = one;
-    if (yes) this.#agreed.push({ call, step, key, asked });
+    const { call, step, key, common, asked, thread, bound } = one;
+    if (yes) this.#agreed.push({ call, step, key, common, asked, thread, bound });
     // Whoever refuses one part of it does not want the rest either.
     else this.#agreed = this.#agreed.filter((each) => each.call !== call);
     if (one.alone) one.answered(yes);
-    return yes;
   }
 
   /** Takes one question back. */
