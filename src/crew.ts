@@ -10,8 +10,8 @@ import { agentCommand } from "./launch.ts";
 import { COMING_UP, type ReleaseNames, Taken, claim, claimRuns, describeHolder, holderOf, isGone, locksCount, noteRoot, onInstruction } from "./locks.ts";
 import { pluginsFor } from "./plugins.ts";
 import { processRuns } from "./processes.ts";
-import { type Said, findingOf, keepsFailing, saidBy, skipsOf } from "./recheck.ts";
-import { type Unchecked, type Work, commandFor, runsOf, sharesThread, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
+import { type Said, findingOf, keepsFailing, saidBy, skipsOf, standing } from "./recheck.ts";
+import { type Unchecked, type Work, commandFor, covers, runsOf, sharesThread, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
 import { type Choice, type Limits, type Role, settingsFile } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
 import { type Note, type Order, type Report, type Rest, type Kept, type Seen, type Task, TaskFolder, isFailure, lastInstruction, nextOrder, tasksPlace, type Question, openQuestions, sinceOpened, waits } from "./tasks.ts";
@@ -885,7 +885,8 @@ export class Crew {
    * @param role - the role that is needed
    * @param folder - the folder of the work
    * @param limits - the limits of the user
-   * @param checks - the id of the task whose work is to be checked. A debugger belongs to one task, so only its own debuggers fit then
+   * @param checks - the id of the task whose work is to be checked. A debugger belongs to one task, so only its own debuggers fit then. Left
+   *   out, only those fit that check nobody: what a checker says would count as a check, whatever it was asked
    * @returns the agents, those that rest first, then the closed ones with the latest first; none that the user typed to or closed, and
    *   no debugger that judges another one's changes
    */
@@ -896,8 +897,7 @@ export class Crew {
       .filter(
         (agent) =>
           agent.role === role && agent.folder === folder && !agent.reviewer && !agent.userTyped && agent.state !== "working" &&
-          // Who checks a plan has no tool to edit files, so it is of no use for other work.
-          (checks ? agent.checks === checks : !agent.planCheck),
+          agent.checks === checks,
       );
     /** Whether a closed agent can come back without a question to the user, who may have closed it on purpose. */
     const returns = ({ task }: AgentFacts) => {
@@ -915,51 +915,28 @@ export class Crew {
   }
 
   /**
-   * Finds the debuggers that alone may look at some work again, because they found problems there and nobody passed the work since.
+   * Finds the debugger that alone may look at some work again, because it found problems there and nobody passed the work since.
    *
    * @param id - the id of the task whose work is to be checked
    * @param thread - the thread the check is for, if any. That of the author counts as well, so that naming another one changes nothing. A
-   *   check without one would pass the work in every thread, so then what was found in any that is not over counts
-   * @param by - who is to check, if that is known. For a check without a thread its own finding does not hide that of another debugger
-   * @returns each finding with its debugger, in `thread` the thread in which it found them, if any, and in `cannot` why it cannot do it at
-   *   all, if so; several only for a check without a thread. None when any debugger may check this work. That is always so for the change
-   *   of a debugger, which is judged by somebody else, and for work whose files were removed
+   *   check without one settles nothing in a thread, so then only what was found without one counts
+   * @returns the debugger, in `thread` the thread in which it found them, if any, and in `cannot` why it cannot do it at all, if so. Nothing
+   *   when any debugger may check this work. That is always so for the change of a debugger, which is judged by somebody else, and for work
+   *   whose files were removed
    */
   // TEST:crew.test.ts[finder]
-  finders(id: string, thread?: string, by?: string): { agent: AgentFacts; thread?: string; cannot?: string }[] {
+  finder(id: string, thread?: string): { agent: AgentFacts; thread?: string; cannot?: string } | undefined {
     const author = TaskFolder.find(this.#place, id);
     const task = author?.task();
-    if (!author || !task || task.role === "debugger") return [];
-    const orders = author.orders();
-    const checks = this.#checksOf(id);
+    if (!author || !task || task.role === "debugger") return undefined;
     const own = factsOfTask(author).thread;
-    const found =
-      thread !== undefined
-        ? [findingOf(task, orders, checks, own === undefined ? [thread] : [thread, own])]
-        : [...new Set([own, ...checks.map((each) => each.thread).filter((each) => each !== undefined && !this.#ended(each))])]
-            .map((each) => findingOf(task, orders, checks, each === undefined ? [] : [each]))
-            .filter((each) => each?.by !== by);
-    return found.flatMap((each) => {
-      if (!each) return [];
-      const folder = this.#find(each.by);
-      const agent = factsOfTask(folder);
-      const gone = agent.state === "gone";
-      const cannot = (gone ? lostOf(folder) : undefined) ?? (keepsFailing(folder.notes(), folder.orders(), gone) ? `${each.by} failed several times in a row.` : undefined);
-      return [{ agent, ...(each.thread ? { thread: each.thread } : {}), ...(cannot ? { cannot } : {}) }];
-    });
-  }
-
-  /**
-   * Finds the first of the debuggers that alone may look at some work again, see {@link finders}.
-   *
-   * @param id - the id of the task whose work is to be checked
-   * @param thread - the thread the check is for, if any
-   * @param by - who is to check, if that is known
-   * @returns the debugger, or nothing when any may check this work
-   */
-  // TEST:crew.test.ts[finder]
-  finder(id: string, thread?: string, by?: string): ReturnType<Crew["finders"]>[number] | undefined {
-    return this.finders(id, thread, by)[0];
+    const found = findingOf(task, author.orders(), this.#checksOf(id), thread === undefined ? [] : [thread, ...(own === undefined ? [] : [own])]);
+    if (!found) return undefined;
+    const folder = this.#find(found.by);
+    const agent = factsOfTask(folder);
+    const gone = agent.state === "gone";
+    const cannot = (gone ? lostOf(folder) : undefined) ?? (keepsFailing(folder.notes(), folder.orders(), gone) ? `${found.by} failed several times in a row.` : undefined);
+    return { agent, ...(found.thread ? { thread: found.thread } : {}), ...(cannot ? { cannot } : {}) };
   }
 
   /**
@@ -997,17 +974,23 @@ export class Crew {
   }
 
   /**
-   * Finds the last word of a debugger about what the coders of a thread did in a folder.
+   * Finds the last word of a debugger about what the coders of a thread did in a folder. What a debugger says counts only when it was started
+   * to check a coder that worked for this very thread: in any other case nobody asked it to look at that work.
    *
    * @param thread - the thread
    * @param folder - the folder
    * @returns the debugger with its result, the commit that was checked out when it was done, as far as known, and the tree of the files when
    *   that and the commit were the same before and after, with nothing uncommitted in a submodule; nothing when none looked
    */
-  // TEST:land.test.ts[two threads]
+  // TEST:land.test.ts[two threads, no check, passed]
   lastCheck(thread: string, folder: string): { task: string; outcome: Report["outcome"]; commit?: string; tree?: string } | undefined {
+    /** Whether a task is a coder that had an instruction for the thread. */
+    const builds = (id: string) => {
+      const coder = TaskFolder.find(this.#place, id);
+      return coder?.task().role === "coder" && coder.orders().some((order) => order.kind === "instruction" && order.thread === thread);
+    };
     return this.#worksIn(folder)
-      .filter(({ task }) => task.role === "debugger" && task.checks !== undefined && !task.reviewer && !task.planCheck)
+      .filter(({ task }) => task.role === "debugger" && task.checks !== undefined && builds(task.checks))
       .flatMap(({ task, runs }) =>
         runs.flatMap(({ outcome, commit, before, after, inexact, to, from, thread: whose }) =>
           outcome && whose === thread ? [{ task: task.id, outcome, at: to ?? from, ...(commit ? { commit } : {}), ...(after && after === before && !inexact ? { tree: after } : {}) }] : [],
@@ -1430,8 +1413,8 @@ export class Crew {
   }
 
   /**
-   * Tells whether a rejection of some work still stands: the last judgement in its thread is one, and the work was not mended there since or
-   * nobody decided about a check of the repair. What was passed, mended or decided in one thread says nothing about another. For the debugger
+   * Tells whether a rejection of some work still stands (`standing`), and the work was not mended in its thread since or nobody decided about a
+   * check of the repair. What was passed, mended or decided in one thread, or in none, says nothing about another. For the debugger
    * that found it, it stands no more once the thread is over, unless the work was changed since and nobody decided about that, or its author
    * is at work.
    *
@@ -1441,15 +1424,14 @@ export class Crew {
    */
   // TEST:crew.test.ts[closed, finished]
   #toMend(id: string, by?: string): boolean {
-    const judged = this.#checksOf(id).filter(({ outcome }) => outcome === "done" || outcome === "rejected").sort((a, b) => a.at - b.at);
-    return judged.some((each) => {
-      if (each.outcome !== "rejected" || (by && each.by !== by)) return false;
-      const found = judged.findLast((other) => sharesThread(other, each.thread))!;
-      if (found.outcome !== "rejected") return false;
-      const author = TaskFolder.find(this.#place, id);
+    const author = TaskFolder.find(this.#place, id);
+    const found = standing(author?.task() ?? {}, author?.orders() ?? [], this.#checksOf(id));
+    return found.some(({ by: whose, thread }) => {
+      if (by && whose !== by) return false;
       if (!author) return true;
-      const { thread } = found;
-      const mended = saidBy(id, author.notes(), author.orders()).some((said) => said.outcome === "done" && said.asked > found.at && sharesThread(said, thread));
+      /** When the work was last rejected there, by whomever. */
+      const { at } = found.findLast((other) => other.thread === thread)!;
+      const mended = saidBy(id, author.notes(), author.orders()).some((said) => said.outcome === "done" && said.asked > at && covers(said.thread, thread));
       if (!mended && !(by && this.#ended(thread) && factsOfTask(author).state !== "working")) return true;
       const task = author.task();
       return task.role === "coder" && this.#undecided(task, this.#worksIn(task.folder), thread) !== undefined;
@@ -1480,7 +1462,7 @@ export class Crew {
    * commander then left unchecked has its earlier failures cleared as well: the commander judged the repair, and the user saw the reason.
    *
    * What passes in one thread says nothing about another one that goes on, so it does not clear that one's failures, and it is measured
-   * against what the work reported in that same thread. A check without a thread is about the thread of the last report.
+   * against what the work reported in that same thread. A check without a thread clears none of a thread that goes on.
    *
    * @param since - the time from which on they count, in milliseconds: when the user last said something
    * @param about - the task whose work is to go on; without it the work with the most failures counts
@@ -1518,9 +1500,9 @@ export class Crew {
       const failures = open.get(folder) ?? [];
       /** The last report of the work that this is about. One that was skipped has no thread of its own, so the last one of all counts. */
       const work = before.findLast((each) => each.id === (outcome === "skipped" ? id : checked) && sharesThread(each, report.thread));
-      const thread = report.thread ?? work?.thread;
       /** Whether a failure belongs to another thread that goes on. */
-      const apart = (each: (typeof reports)[number]) => !sharesThread(each, thread) && live.includes(each.thread!);
+      const apart = (each: (typeof reports)[number]) =>
+        !(outcome === "skipped" ? sharesThread(each, work?.thread) : covers(report.thread, each.thread)) && live.includes(each.thread!);
       if (outcome === "skipped") {
         if (work?.outcome === "done") open.set(folder, failures.filter((each) => each.work !== id || each.at > work.at || apart(each)));
       } else if (isFailure(outcome)) open.set(folder, [...failures, report]);
@@ -1623,12 +1605,13 @@ export class Crew {
       return note.kind === "rest" && (note.why === "report" || note.why === "silent") && sharesThread({ thread }, only) ? [{ at: note.at ?? 0, thread }] : [];
     });
     const skips = skipsOf(task, given);
-    let decided = Math.max(0, ...skips.filter((skip) => sharesThread(skip, only)).map(({ at }) => at));
+    /** When a debugger was asked to look at this work, each with the thread of that instruction. */
+    const looks: { at: number; thread?: string }[] = [];
     /** The thread the coder is in. What a debugger found in another one is no judgement about the work in this one. */
     const current = given.at(-1)?.thread;
     /** Whether an instruction to a debugger was about this work: it may have been sent on to another thread than the coder was in then. */
     const about = ({ at = 0, thread }: Order) =>
-      sharesThread({ thread }, only) && sharesThread({ thread }, given.findLast((order) => (order.at ?? 0) <= at)?.thread);
+      covers(thread, only) && covers(thread, given.findLast((order) => (order.at ?? 0) <= at)?.thread);
     /** What a debugger said last about this work in the present thread. */
     let said: { by: string; at: number; outcome: Report["outcome"] } | undefined;
     /** The debugger that judged this work last in the present thread, among those that are still open. */
@@ -1642,7 +1625,7 @@ export class Crew {
       const notes = other.notes();
       const reports = notes.flatMap((note) => {
         if (note.kind === "took" && orders[note.order]?.kind === "instruction") on = orders[note.order];
-        return note.kind === "report" && (!on || about(on)) ? [{ ...note, asked: on?.at ?? note.at, here: sharesThread({ thread: on?.thread }, current) }] : [];
+        return note.kind === "report" && (!on || about(on)) ? [{ ...note, asked: on?.at ?? note.at, thread: on?.thread, here: covers(on?.thread, current) }] : [];
       });
       const report = reports.findLast(({ here }) => here);
       if (report && report.at > (said?.at ?? 0)) said = { by: id, at: report.at, outcome: report.report.outcome };
@@ -1654,22 +1637,26 @@ export class Crew {
       // was cut off before nobody looked, whatever it does now.
       const cut = notes.findLastIndex((note) => note.kind === "rest" || note.kind === "reopened");
       const now = state === "working" ? orders.slice(nextOrder(notes.slice(0, cut + 1))) : [];
-      const asked = now.flatMap((order) => (order.kind === "instruction" && about(order) ? [order.at ?? 0] : []));
-      decided = Math.max(decided, ...reports.map((each) => each.asked), ...asked);
+      const asked = now.flatMap((order) => (order.kind === "instruction" && about(order) ? [{ at: order.at ?? 0, thread: order.thread }] : []));
+      looks.push(...reports.map(({ asked: at, thread }) => ({ at, thread })), ...asked);
     }
-    const left = undecidedOf(author, finished.map(({ at }) => at), decided);
+    /** When the commander last decided about what was done in a thread. A look for no thread decides only about what was done in none. */
+    const decided = (thread?: string) =>
+      Math.max(0, ...skips.filter((skip) => covers(skip.thread, only)).map(({ at }) => at), ...looks.filter((look) => !thread || look.thread).map(({ at }) => at));
+    const ends = finished.filter((end) => end.at > decided(end.thread)).map(({ at }) => at);
+    const left = undecidedOf(author, ends, author.runs.length ? decided : 0);
     const own = from ? from.thread : current;
     const others = new Set([...author.runs, ...finished].flatMap(({ thread }) => (thread && thread !== own ? [thread] : [])));
     const elsewhere = [...others].flatMap((thread) => {
       const runs = author.runs.filter((run) => run.thread === thread);
       // Only without git, where there are no runs at all, does the end of one stand for a change.
-      const ends = author.runs.length ? [] : finished.filter((end) => end.thread === thread).map(({ at }) => at);
-      const part = undecidedOf({ ...author, runs, gone: true }, ends, decided);
+      const stops = author.runs.length ? [] : finished.filter((end) => end.thread === thread && end.at > decided(thread)).map(({ at }) => at);
+      const part = undecidedOf({ ...author, runs, gone: true }, stops, runs.length ? decided : 0);
       return part ? [{ thread, files: part.files }] : [];
     });
-    const change = left && { ...left, ...(elsewhere.length ? { elsewhere } : {}) };
+    const change = left && { ...left, ...(elsewhere.length ? { elsewhere, ...(current ? {} : { skipOnly: true as const }) } : {}) };
     // After a decision to leave the check out the coder went on to something else.
-    const repairs = said?.outcome === "rejected" && !skips.some((skip) => skip.at >= said!.at && sharesThread(skip, current));
+    const repairs = said?.outcome === "rejected" && !skips.some((skip) => skip.at >= said!.at && covers(skip.thread, current));
     const askIn = current && !this.#parts.only?.(current) ? { askIn: current } : {};
     if (change && repairs) return { ...change, rejectedBy: said!.by, ...askIn };
     return change && open ? { ...change, checkedBy: open.by, ...askIn } : change;

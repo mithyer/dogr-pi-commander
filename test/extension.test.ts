@@ -1945,6 +1945,21 @@ async function reopened(t: { after: (fn: () => unknown) => void }, { handlers, c
 /** Waits until an agent took this many instructions and rests. */
 const rests = (task: TaskFolder, count: number) => until(() => task.notes().filter((note) => note.kind === "took").length === count && task.notes().at(-1)?.kind === "rest");
 
+/**
+ * Makes sure that what d1 found in the work of c1 for t1 still stands: once c1 goes on there, nobody else may check it.
+ *
+ * @param call - calls a tool
+ * @param start - starts an agent
+ * @param c1 - the coder, which rests
+ */
+async function findingStands(call: (name: string, params?: object) => Promise<string>, start: (role: string, instruction: string, more?: object) => Promise<string>, c1: TaskFolder): Promise<void> {
+  const count = c1.notes().filter((note) => note.kind === "took").length;
+  await call("goal_status", { state: "active", thread: "t1" });
+  assert.match(await call("agent_send", { task: "c1", instruction: "report", thread: "t1" }), /^Sent to c1/);
+  await rests(c1, count + 1);
+  assert.match(await start("debugger", "report", { checks: "c1", fresh: "made up" }), /^Not started: d1 found problems in the work of c1,/);
+}
+
 /** Notes a run of an agent that wrote a file. */
 function wrote(task: TaskFolder, folder: string, name: string): void {
   const before = snapshot(folder)!.tree!;
@@ -2105,15 +2120,41 @@ test("threads: a check or a skip names the work for other threads that it covers
   assert.match(await call("review_skip", { task: "c1", reason: "made up" }), /^Noted, .*It also covers the work of c1 for t1\./);
   assert.match(notified.at(-1)!, /^No check of c1 \(also for t1\): made up$/);
 
-  // Without an open thread a check belongs to none, so it covers all of them.
   await call("agent_send", { task: "c1", instruction: "report", thread: "t2" });
   await rests(c1, 3);
   await call("goal_status", { state: "done", thread: "t2" });
-  assert.match(await start("debugger", "report", { checks: "c1" }), /It also covers the work of c1 for t2\. Send d1 what your instruction did not name\./);
-  await rests(taskOf(r.env, scope.key, "d1"), 1);
-  await call("agent_send", { task: "c1", instruction: "report" });
+  await call("goal_status", { state: "active", summary: "three", thread: "new" });
+  await call("agent_send", { task: "c1", instruction: "report", thread: "t3" });
   await rests(c1, 4);
-  assert.doesNotMatch(await call("agent_send", { task: "d1", instruction: "report" }), /also covers/, "that work was for no thread");
+  assert.match(await start("debugger", "report", { checks: "c1" }), /It also covers the work of c1 for t2\. Send d1 what your instruction did not name\./);
+  const d1 = taskOf(r.env, scope.key, "d1");
+  await rests(d1, 1);
+
+  // Also without an open thread a check belongs to that of the work.
+  await call("agent_send", { task: "c1", instruction: "report" });
+  await rests(c1, 5);
+  await call("goal_status", { state: "done", thread: "t3" });
+  assert.doesNotMatch(await start("debugger", "report", { checks: "c1", fresh: "made up" }), /also covers/);
+  const d2 = taskOf(r.env, scope.key, "d2");
+  assert.equal(d2.orders()[0]?.thread, "t3");
+  await rests(d2, 1);
+  assert.doesNotMatch(await call("task_report", { task: "c1" }), /"undecided"/);
+
+  // One that belongs to none covers nothing of a thread, and the text does not promise it.
+  await call("goal_status", { state: "active", summary: "four", thread: "new" });
+  await call("agent_send", { task: "c1", instruction: "report", thread: "t4" });
+  await rests(c1, 6);
+  await call("goal_status", { state: "done", thread: "t4" });
+  await call("agent_send", { task: "c1", instruction: "report" });
+  await rests(c1, 7);
+  const waits = async () => assert.match(await call("task_report", { task: "c1" }), /"undecided".*"elsewhere":\[\{"thread":"t4","files":\[\]\}\],"skipOnly":true/);
+  await waits();
+  await until(() => sent.some((line) => /includes work for other threads: t4\. Only review_skip covers that as well/.test(line)));
+  assert.doesNotMatch(await start("debugger", "report", { checks: "c1", fresh: "made up" }), /also covers/);
+  await rests(taskOf(r.env, scope.key, "d3"), 1);
+  await waits();
+  assert.match(await call("review_skip", { task: "c1", reason: "made up" }), /It also covers the work of c1 for t4\./);
+  assert.doesNotMatch(await call("task_report", { task: "c1" }), /"undecided"/);
 });
 
 test("threads: sending an interrupted debugger to another thread does not count its old interrupted check or claim to cover it", async (t) => {
@@ -2933,8 +2974,8 @@ for (const closed of [false, true]) {
   });
 }
 
-for (const way of ["agent_send", "a new goal"]) {
-  test(`finder: with a finding in a parked thread a change in a finished one is checked by ${way}, as the refusal says`, async (t) => {
+for (const way of ["agent_send", "a new debugger", "a new goal"]) {
+  test(`finder: with a finding in a parked thread a change in a finished one is checked by ${way}, and the finding stands`, async (t) => {
     const { r, scope, call, start } = await inSpace(t, { limits: { agents: 9, rounds: 9, minutes: 30 } });
     const task = (id: string) => taskOf(r.env, scope.key, id);
     await call("goal_status", { state: "active", summary: "one" });
@@ -2947,17 +2988,19 @@ for (const way of ["agent_send", "a new goal"]) {
     await call("agent_send", { task: "c1", instruction: "report", thread: "t2" });
     await rests(task("c1"), 2);
     await call("goal_status", { state: "done", thread: "t2" });
-    const refused = await start("debugger", "report", { checks: "c1", fresh: "other work" });
-    assert.match(refused, /^Not started: d1 .*change of c1 in t2 is checked by d1: agent_send with thread "t2"\. For other work open a new goal first/);
+    await assert.rejects(call("agent_send", { task: "d1", instruction: "report" }), /A change of c1 still waits.* only for its thread, t2\. Name it for that, or say "none" for anything else/);
     if (way === "agent_send") {
       assert.match(await call("agent_send", { task: "d1", instruction: "report", thread: "t2" }), /^Sent to d1/);
       await rests(task("d1"), 2);
     } else {
-      await call("goal_status", { state: "active", summary: "three", thread: "new" });
+      if (way === "a new goal") await call("goal_status", { state: "active", summary: "three", thread: "new" });
       assert.match(await start("debugger", "report", { checks: "c1", fresh: "other work" }), /^Started debugger d2/);
       await rests(task("d2"), 1);
+      assert.equal(task("d2").orders()[0]?.thread, "t2");
     }
     assert.doesNotMatch(await call("task_report", { task: "c1" }), /"undecided"/);
+    if (way === "a new goal") await call("goal_status", { state: "parked", thread: "t3" });
+    await findingStands(call, start, task("c1"));
   });
 }
 
@@ -2976,10 +3019,12 @@ test("finder: one that cannot look again does not open the way for a new debugge
   await start("debugger", "report rejected", { checks: "c1", fresh: "x" });
   await rests(task("d2"), 1);
   await call("goal_status", { state: "parked", thread: "t2" });
-  // d2, whose finding is looked at first, has no conversation that it could be opened with.
+  // d2, whose finding is the one for this check, has no conversation that it could be opened with.
   await call("agent_stop", { task: "d2", how: "end", why: "x" });
-  assert.match(await start("debugger", "report", { checks: "c1" }), /^Not started: d1 found problems/);
-  assert.match(await start("debugger", "report", { checks: "c1", fresh: "d2 is lost" }), /^Not started: d1 found problems/);
+  assert.match(await start("debugger", "report", { checks: "c1" }), /^Not started: d2 found problems.* So a new one may do it/);
+  assert.match(await start("debugger", "report", { checks: "c1", fresh: "d2 is lost" }), /^Started debugger d3/);
+  await rests(task("d3"), 1);
+  await findingStands(call, start, task("c1"));
 });
 
 test("finder: a debugger without a thread does not pass what another one rejected in a parked thread", async (t) => {
@@ -2996,22 +3041,62 @@ test("finder: a debugger without a thread does not pass what another one rejecte
   await rests(task("c1"), 2);
   assert.match(await start("debugger", "report", { checks: "c1", fresh: "other work" }), /^Started debugger d2/);
   await rests(task("d2"), 1);
-  const held = /^Not (sent|started): d1 found problems in the work of c1, .*Without a thread this would count as that check/;
-  assert.match(await call("agent_send", { task: "d2", instruction: "report", thread: "none" }), held);
+  assert.match(await call("agent_send", { task: "d2", instruction: "report", thread: "none" }), /^Sent to d2/);
+  await rests(task("d2"), 2);
   // With no thread open an instruction has none either.
   await call("goal_status", { state: "parked", thread: "t2" });
-  assert.match(await call("agent_send", { task: "d2", instruction: "report" }), held);
-  assert.match(await start("debugger", "report", { checks: "c1", fresh: "other work" }), held);
+  assert.match(await call("agent_send", { task: "d2", instruction: "report" }), /^Sent to d2/);
+  await rests(task("d2"), 3);
+  assert.equal(task("d2").orders().at(-1)?.thread, undefined);
+  assert.match(await start("debugger", "report", { checks: "c1", fresh: "other work" }), /^Started debugger d3/);
+  await rests(task("d3"), 1);
+  await findingStands(call, start, task("c1"));
   // The one who found them passes it, and then the way is free.
-  assert.match(await call("agent_send", { task: "d1", instruction: "report" }), /^Sent to d1/);
+  assert.match(await call("agent_send", { task: "d1", instruction: "report", thread: "t1" }), /^Sent to d1/);
   await rests(task("d1"), 2);
   assert.equal(task("d1").orders().at(-1)?.thread, "t1");
-  assert.match(await call("agent_send", { task: "d2", instruction: "report", thread: "none" }), /^Sent to d2/);
+  assert.match(await start("debugger", "report", { checks: "c1", fresh: "other work" }), /^Started debugger d4/);
+});
+
+for (const state of ["parked", "done"]) {
+  test(`finder: what the finder rejects and passes outside of all goals leaves its finding in a ${state} one`, async (t) => {
+    const { r, scope, call, start } = await inSpace(t, { limits: { agents: 9, rounds: 9, minutes: 30 } });
+    const task = (id: string) => taskOf(r.env, scope.key, id);
+    await call("goal_status", { state: "active", summary: "one" });
+    await start("coder", "report");
+    await rests(task("c1"), 1);
+    await start("debugger", "report rejected", { checks: "c1" });
+    await rests(task("d1"), 1);
+    await call("goal_status", { state, thread: "t1" });
+    const refused = async () => assert.match(await start("debugger", "report", { checks: "c1", fresh: "made up" }), /^Not started: d1 found problems.*Ask d1 with agent_send and thread "t1"/);
+    for (const [at, says] of ["report rejected", "report"].entries()) {
+      assert.match(await call("agent_send", { task: "d1", instruction: says, thread: "none" }), /^Sent to d1/);
+      await rests(task("d1"), at + 2);
+      await refused();
+    }
+  });
+}
+
+test("finder: a debugger with no goal open is not told to check for a dropped one", async (t) => {
+  const { r, scope, call, start } = await inSpace(t, { limits: { agents: 9, rounds: 9, minutes: 30 } });
+  const task = (id: string) => taskOf(r.env, scope.key, id);
+  await call("goal_status", { state: "active", summary: "one" });
+  await start("coder", "report");
+  await rests(task("c1"), 1);
+  await start("debugger", "report", { checks: "c1" });
+  await rests(task("d1"), 1);
+  await call("agent_send", { task: "c1", instruction: "report" });
+  await rests(task("c1"), 2);
+  await call("goal_status", { state: "dropped", thread: "t1" });
+  await assert.rejects(call("agent_send", { task: "d1", instruction: "report" }), /A change of c1 still waits.* It is dropped, so say "none", or take another agent/);
+  assert.match(await call("agent_send", { task: "d1", instruction: "report", thread: "none" }), /^Sent to d1/);
+  await rests(task("d1"), 2);
+  assert.match(await call("task_report", { task: "c1" }), /"undecided"/);
 });
 
 test("finder: a debugger with a change of its own to put right does not pass the finding of another thread by that", async (t) => {
   const { r, scope, call, start, ctx } = await inSpace(t, { limits: { agents: 9, rounds: 9, minutes: 30 } });
-  const { folder } = repository(ctx.cwd);
+  const { folder, git } = repository(ctx.cwd);
   ctx.cwd = folder;
   const task = (id: string) => taskOf(r.env, scope.key, id);
   await call("goal_status", { state: "active", summary: "one" });
@@ -3032,9 +3117,18 @@ test("finder: a debugger with a change of its own to put right does not pass the
   task("d2").note({ kind: "after", tree: snapshot(folder)!.tree!, files: ["test.txt"], at: Date.now() });
   task("d2").note({ kind: "rest", why: "report", at: Date.now() });
   await call("goal_status", { state: "parked", thread: "t2" });
-  assert.match(await call("agent_send", { task: "d2", instruction: "report" }), /^Not sent: d1 found problems/);
+  assert.match(await call("agent_send", { task: "d2", instruction: "report" }), /^Sent to d2/);
+  await rests(task("d2"), 2);
   await call("goal_status", { state: "active", thread: "t2" });
   assert.match(await call("agent_send", { task: "d2", instruction: "report" }), /^Sent to d2/);
+  await rests(task("d2"), 3);
+  // The change of d2 holds c1 back, also once it is committed. An instruction for a parked goal is taken only from the one whose finding stands there.
+  await assert.rejects(call("agent_send", { task: "d2", instruction: "report", thread: "t1" }), /t1 is parked/);
+  git("add", "-A");
+  git("commit", "--quiet", "-m", "made up");
+  assert.match(await call("agent_send", { task: "d1", instruction: "report", thread: "t1" }), /^Sent to d1/);
+  await rests(task("d1"), 2);
+  await assert.rejects(call("agent_send", { task: "d1", instruction: "report", thread: "t1" }), /t1 is parked/);
 });
 
 test("finder: skipping a check in another thread does not clear a finding in this one", async (t) => {

@@ -54,7 +54,7 @@ async function endings(r: Rig) {
     await busy(id, () => crew.send(id, "work", { thread }));
     await says(id, outcome);
   };
-  return { crew, scope, ended, limits, task, hear, begin, says, reports, again, names: () => crew.finished().map((agent) => agent.task) };
+  return { crew, scope, ended, limits, task, hear, busy, begin, says, reports, again, names: () => crew.finished().map((agent) => agent.task) };
 }
 
 /** What `start` needs, with a given instruction. */
@@ -516,12 +516,16 @@ test("threads: a debugger's pass is measured against the work of its own thread,
   says(coder, "t1", "failed");
   says(coder, "t2", "done");
   assert.equal(says(checker, "t1", "done"), 1, "it found the cause, and nothing is mended in t1");
-  assert.equal(says(checker, undefined, "done"), 1, "without a thread it is about the last work, which was for t2");
+  assert.equal(says(checker, undefined, "done"), 1, "without a thread it is about none of them");
   says(coder, "t1", "done");
   assert.equal(says(coder, "t2", "failed"), 2);
   assert.equal(says(checker, "t1", "done"), 1, "t1 is mended, whatever failed in t2");
   says(coder, "t2", "done");
+  assert.equal(says(checker, undefined, "done"), 1, "a run without a thread clears nothing in t2");
   assert.equal(says(checker, "t2", "done"), 0);
+  says(coder, undefined, "failed");
+  says(coder, "t1", "done");
+  assert.equal(says(checker, "t1", "done"), 0, "what belongs to none is cleared by everything");
 });
 
 test("late: told once per instruction, and the end is still news", async (t) => {
@@ -873,6 +877,24 @@ test("finished: a debugger whose finding nobody goes on with once its goal is ov
   const late = await reports("coder", "done", on);
   await begin("debugger", { ...on, checks: late });
   assert.ok(!names().includes(late));
+});
+
+test("finished: a pass or a repair outside of all threads settles no finding in one", async (t) => {
+  const r = crewRig(t);
+  const { crew, task, hear, busy, says, reports } = await endings(r);
+  const on = { thread: "t1" };
+  const passes = async (id: string) => {
+    await busy(id, () => crew.send(id, "work"));
+    await says(id, "done");
+  };
+  const coder = await reports("coder", "done", on);
+  const finder = await reports("debugger", "rejected", { ...on, checks: coder });
+  await passes(finder);
+  // Without git each end of the coder is a change, so the check of this one is left out.
+  await passes(coder);
+  crew.skip(coder);
+  task(finder).note({ kind: "ended" });
+  assert.deepEqual(hear().map(({ agent, finished }) => [agent.task, finished]), [[finder, undefined]]);
 });
 
 test("finished: a debugger with a test that nobody passed, and the one that rejected it, stay until that is settled", async (t) => {
@@ -1617,11 +1639,12 @@ test("free: those that rest come first, then the last closed ones that can come 
   await rested("coder", 1);
   await rested("coder", 1);
   for (const hours of [5, 2, 3, 4, 60]) await crew.end(await rested("debugger", hours, "c1"));
-  // The fifth rests for more than two days, and only three are named.
-  assert.deepEqual(named(), ["d2", "d3", "d4"]);
+  // A debugger belongs to one task, and one that checks a task finds no cause for another: what it says would count as a check.
+  assert.deepEqual(named(), []);
   const open = await rested("debugger", 6, "c2");
-  assert.deepEqual(named(), [open, "d2", "d3", "d4"]);
-  // A debugger belongs to one task.
+  const cause = await rested("debugger", 6);
+  assert.deepEqual(named(), [cause]);
+  // The fifth rests for more than two days, and only three are named.
   assert.deepEqual(named("c1"), ["d2", "d3", "d4"]);
   assert.deepEqual(named("c2"), [open]);
   // One that the user closed or typed to is left alone, and the next one takes its place.
@@ -1678,24 +1701,28 @@ test("outcome and unansweredAsks: facts expose report outcome and exclude answer
   assert.deepEqual([crew.report("c1").agent.state, crew.report("c1").agent.outcome], ["working", undefined]);
 });
 
-test("finder: a check without a thread is held back by what somebody else found in any thread that goes on", async (t) => {
+test("finder: a check without a thread is held back only by what was found without one, and clears nothing else", async (t) => {
   const r = crewRig(t);
-  const { crew, ended, reports, again } = await endings(r);
+  const { crew, reports, again } = await endings(r);
   const coder = await reports("coder", "done", { thread: "t1" });
   const first = await reports("debugger", "rejected", { thread: "t1", checks: coder });
   await again(coder, "done", "t2");
   const second = await reports("debugger", "rejected", { thread: "t2", checks: coder });
-  const finder = (thread?: string, by?: string) => crew.finder(coder, thread, by)?.agent.task;
+  const finder = (thread?: string) => crew.finder(coder, thread)?.agent.task;
   assert.equal(finder("t2"), second);
   assert.equal(finder("t1"), first);
-  assert.equal(finder(undefined, second), first, "its own finding does not hide that of the other one");
-  assert.equal(finder(undefined, first), second);
-  assert.deepEqual(crew.finders(coder).map(({ agent, thread }) => [agent.task, thread]), [[second, "t2"], [first, "t1"]]);
+  assert.equal(finder(), undefined);
+  const third = await reports("debugger", "rejected", { checks: coder });
+  assert.equal(finder(), third);
+  assert.deepEqual([finder("t1"), finder("t2")], [first, second], "what was found in the thread itself comes first");
+  const fourth = await reports("debugger", "done", { checks: coder });
+  assert.equal(finder(), undefined);
+  assert.deepEqual([finder("t1"), finder("t2")], [first, second], "the pass without a thread clears nothing there");
+  // What was found without a thread is cleared by a pass in any.
+  await reports("debugger", "rejected", { checks: coder });
+  assert.notEqual(finder(), fourth);
   await again(second, "done", "t2");
-  assert.equal(finder("t2"), undefined);
-  assert.equal(finder(), first);
-  ended.add("t1");
-  assert.equal(finder(), undefined, "nobody repairs what is over");
+  assert.deepEqual([finder(), finder("t1"), finder("t2")], [undefined, first, undefined]);
 });
 
 test("finder: only the debugger that found problems may look again, also closed, until it cannot any more", async (t) => {

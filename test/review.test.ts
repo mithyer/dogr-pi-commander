@@ -1,6 +1,6 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { type Run, type Work, runsOf, touchedChecks, uncheckedOf, undecidedOf, commandFor } from "../src/review.ts";
+import { type Run, type Work, runsOf, touchedChecks, uncheckedOf, undecidedOf, commandFor, covers } from "../src/review.ts";
 import type { Note, Order, Task } from "../src/tasks.ts";
 
 /** A run from one made-up tree to another that changed some files. */
@@ -125,4 +125,9 @@ test("undecided: a merge in one of the runs that wait is told, and all files sta
   const coder = work("c1", [...runsOf(notes, []), own], { role: "coder" });
   assert.deepEqual(undecidedOf(coder, [], 0), { task: "c1", files: ["a.ts", "b.ts", "c.ts"], added: 11, removed: 3, merge: true });
   assert.deepEqual(undecidedOf(coder, [], 2), { task: "c1", files: ["c.ts"], added: 1, removed: 0 }, "the merge was decided about");
+});
+
+test("covers: what was done in a thread is settled only there, and what was done in none by everything", () => {
+  assert.deepEqual([covers("t1", "t1"), covers("t2", "t1"), covers(undefined, "t1")], [true, false, false]);
+  assert.deepEqual([covers("t1", undefined), covers(undefined, undefined)], [true, true]);
 });

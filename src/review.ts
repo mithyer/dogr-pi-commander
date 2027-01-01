@@ -48,6 +48,18 @@ export interface Run {
 // TEST:uncommitted.test.ts[threads]
 export const sharesThread = (run: Pick<Run, "thread">, thread?: string): boolean => !thread || !run.thread || run.thread === thread;
 
+/**
+ * Tells whether what was done for one thread settles something in another one. Other than {@link sharesThread} this goes one way: what belongs
+ * to no thread is settled by everything, but an instruction without a thread settles nothing that belongs to one, because nobody said that
+ * it was about that.
+ *
+ * @param by - the thread of the judgement or the decision, if any
+ * @param thread - the thread of what may be settled, if any
+ * @returns whether it is settled by that
+ */
+// TEST:review.test.ts[covers], land.test.ts[no check]
+export const covers = (by: string | undefined, thread: string | undefined): boolean => !thread || by === thread;
+
 /** A task with what it did. */
 export interface Work {
   /** The task. */
@@ -94,6 +106,8 @@ export interface Undecided {
   rejectedBy?: string;
   /** The part that was done for other threads, which a check or a skip settles as well. Without git the files are not known. */
   elsewhere?: { thread: string; files: string[] }[];
+  /** Whether the coder is in no thread by now, so that a check covers nothing of `elsewhere`, and only `review_skip` does. */
+  skipOnly?: true;
 }
 
 /**
@@ -211,19 +225,21 @@ export function touchedChecks(agent: Run[], debuggers: Work[]): string[] {
  *
  * @param author - the coder
  * @param finished - when it came to rest at the end of its work, in milliseconds
- * @param decided - when the commander last decided, in milliseconds; 0 when it never did
+ * @param decided - when the commander last decided, in milliseconds; 0 when it never did. As a function it tells that for what was done in a
+ *   thread, or in none
  * @returns the change, or nothing when there is nothing to decide
  */
 // TEST:review.test.ts[undecided]
-export function undecidedOf({ task, runs, gone }: Work, finished: number[], decided: number): Undecided | undefined {
+export function undecidedOf({ task, runs, gone }: Work, finished: number[], decided: number | ((thread?: string) => number)): Undecided | undefined {
+  const since = (thread?: string) => (typeof decided === "number" ? decided : decided(thread));
   // No run was noted, because the folder is under no git: only that the coder finished is known.
   if (!runs.length) {
-    return finished.some((at) => at > decided) ? { task: task.id, files: [], added: 0, removed: 0, unknown: true } : undefined;
+    return finished.some((at) => at > since()) ? { task: task.id, files: [], added: 0, removed: 0, unknown: true } : undefined;
   }
   const pending = runs.filter((run, index) => {
     // A run that was left open is over when a later one began or the agent is gone; the one that goes on is not judged yet.
     const over = run.to ?? (gone || index < runs.length - 1 ? run.from : 0);
-    return over > decided && (!run.after || run.files.length > 0);
+    return over > since(run.thread) && (!run.after || run.files.length > 0);
   });
   if (!pending.length) return undefined;
   const sum = (side: 0 | 1) => pending.reduce((total, run) => total + (run.lines?.[side] ?? 0), 0);

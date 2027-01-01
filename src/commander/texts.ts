@@ -140,7 +140,7 @@ export function namedFiles(files: string[]): { plain: string[]; more: number } {
 // TEST:extension.test.ts[reuse]
 export const REUSE = [
   "Take one of them when this work goes on with the same matter as its goal: with agent_send, or with agent_reopen when it is closed.",
-  "When a thread stands beside it, name that: without it the instruction goes to another goal.",
+  "When a thread stands beside it, name that: without it the instruction goes to another goal or to none.",
   'While its cache is "probably there", work on the same code is reason enough.',
   "When the cache is gone, its whole conversation (contextTokens) is paid for at the full price once more: then take it for the same matter only, and not for a small piece of work when contextTokens is above 200000.",
   "Otherwise call agent_start again and say in fresh why.",
@@ -226,10 +226,11 @@ export function elsewhereText(elsewhere: NonNullable<Undecided["elsewhere"]>): s
  */
 // TEST:extension.test.ts[tell]
 export function toDecideText(change: Undecided): string {
-  const { task, rejectedBy, checkedBy, askIn, elsewhere } = change;
+  const { task, rejectedBy, checkedBy, askIn, elsewhere, skipOnly } = change;
   const where = askIn ? ` with thread "${askIn}"` : "";
   const others = elsewhere
-    ? ` It includes work for other threads: ${elsewhereText(elsewhere)}. A check or review_skip covers that as well, so name it in the instruction to the debugger.`
+    ? ` It includes work for other threads: ${elsewhereText(elsewhere)}. ` +
+      (skipOnly ? "Only review_skip covers that as well." : "A check or review_skip covers that as well, so name it in the instruction to the debugger.")
     : "";
   const changed = `${changedText(change)}${others}`;
   // Checking every repair again took as long as the work itself, so the usual way is named first.

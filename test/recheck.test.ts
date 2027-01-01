@@ -25,6 +25,19 @@ test("finding: stands until a debugger passes the work, or the check was left ou
   const inThread = said("d1", "rejected", 10, "t1");
   assert.equal(by([inThread], undefined, [], ["t2"]), undefined);
   assert.equal(by([inThread, said("d2", "done", 20, "t2")], undefined, [], ["t2", "t1"]), "d1");
+  // What is said or done without a thread settles nothing in one, and a later finding without one does not hide the first.
+  const none = said("d2", "rejected", 20);
+  assert.equal(by([inThread, said("d1", "done", 30)], undefined, [], ["t1"]), "d1");
+  assert.equal(by([inThread, none], undefined, [], ["t1"]), "d1");
+  assert.equal(by([inThread, none, said("d2", "done", 30)], undefined, [], ["t1"]), "d1");
+  assert.equal(by([inThread, none]), "d2");
+  assert.equal(by([inThread]), undefined, "a check without a thread is about nothing in t1");
+  assert.equal(by([none], undefined, [], ["t1"]), "d2");
+  assert.equal(by([none, said("d2", "done", 30, "t1")], undefined, [], []), undefined);
+  const orders = [{ ...order(1), thread: "t1" }, { ...order(25), thread: "t1" }];
+  assert.equal(by([inThread], 20, orders, ["t1"]), undefined);
+  assert.equal(by([inThread], 20, [orders[0]!, order(25)], ["t1"]), "d1", "it did not go on there");
+  assert.equal(by([inThread], 20, [order(1), orders[1]!], ["t1"]), "d1", "the check was not left out there");
 });
 
 test("finding: a report knows its instruction and its thread", () => {
@@ -68,4 +81,7 @@ test("repair: waits until somebody looks at it", () => {
   assert.equal(repairOf([found, said("d1", "done", 30)], [repaired], []), undefined, "it looked again");
   assert.equal(repairOf([found, said("d1", "rejected", 30)], [repaired], []), undefined);
   assert.equal(repairOf([{ ...found, thread: "t1" }], [{ ...repaired, thread: "t2" }], []), undefined, "another matter");
+  const inThread = { ...found, thread: "t1" };
+  assert.equal(repairOf([inThread], [repaired], []), undefined, "nobody said that this was the repair");
+  assert.equal(repairOf([inThread], [{ ...repaired, thread: "t1" }], [said("d2", "done", 30)]), "waiting", "nor that this was the check");
 });

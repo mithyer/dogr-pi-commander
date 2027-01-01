@@ -577,10 +577,10 @@ export class Threads {
       return undefined;
     }
     // Work is checked in its own thread, also when that is over by now.
-    if (checked) return open.length ? checked.thread : undefined;
-    // So is a repair by the one who found the problems, and a further change by who was started for that work. While another thread is open
-    // that one has to be named: an instruction about something else would settle what waits there.
-    if (finding && (named ?? (open.length ? undefined : present)) === finding) return finding;
+    if (checked) return checked.thread;
+    // So is a repair by the one who found the problems, and a further change by who was started for that work, but only when that thread is
+    // named: an instruction about something else would settle what waits there.
+    if (finding && named === finding) return finding;
     if (named !== undefined) {
       const thread = this.#known(named);
       if (thread.state === "parked") throw new Error(`${named} is parked. Open it first: goal_status, state "active", thread "${named}".`);

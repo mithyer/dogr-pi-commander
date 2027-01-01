@@ -10,7 +10,7 @@ import { type Near, around } from "../neighbors.ts";
 import { type VERBS, changeButtons } from "../unattended.ts";
 import { ALL_ROUNDS, modelsSet, readSettings, troubleOf, WRITING } from "../roles.ts";
 import type { SpaceScope } from "../scope.ts";
-import { nameThreads } from "../threads.ts";
+import { NONE, nameThreads } from "../threads.ts";
 import { Uncommitted } from "../uncommitted.ts";
 import { oneLine } from "../world.ts";
 import { listed, sentence } from "./texts.ts";
@@ -73,45 +73,14 @@ export function keepRules(context: Context, models: Models, messages: Messages) 
    */
   // TEST:extension.test.ts[finder]
   const onlyFinder = (parts: Parts, ctx: ExtensionContext, id: string, thread: string | undefined, by: { reason?: string } | AgentFacts): string | undefined => {
-    const held = parts.crew.finders(id, thread, "task" in by ? by.task : undefined).flatMap((found) => heldBy(parts, ctx, id, thread, by, found) ?? []);
-    // One that no reason clears comes first, or a new debugger would be promised in vain.
-    return (held.find(({ firm }) => firm) ?? held[0])?.says;
-  };
-
-  /**
-   * Tells whether one finding keeps a debugger from a check, see {@link onlyFinder}.
-   *
-   * @param parts - the agents and the threads
-   * @param ctx - the context of the call
-   * @param id - the id of the task whose work is to be checked
-   * @param thread - the thread of the check, if any
-   * @param by - the reason for a new debugger, if one was given, or the agent that is to go on
-   * @param found - the finding
-   * @returns what the commander is told, and in `firm` whether a reason changes nothing about it; nothing when the finding holds nobody back
-   */
-  // TEST:extension.test.ts[finder]
-  const heldBy = (
-    { crew, threads }: Parts, ctx: ExtensionContext, id: string, thread: string | undefined, by: { reason?: string } | AgentFacts, found: ReturnType<Crew["finders"]>[number],
-  ): { says: string; firm: boolean } | undefined => {
+    const { crew, threads } = parts;
     const other = "task" in by ? by : undefined;
-    /** Whether the check has no thread and would pass what was found in one where the other agent is not. */
-    const astray = thread === undefined && found.thread !== undefined && found.thread !== other?.thread;
+    const found = crew.finder(id, thread);
     // One at work is only told something, and what a debugger changed itself has to be put right by it.
-    const own =
-      other &&
-      (other.task === found.agent.task || other.state === "working" || (!astray && crew.unchecked(other.folder).some((change) => change.task === other.task)));
-    if (own) return undefined;
+    const own = other && (other.task === found?.agent.task || other.state === "working" || crew.unchecked(other.folder).some((change) => change.task === other.task));
+    if (!found || own) return undefined;
     const { agent } = found;
     const { task, state } = agent;
-    /** Says how other work gets done: the change of the author that waits in another thread, which may be over, and anything else. */
-    const elsewhere = (who: AgentFacts, author?: AgentFacts, its?: string): string => {
-      const waits = author?.thread && author.thread !== its && who.state !== "working" && crew.undecided(id) ? author.thread : undefined;
-      const call = who.state === "gone" ? "agent_reopen" : "agent_send";
-      const change = waits ? ` The change of ${id} in ${waits} is checked by ${who.task}: ${call} with thread "${waits}".` : "";
-      // A new check goes to the thread of the work by itself, as soon as any goal is open.
-      const more = !threads.open.length ? " For other work open a new goal first (goal_status)." : other ? " For other work name its goal in thread." : "";
-      return `${change}${more}`;
-    };
     /** Whether a model is left that it could be opened with. */
     const runs = () => {
       const others = othersFor(crew, ctx, agent, true);
@@ -121,14 +90,12 @@ export function keepRules(context: Context, models: Models, messages: Messages) 
       found.cannot ??
       (kept.has(task) ? `The user did not let you use ${task}.` : state === "gone" && !runs() ? `pi has no login any more for the models of ${task}.` : undefined);
     const rule = `${task} found problems in the work of ${id}, and only the one who found them looks at the repair.`;
-    if (cannot) return "task" in by || by.reason?.trim() ? undefined : { says: `${rule} ${cannot} So a new one may do it: call agent_start again and say in fresh why.`, firm: false };
-    // Without it the instruction would go to the open one.
+    if (cannot) return "task" in by || by.reason?.trim() ? undefined : `${rule} ${cannot} So a new one may do it: call agent_start again and say in fresh why.`;
+    // Without it the instruction would go to the open one, or to none, and would not count as a check of this.
     const where = found.thread && !threads.isOnly(found.thread) ? ` and thread "${found.thread}"` : "";
     const way = state === "gone" ? `Open ${task} again with agent_reopen${where}` : state === "working" ? `${task} is working: wait for its report, or tell it with agent_send` : `Ask ${task} with agent_send${where}`;
-    const author = agentOf(crew, id);
-    const skip = author?.role === "coder" ? " When the repair is small, leave the second check out (review_skip)." : "";
-    const none = astray ? ` Without a thread this would count as that check.${elsewhere(other ?? agent, author, found.thread)}` : "";
-    return { says: `${rule} ${way}.${skip}${none}${other ? "" : ` A reason in fresh changes nothing as long as ${task} can do it.`}`, firm: true };
+    const skip = agentOf(crew, id)?.role === "coder" ? " When the repair is small, leave the second check out (review_skip)." : "";
+    return `${rule} ${way}.${skip}${other ? "" : ` A reason in fresh changes nothing as long as ${task} can do it.`}`;
   };
 
   /**
@@ -436,18 +403,20 @@ export function keepRules(context: Context, models: Models, messages: Messages) 
    * @param to - the thread of the instruction, if any
    * @param named - the parameter `thread` of the call. Without it an agent leaves its thread for none only when no thread is open, and
    *   then there is nothing to keep apart but a check that waits
-   * @throws Error while it works, while a change or a question of it waits in a thread that is not over, and when an instruction without
-   *   a thread would count as a check of work that waits for one
+   * @throws Error while it works, while a change or a question of it waits in a thread that is not over, and when the work that it was
+   *   started for waits for a check: an instruction without a thread would not count as one. Once that thread is over, `none` says that
+   *   this is known
    */
   // TEST:extension.test.ts[threads: another thread, threads: what waits]
   const mayGoTo = ({ crew, threads }: Parts, id: string, to: string | undefined, named: string | undefined): void => {
     const { agent, undecided, unchecked, report, earlier } = crew.report(id);
     const from = agent.thread;
-    // Without a thread an instruction to a debugger counts as a check of the work it was started for, wherever the debugger itself is now.
+    // An instruction without a thread does not count as a check of work that was done for one, so the commander would wait for it in vain.
     const author = to === undefined ? agentOf(crew, agent.checks) : undefined;
     const its = threads.find(author?.thread);
-    if (author && its && !its.ended && crew.undecided(author.task)) {
-      throw new Error(`A change of ${author.task} still waits for a check, and this would count as one. Name its thread, "${its.id}", or take another agent.`);
+    if (author && its && (!its.ended || named === undefined) && crew.undecided(author.task)) {
+      const way = its.state === "done" ? `Name it for that, or say "${NONE}" for anything else` : its.ended ? `It is ${its.state}, so say "${NONE}"` : "Name it";
+      throw new Error(`A change of ${author.task} still waits for a check, and this would count as one only for its thread, ${its.id}. ${way}, or take another agent.`);
     }
     if (to === undefined && named === undefined) return;
     if (!from || from === to) return;

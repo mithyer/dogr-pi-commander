@@ -224,7 +224,7 @@ export function readingTools(context: Context, tooling: Tooling, rules: Rules): 
       "one waits, only that and how the agent is now come back, because the rest is from before; `whole` brings everything. " +
       "`unchecked`, `discarded` and `touched` are what the program saw of the files: changes of a debugger that nobody checked, a " +
       "reviewer that wrote, and checks of a debugger that a coder changed. `undecided` is a change of a coder that you have not decided " +
-      "about: have it checked, or say with review_skip why not; `rejectedBy` names the debugger that rejected the work before it, and `elsewhere` the part done for other threads, which the check or the skip covers as well. `wrote` is what a planner changed with calls that were allowed. `passed` are calls that ran without asking you, because the user " +
+      "about: have it checked, or say with review_skip why not; `rejectedBy` names the debugger that rejected the work before it, and `elsewhere` the part done for other threads, which the check or the skip covers as well, with `skipOnly` only the skip. `wrote` is what a planner changed with calls that were allowed. `passed` are calls that ran without asking you, because the user " +
       "switched that on, and `passedBefore` counts older ones: data as well. `kept` is what a folder held before a call " +
       "that threw something away: its files are in `tree` (`git restore --source=<tree> -- <file>` brings one back), and `refs` names the " +
       "branches, tags and stashes that changed with the commit they had. `shared` says that another commander has agents in the same checkout: " +

@@ -254,7 +254,7 @@ test("which: each line of the rule", (t) => {
   assert.equal(which({ role: "debugger", checked: c1 }), "t1", "work is checked in its own thread");
   assert.equal(which({ present: "t1" }), "t2");
   assert.equal(which({ present: "t1", working: true }), "t1", "a word to an agent at work stays in its run");
-  // What a debugger still has to look at there has to be named while another one is open.
+  // What a debugger still has to look at there has to be named, whether or not another one is open.
   const back = { role: "debugger", present: "t1", finding: "t1" } as const;
   assert.equal(which(back), "t2");
   assert.equal(which({ ...back, named: "t1" }), "t1");
@@ -264,10 +264,13 @@ test("which: each line of the rule", (t) => {
   assert.throws(() => which(back), /2 threads are open.*still is in t1/);
   threads.close("done", "t3");
   threads.close("parked", "t2");
-  assert.equal(which(back), "t1");
+  assert.equal(which(back), undefined, "an instruction about something else would settle what waits there");
+  assert.equal(which({ ...back, named: "t1" }), "t1");
+  assert.equal(which({ ...back, named: "none" }), undefined);
   assert.throws(() => which({ named: "t2" }), /t2 is parked. Open it first/);
   assert.equal(which({ present: "t2" }), undefined);
-  assert.equal(which({ role: "debugger", checked: c1 }), undefined);
+  assert.equal(which({ role: "debugger", checked: c1 }), "t1", "also with none open");
+  assert.equal(which({ role: "debugger", checked: { task: "c2", thread: "t2" } }), "t2", "also when it is parked");
 });
 
 test("locks: a claim that is taken back leaves what was there, a parked thread keeps its locks and waits for nothing, and the end gives all back", (t) => {

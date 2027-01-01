@@ -1,7 +1,7 @@
 // Only the debugger that found problems may look at their repair: a new one would check everything again and find other things. Who that is,
 // whether it can still do it, and whether a repair waits for it is read here from the logs. Pure functions; nothing is written.
 
-import { sharesThread } from "./review.ts";
+import { covers } from "./review.ts";
 import type { Note, Order, Report, Task } from "./tasks.ts";
 
 /** How often in a row an agent has to fail before somebody else may do its work. */
@@ -60,24 +60,43 @@ export function skipsOf({ skipped, skips }: Pick<Task, "skipped" | "skips">, ord
 const judges = ({ outcome }: Said): boolean => outcome === "done" || outcome === "rejected";
 
 /**
- * Finds the rejection that still stands for some work, so that only the debugger that wrote it may look again. It is over once a debugger
- * passed the work, or when the commander left the second check out and gave the author something further to do, both in the thread of the
- * rejection.
+ * Lists the rejections of some work that still stand. Each is settled for itself and in its own thread: once a debugger passed the work
+ * there, or when the commander left the second check out and gave the author something further to do there. What was said or done without a
+ * thread settles only what was found without one.
  *
- * @param author - when the commander last left the check of the author's work out, if it did
+ * @param author - when the commander left the check of the author's work out, if it did
  * @param orders - the orders of the author
  * @param checks - the reports of all debuggers that check this author
- * @param threads - the threads the check may be about. What was found in another one is another matter; empty when there is none
+ * @returns the rejections, the oldest first
+ */
+// TEST:recheck.test.ts[finding]
+export function standing(author: Pick<Task, "skipped" | "skips">, orders: Order[], checks: Said[]): Said[] {
+  const judged = checks.filter(judges).sort((a, b) => a.at - b.at);
+  const skips = skipsOf(author, orders);
+  return judged.filter(({ outcome, at, thread }, index) => {
+    if (outcome !== "rejected") return false;
+    const passed = judged.slice(index + 1).some((later) => later.outcome === "done" && covers(later.thread, thread));
+    const wentOn = (since: number) => orders.some((order) => order.kind === "instruction" && (order.at ?? 0) > since && covers(order.thread, thread));
+    return !passed && !skips.some((skip) => skip.at > at && covers(skip.thread, thread) && wentOn(skip.at));
+  });
+}
+
+/**
+ * Finds the rejection for which only the debugger that wrote it may look at some work again: the last one that stands, see {@link standing}.
+ *
+ * @param author - when the commander left the check of the author's work out, if it did
+ * @param orders - the orders of the author
+ * @param checks - the reports of all debuggers that check this author
+ * @param threads - the threads the check is for. What was found in another one is another matter, and what was found in none counts after
+ *   what was found there. Empty when the check is for none: it settles nothing in a thread, so only what was found in none counts
  * @returns the rejection, or nothing
  */
 // TEST:recheck.test.ts[finding]
 export function findingOf(author: Pick<Task, "skipped" | "skips">, orders: Order[], checks: Said[], threads: string[]): Said | undefined {
-  for (const thread of threads.length ? threads : [undefined]) {
-    const last = checks.filter((each) => judges(each) && sharesThread(each, thread)).sort((a, b) => a.at - b.at).at(-1);
-    if (last?.outcome !== "rejected") continue;
-    const skip = skipsOf(author, orders).find((each) => each.at > last.at && sharesThread(each, last.thread));
-    const wentOn = skip && orders.some(({ kind, at = 0, thread: its }) => kind === "instruction" && at > skip.at && sharesThread({ thread: its }, last.thread));
-    if (!wentOn) return last;
+  const found = standing(author, orders, checks);
+  for (const thread of [...threads, undefined]) {
+    const last = found.findLast((each) => each.thread === thread);
+    if (last) return last;
   }
   return undefined;
 }
@@ -127,15 +146,15 @@ export function keepsFailing(notes: Note[], orders: Order[], gone: boolean): boo
  * @param others - the reports of the other debuggers of that work
  * @returns `waiting` when the author reported the repair as done and nobody looked at it, `passed` when another debugger passed it since,
  *   or nothing when it is not repaired, when another one rejected this very repair, or when the debugger's last report is no rejection.
- *   What another one says of later work changes nothing
+ *   What another one says of later work changes nothing, and neither does what anybody did or said in another thread or in none
  */
 // TEST:recheck.test.ts[repair]
 export function repairOf(own: Said[], author: Said[], others: Said[]): "waiting" | "passed" | undefined {
   const found = own.at(-1);
   if (found?.outcome !== "rejected") return undefined;
-  const [repaired, further] = author.filter(({ outcome, asked, thread }) => outcome === "done" && asked > found.at && sharesThread({ thread }, found.thread));
+  const [repaired, further] = author.filter(({ outcome, asked, thread }) => outcome === "done" && asked > found.at && covers(thread, found.thread));
   if (!repaired) return undefined;
-  const later = others.filter((each) => judges(each) && each.at > repaired.at && sharesThread(each, found.thread));
+  const later = others.filter((each) => judges(each) && each.at > repaired.at && covers(each.thread, found.thread));
   if (later.some(({ outcome }) => outcome === "done")) return "passed";
   return later.some(({ at }) => !further || at < further.at) ? undefined : "waiting";
 }

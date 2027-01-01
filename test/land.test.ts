@@ -522,6 +522,154 @@ test("one question: it shows who works there and the commits, and nothing lands 
   assert.equal(at(folder, "main"), tip);
 });
 
+/**
+ * Opens a space in which d1 judged the work of c1 in t1, and c1 then committed something further that nobody looked at.
+ *
+ * @param t - the test
+ * @param first - what d1 said
+ * @param further - whether c1 went on after that
+ * @returns the space with what the tests about checks need
+ */
+async function judged(t: TestContext, first: "done" | "rejected", further = true) {
+  const space = await landing(t);
+  const { call, start, goal, atHome, rests, ran, land, folder, user, asked, r, task } = space;
+  await goal("one");
+  await atHome("t1", "feat/one", "c1");
+  commit(folder, "one.txt");
+  await start("debugger", first === "done" ? "report" : "report rejected", { checks: "c1" });
+  await rests("d1");
+  if (further) {
+    await call("agent_send", { task: "c1", instruction: "report" });
+    await rests("c1", 2);
+    commit(folder, "two.txt");
+    ran("c1", folder, ["two.txt"], "done");
+  }
+  /** Makes sure that nobody decided about what waited: the further change, and the finding that only d1 may clear. */
+  const stays = async (when: string) => {
+    if (further) assert.match(await call("task_report", { task: "c1" }), /"undecided":\{"task":"c1","files":\["two\.txt"\]/, `${when}, the further change waits for a check`);
+    if (first === "rejected") {
+      const other = await start("debugger", "report", { checks: "c1", fresh: "made up" });
+      assert.match(other, /^Not started: d1 found problems in the work of c1/, `${when}, the finding of d1 stands`);
+    }
+  };
+  /**
+   * Gives d1 an instruction that does not say that it is a check, and lets it report `done` on the folder as it is. The call may also be
+   * refused, but only with words about the work in t1: no other error is taken for that.
+   */
+  const passes = async (tool: "agent_send" | "agent_reopen", more: object = {}) => {
+    const rested = () => task("d1").notes().filter((note) => note.kind === "rest").length;
+    const before = rested();
+    const answer = await call(tool, { task: "d1", instruction: "report", ...more }).catch((error: Error) => error.message);
+    if (!/^(Sent to|Opened debugger) d1/.test(answer)) return assert.match(answer, /\b(c1|t1)\b/, "it was refused for another reason");
+    await until(() => rested() > before);
+    ran("d1", folder, [], "done");
+  };
+  /** Closes d1 with a conversation, so that it can be opened again. The stand-in keeps none. */
+  const closes = async () => {
+    const session = join(r.dir, "d1.jsonl");
+    writeFileSync(session, "made-up");
+    task("d1").note({ ...task("d1").notes().findLast((note) => note.kind === "started")!, session });
+    await call("agent_stop", { task: "d1", how: "end", why });
+  };
+  /** Names the questions of a landing that the user says no to. Only "Landing" waits for the user, however long it takes. */
+  const landAsks = async (thread: string) => {
+    user.confirm = false;
+    asked.length = 0;
+    await land(thread);
+    return asked;
+  };
+  return { ...space, stays, passes, closes, landAsks };
+}
+
+for (const first of ["done", "rejected"] as const) {
+  for (const more of [{}, { thread: "none" }]) {
+    test(`no check: with no goal open, an instruction ${"thread" in more ? "outside of all" : "that names none"} settles nothing after d1 said ${first}`, async (t) => {
+      const { call, stays, passes, landAsks } = await judged(t, first);
+      await call("goal_status", { state: "done", thread: "t1" });
+      await stays("before");
+      await passes("agent_send", more);
+      await stays("after");
+      assert.deepEqual(await landAsks("t1"), ["Landing"]);
+    });
+  }
+
+  test(`no check: a debugger that is named for finding a cause does not pass the work it once checked, after it said ${first}`, async (t) => {
+    const { start, rests, ran, folder, stays, passes, landAsks } = await judged(t, first);
+    await stays("before");
+    // Without `checks` this is no check. Taken at its word when it names d1 for it, else a new one does it.
+    if (/"task":"d1"/.test(await start("debugger", "report"))) {
+      await passes("agent_send");
+    } else {
+      await rests("d2");
+      ran("d2", folder, [], "done");
+    }
+    await stays("after");
+    assert.deepEqual(await landAsks("t1"), ["Landing"]);
+  });
+}
+
+test("no check: a debugger that is opened again with no goal open, without naming one, settles nothing", async (t) => {
+  const { call, stays, passes, closes, landAsks } = await judged(t, "rejected");
+  await call("goal_status", { state: "done", thread: "t1" });
+  await closes();
+  await passes("agent_reopen");
+  await stays("after");
+  assert.deepEqual(await landAsks("t1"), ["Landing"]);
+});
+
+for (const more of [{}, { thread: "none" }]) {
+  test(`no check: with its goal parked, d1 does not clear its own finding by an instruction ${"thread" in more ? "outside of all" : "that names none"}`, async (t) => {
+    const { call, stays, passes, landAsks } = await judged(t, "rejected", false);
+    await call("goal_status", { state: "parked", thread: "t1" });
+    await stays("before");
+    await passes("agent_send", more);
+    await stays("after");
+    await call("goal_status", { state: "active", thread: "t1" });
+    assert.deepEqual(await landAsks("t1"), ["Landing"]);
+  });
+}
+
+test("no check: what the commander left unchecked after a finding is not passed by an instruction that names no goal", async (t) => {
+  const { call, passes, landAsks } = await judged(t, "rejected");
+  await call("review_skip", { task: "c1", reason: "made up" });
+  await call("goal_status", { state: "done", thread: "t1" });
+  await passes("agent_send");
+  assert.deepEqual(await landAsks("t1"), ["Landing"]);
+});
+
+test("no check: a debugger that goes on in another goal does not pass the work of somebody it never checked", async (t) => {
+  const { call, start, goal, rests, ran, folder, passes, landAsks } = await judged(t, "done", false);
+  await call("goal_status", { state: "done", thread: "t1" });
+  await goal("two");
+  await call("branch_add", { branch: "feat/two", why });
+  await start("coder", "report", { thread: "t2", fresh: "made up" });
+  await rests("c2");
+  commit(folder, "other.txt");
+  ran("c2", folder, ["other.txt"], "done");
+  await passes("agent_send");
+  assert.match(await call("task_report", { task: "c2" }), /"undecided":\{"task":"c2","files":\["other\.txt"\]/);
+  assert.deepEqual(await landAsks("t2"), ["Landing"]);
+});
+
+test("no check: a debugger that looks at another debugger does not pass the work", async (t) => {
+  const { start, rests, ran, folder, stays, landAsks } = await judged(t, "done");
+  assert.match(await start("debugger", "report", { checks: "d1" }), /^Started debugger d2/);
+  await rests("d2");
+  ran("d2", folder, [], "done");
+  await stays("after");
+  assert.deepEqual(await landAsks("t1"), ["Landing"]);
+});
+
+test("passed: a check that names a goal that is over counts for that goal", async (t) => {
+  const { call, start, rests, ran, folder, texts, landAsks } = await judged(t, "done");
+  await call("goal_status", { state: "done", thread: "t1" });
+  assert.match(await start("debugger", "report", { checks: "c1", thread: "t1", fresh: "made up" }), /^Started debugger d2/);
+  await rests("d2");
+  ran("d2", folder, [], "done");
+  assert.deepEqual(await landAsks("t1"), ["Landing, passed by a debugger"]);
+  assert.match(texts.at(-1)!, /The debugger d2 passed exactly this\./);
+});
+
 test("taken over: a thread that goes on with a branch another one landed has not landed anything by that", async (t) => {
   const { call, folder, goal, land, inTree, start, rests } = await landing(t);
   await goal("one");

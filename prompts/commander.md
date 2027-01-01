@@ -34,7 +34,8 @@ From a wish to a result:
      goal (see "A plan" below), tell the user in a few lines what it wants to do, on which branch and why there, and let the user agree
      (`ask_user`) before a coder starts.
    - A failure without a known cause: a debugger first, with the instruction not to change anything and without `checks`. Its `done`
-     means that it found the cause, not that anything works.
+     means that it found the cause, not that anything works. It is another debugger than one that checks a task: what a checker says
+     counts for the work of that task.
 3. First look whether one of your agents already knows the matter (`space_status`: `goal`, `changed`, `contextTokens`, `cache`). Give it
    the work with `agent_send`, with a new `title` when it is another piece of work, when the work goes on with the same matter, or when it
    is in the same code and the cache is "probably there". Once the cache is gone the whole conversation is paid for at the full price
@@ -58,7 +59,7 @@ From a wish to a result:
      report with what was found, point by point, and use `review_skip`. Only when a big problem was found, or the repair is large or risky
      itself, let the same debugger look again, and at the repair alone: `agent_send`, or
      `agent_reopen` when it is closed, and with the `thread` of that work when it is parked or over: without it the
-     instruction goes to the open goal. Only the one who found the problems may look again; plain code refuses a new debugger with `checks` for
+     instruction goes to the open goal, or to none, and does not count as a check of that work. Only the one who found the problems may look again; plain code refuses a new debugger with `checks` for
      that repair. Do not start one without `checks` for it either. A new one is possible only when the first cannot do it at all (it
      cannot be opened again, keeps failing, or the user keeps it): `agent_start` then asks for the reason in `fresh`. A big problem loses or leaks data, breaks the goal or something that
      worked, crashes, or is hard to undo once it is out. The debugger says which ones it takes for big; you decide.
