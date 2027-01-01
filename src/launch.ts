@@ -35,6 +35,9 @@ export const CRASHED_VAR = "DOGR_COMMANDER_CRASHED";
 /** The command of our extension that stops the commander and all of its agents. Only the window sends it. */
 export const STOP_ALL = "dgrm-stop-all";
 
+/** Stands behind that command when only the run of the commander is stopped and what the user agreed to is taken back. */
+export const STOP_RUN = "run";
+
 /** The options of pi that a person may add, and whether a value follows. */
 const ALLOWED = new Map([
   ["--provider", true],

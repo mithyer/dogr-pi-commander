@@ -17,7 +17,7 @@ import { FollowUp, MAX_WAKE_MINUTES, MAX_WAKE_STREAK, MIN_WAKE_MINUTES, formatTi
 import { type OpenQuestion, Reminders } from "../src/reminders.ts";
 import type { Undecided } from "../src/review.ts";
 import { overlap, within } from "../src/guard.ts";
-import { CRASHED_VAR, RENEWED_VAR, STOP_ALL, takeOver } from "../src/launch.ts";
+import { CRASHED_VAR, RENEWED_VAR, STOP_ALL, STOP_RUN, takeOver } from "../src/launch.ts";
 import {
   type Holder, type KnownLock, type Looker, NO_LOCK, type ReleaseNames, Taken, addLock, circleOf, claim, describeHolder, holdersOf, isNamed, knownLocks, noteRoot, ownLocks, projectLock,
   projectOf, readLocks, releaseLock, releaseNames, releaseOf, showLocks, takenFrom, waitersFor,
@@ -138,6 +138,20 @@ const NOTE = "[note of dgrm, not a message of the user] ";
 
 /** Stands before notes that are told once more. */
 const AGAIN = "Said again, because dgrm ended before it was sure that you got this; look with space_status whether it still holds: ";
+
+/** An answer that came after its call had ended and that the model was not told of yet. */
+interface Untold {
+  /** The call that asked, as in `Matter`. */
+  call: string;
+  /** Whether it is a yes. */
+  yes: boolean;
+  /** What the model is to be told. */
+  said: string;
+  /** Tells whether its thread is over or parked, so that nobody needs it. */
+  over: () => boolean;
+  /** Takes away the note that it could be lost. */
+  drop: () => void;
+}
 
 /** How the calls begin that stand for the question after too many failures. All tools that set an agent to work share it. */
 const FAILURES = "failures ";
@@ -635,6 +649,25 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
   const reminders = new Reminders();
   /** The questions that do not hold up the work, and what the user agreed to there. */
   const questions = new OpenQuestions(askWait);
+  /** The answers that wait until the model is at rest, the oldest first. */
+  let untold: Untold[] = [];
+  /** How often the user stopped the work or left the conversation. An answer from before that is told to nobody. */
+  let stops = 0;
+
+  /** Forgets answers that the model was not told of, with their notes; tells whether there were any. */
+  const forgetAnswers = (fits: (each: Untold) => boolean): boolean => {
+    const gone = untold.filter(fits);
+    untold = untold.filter((each) => !gone.includes(each));
+    for (const { drop } of gone) drop();
+    return gone.length > 0;
+  };
+
+  /** Ends a call as `OpenQuestions.done` does. To tell the model of an answer to it would be wrong from now on. */
+  // TEST:git.test.ts[busy]
+  const useUp = (call: string): boolean => {
+    forgetAnswers((each) => each.call === call);
+    return questions.done(call);
+  };
   /** The tasks of other commanders beside which the user let this one work, by `Neighbor.key`. Only in memory: a new one asks again. */
   const beside = new Set<string>();
 
@@ -816,14 +849,14 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     const { work, task, all, many } = since(userSpoke);
     if (!many) {
       // Whatever was asked about this is settled.
-      for (const which of ["", about ?? ""]) questions.done(`${FAILURES}${which}`);
+      for (const which of ["", about ?? ""]) useUp(`${FAILURES}${which}`);
       return () => {};
     }
     const call = `${FAILURES}${work < rounds ? "" : task}`;
     const agreed = questions.agreedTo(call);
     if (agreed !== undefined) {
       // It is for this call, whatever comes of it, as a yes that comes at once.
-      questions.done(call);
+      useUp(call);
       if (agreed >= userSpoke && !since(agreed).many) return () => void (userSpoke = Math.max(userSpoke, agreed));
       // The user has written since, or there were as many again. That yes was about others.
     }
@@ -831,7 +864,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     const goal = `let the agents go on although ${failed}`;
     if (!(await askBeside(parts, ctx, "failures", `${purpose}\n\n${failed}. Let the agents go on?`, { call, again, step: "failures", goal, facts: failed, ...(thread ? { thread, bound: work >= rounds } : {}) }))) return undefined;
     // This call goes on with it at once. When it fails, the user is asked again.
-    questions.done(call);
+    useUp(call);
     const at = Date.now();
     return () => void (userSpoke = Math.max(userSpoke, at));
   };
@@ -1530,6 +1563,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     const again = `call ${named} again`;
     const [only, ...more] = threads.open;
     const thread = matter.thread ?? (more.length ? undefined : only?.id);
+    const round = stops;
     /** Stands in a file as long as an answer could still be lost together with this program. */
     const lost = `A question to the user was closed together with dgrm, and with it an answer that may have come: ${goal}? When that is still wanted, ${again} ${same}, and the user is asked anew.`;
     return questions.ask(ctx, kind, question, {
@@ -1538,16 +1572,43 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       open:
         `The user is asked whether to ${goal} and has not answered yet, so nothing was done. The question stays open in their window and holds up nothing else. ` +
         `Go on with other work, and do not ${again} before you are woken with the answer. With nothing else to do, end your turn.`,
-      left: () => undelivered.keep({ text: lost, wake: true }),
+      left: () => {
+        // The model made the call in the run in which the earlier answer came, and the user is asked anew.
+        forgetAnswers(({ call }) => call === matter.call);
+        undelivered.keep({ text: lost, wake: true });
+      },
       dropped: () => undelivered.drop(lost),
       answered: (yes) => {
-        reminders.busy();
+        // Everything was stopped at the same moment.
+        if (round !== stops) return undelivered.drop(lost);
         const said = yes
           ? `The question whether to ${goal} was answered with yes. Nothing is done yet: ${again} ${same}. It checks everything once more, and when something changed since, the user is asked again.`
           : `The user said no to this: ${goal}. Nothing was done. Do not ask the same again by yourself; ask how to go on, or go on with other work.`;
-        bring(ctx, true, `${NOTE}${said}`, () => undelivered.drop(lost));
+        const over = () => matter.bound === true && threads.find(matter.thread!)?.state !== "open";
+        untold.push({ call: matter.call, yes, said, over, drop: () => undelivered.drop(lost) });
+        tellAnswers(ctx);
       },
     });
+  };
+
+  /**
+   * Tells the model what the user answered, all of it at once, as soon as the model is at rest. In the queue of pi an answer would stay
+   * behind when the user interrupts the run: no turn would come of it, and it would stand after the next words of the user.
+   *
+   * @param ctx - whether the model works
+   * @returns whether a turn starts with it
+   */
+  // TEST:open-questions.test.ts[busy], git.test.ts[busy]
+  const tellAnswers = (ctx: ExtensionContext): boolean => {
+    if (!untold.length || !ctx.isIdle()) return false;
+    forgetAnswers(({ over }) => over());
+    const told = untold.splice(0);
+    if (!told.length) return false;
+    reminders.busy();
+    bring(ctx, true, `${NOTE}${told.map(({ said }) => said).join("\n\n")}`, () => {
+      for (const { drop } of told) drop();
+    });
+    return true;
   };
 
   /** Opens the space and makes sure that the start command claimed it for this very pi. */
@@ -1926,6 +1987,8 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
           name = found;
           nameSpace(process.env, scope.key, found);
         } else {
+          // Not every work of pi ends with a run, such as shortening the conversation.
+          tellAnswers(ctx);
           look(name, all, ctx, !reminders.halted);
         }
         trouble = "";
@@ -1945,12 +2008,20 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
   });
 
   // The window sends this when the user confirmed `/stop`. A text of the user never runs it: the window puts a space before a slash.
-  // TEST:extension.test.ts[stop all]
+  // TEST:extension.test.ts[stop all], open-questions.test.ts[busy], git.test.ts[busy]
   pi.registerCommand(STOP_ALL, {
     description: "Interrupts the commander and all of its agents",
-    handler: async (_args, ctx) => {
+    handler: async (args, ctx) => {
+      // Before the run ends, or its end would tell the model of them and start it again.
+      stops++;
+      forgetAnswers(() => true);
+      const unused = questions.clear();
+      if (args.trim() === STOP_RUN) {
+        if (unused) ctx.ui.notify("What you agreed to and was not done yet is taken back.", "info");
+        ctx.abort();
+        return;
+      }
       reminders.stop();
-      questions.clear();
       // First the commander, so that it cannot start another agent behind this.
       ctx.abort();
       await ctx.waitForIdle();
@@ -1971,7 +2042,13 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
   pi.on("session_shutdown", async (event) => {
     clearInterval(timer);
     // Another conversation knows nothing of them. When the program closes, its next start tells that they are gone.
-    questions.clear(event.reason === "quit" || event.reason === "reload");
+    const closes = event.reason === "quit" || event.reason === "reload";
+    if (!closes) {
+      stops++;
+      forgetAnswers(() => true);
+    }
+    untold = [];
+    questions.clear(closes);
   });
 
   pi.on("input", async (event) => {
@@ -1982,7 +2059,8 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     userSpoke = Date.now();
     hidden.clear();
     // The failures before this do not count any more, so nobody has to decide about them.
-    if (questions.doneAll(FAILURES)) pi.sendMessage({ customType: "commander-question-over", content: GOES_ON, display: false }, { triggerTurn: false });
+    const untoldYes = forgetAnswers(({ call, yes }) => yes && call.startsWith(FAILURES));
+    if (questions.doneAll(FAILURES) || untoldYes) pi.sendMessage({ customType: "commander-question-over", content: GOES_ON, display: false }, { triggerTurn: false });
     if (opened) {
       try {
         const { followup } = await opened;
@@ -2013,7 +2091,10 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     // In its own window pi throws its queue away when the user interrupts it; behind ours it keeps it for the next turn.
     // TEST:delivery.test.ts[own window]
     if (event.aborted && ctx.mode === "tui") for (const { content, done, details } of delivery.dropped()) bring(ctx, false, content, done, details && { ...details, wake: false });
-    if (!reminders.settled(event.aborted)) return;
+    const calm = reminders.settled(event.aborted);
+    // After a failure of the model the next one goes on first (`keepGoing`); the watch tells the answers once it is at rest.
+    if ((calm || event.aborted) && tellAnswers(ctx)) return;
+    if (!calm) return;
     if (reminders.any) {
       const { changes, questions } = reminders.take((await parts()).crew);
       if (changes.length || questions.length) {
@@ -2163,7 +2244,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
         // TEST:land.test.ts[gone], git.test.ts[gone], thread-locks.test.ts[a yes is gone]
         const over = (): string => {
           if (call === undefined) questions.forget(`${name} `);
-          return call && questions.done(call) ? CLOSED : "";
+          return call && useUp(call) ? CLOSED : "";
         };
         try {
           const said = await run(all, params, ctx, (of) => (call = of === undefined ? "" : `${name} ${of}`));

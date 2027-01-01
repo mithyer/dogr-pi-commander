@@ -5,6 +5,8 @@ import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { listed } from "../extensions/commander.ts";
+import { Undelivered } from "../src/delivery.ts";
+import { STOP_ALL, STOP_RUN } from "../src/launch.ts";
 import { answersLater, inSpace } from "./space.ts";
 import { repository, until } from "./fixture.ts";
 
@@ -187,7 +189,7 @@ test("tag: a new one stays here, and one that exists is not moved", async (t) =>
 async function later(t: TestContext) {
   const space = await withRemote(t, 20);
   const answer = answersLater(space);
-  return { ...space, yes: () => answer(true) };
+  return { ...space, yes: (heard?: boolean) => answer(true, heard) };
 }
 
 test("later: a commit takes what the user saw, and not what was written into the files while the question was open", async (t) => {
@@ -308,4 +310,59 @@ test("later: no reminder of a goal whose work waits for the user, also beside an
     assert.ok(sent.some((line) => /still open \("two"\)/.test(line)) && !sent.some((line) => /"one"/.test(line)), `${tool}: ${sent.join("|")}`);
     await handlers.get("session_shutdown")!({ reason: "new" });
   }
+});
+
+test("later, busy: an answer waits for the end of the run, and is not told when it is used up, asked anew or taken back by then", async (t) => {
+  const { call, git, folder, asked, yes, user, sent, handlers, commands, ctx, notified, r, scope } = await later(t);
+  const write = (file: string, text: string) => writeFileSync(join(folder, file), text);
+  const one = (file: string) => ({ files: [file], message: `feat: change ${file}`, why: "a rest" });
+  const notes = () => new Undelivered(r.env, scope.key).notes.length;
+  const told = () => sent.filter((line) => /was answered with yes/.test(line));
+  /** The run ends. */
+  const settled = async (aborted = false) => {
+    user.idle = true;
+    await handlers.get("agent_settled")!({ aborted }, ctx);
+  };
+  write("a.txt", "two\n");
+  write("b.txt", "b\n");
+  await call("git_commit", one("a.txt"));
+  user.idle = false;
+  await yes(false);
+  await call("git_commit", one("b.txt"));
+  await yes(false);
+  assert.deepEqual([told().length, notes()], [0, 2], "the model works");
+  await settled(true);
+  assert.equal(told().length, 1, "both start one turn");
+  assert.equal(told()[0]!.match(/was answered with yes/g)!.length, 2);
+
+  // The model makes one call before the run ends, and the other one is about something else by now.
+  sent.length = 0;
+  write("c.txt", "c\n");
+  write("d.txt", "d\n");
+  user.idle = false;
+  for (const file of ["c.txt", "d.txt"]) {
+    await call("git_commit", one(file));
+    await yes(false);
+  }
+  assert.match(await call("git_commit", one("c.txt")), /^Committed/);
+  write("d.txt", "other\n");
+  assert.match(await call("git_commit", one("d.txt")), /^The user is asked/);
+  await settled();
+  assert.deepEqual(told(), []);
+
+  // Taken back with the run alone, and then although no run is there.
+  const before = git("rev-parse", "HEAD");
+  const stop = () => commands.get(STOP_ALL).handler(STOP_RUN, { ...ctx, abort: () => {} });
+  user.idle = false;
+  await yes(false);
+  await stop();
+  await settled(true);
+  assert.deepEqual(told(), []);
+  assert.match(notified.at(-1)!, /is taken back/);
+  assert.match(await call("git_commit", one("d.txt")), /^The user is asked/);
+  await yes();
+  await stop();
+  const questions = asked.length;
+  assert.match(await call("git_commit", one("d.txt")), /^The user is asked/);
+  assert.deepEqual([asked.length, git("rev-parse", "HEAD")], [questions + 1, before]);
 });

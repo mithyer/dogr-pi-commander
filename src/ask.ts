@@ -359,11 +359,14 @@ export class OpenQuestions {
    * Takes back every question and every yes that is not used up: the user stopped the work or begins another conversation.
    *
    * @param closes - whether the commander closes, so that somebody has to hear of it later
+   * @returns whether a yes was not used up
    */
   // TEST:ask.test.ts[taken back]
-  clear(closes = false): void {
+  clear(closes = false): boolean {
+    const unused = this.#agreed.length > 0;
     this.#agreed = [];
     for (const one of [...this.#waiting]) this.#takeBack(one, !closes);
+    return unused;
   }
 
   /** Takes back what fits; tells whether a question was among it. */

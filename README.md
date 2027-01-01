@@ -90,7 +90,7 @@ A slash in the empty box lists the commands. They belong to the window: pi and t
 | `/compact` | Shortens the older part of the conversation, so that the model has room again. |
 | `/preset` | Switches this space to another preset of models. |
 | `/setting` | Opens the settings in a floating window: models, limits, plugins, permissions and about. Ctrl+O does the same. |
-| `/stop` | Interrupts the commander and all of its agents, and closes the questions that did not hold up the work. Nothing goes on until you write again. |
+| `/stop` | Interrupts the commander and all of its agents, closes the questions that did not hold up the work, and takes back what you agreed to there and was not done yet. Nothing goes on until you write again. |
 
 `/new`, `/resume` and `/stop` ask first when something is at work. A path such as `/tmp/log.txt` goes to the commander as text.
 

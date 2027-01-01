@@ -114,6 +114,11 @@ export interface ScreenActions {
   say(text: string, own?: string): void;
   /** Stops the run of the commander. */
   stop(): void;
+  /**
+   * Stops the run of the commander and takes back what the user agreed to beside the work, when they answered such a question since the
+   * last time. Returns whether it did; whether that was used up only our extension knows.
+   */
+  takeBack(): boolean;
   /** Stops the run of the commander and those of all its agents. */
   stopAll(): void;
   /** Starts a new conversation. */
@@ -1291,7 +1296,12 @@ export class Screen {
     }
     if (command === "stop") {
       const open = this.#talk.questions.filter(({ beside }) => beside !== undefined).map(({ title }) => `"${title}"`);
-      if (!working.length && !open.length) return busy ? this.#actions.stop() : this.#refuse("Nothing is at work.");
+      if (!working.length && !open.length) {
+        const stopped = this.#actions.takeBack();
+        if (!busy) this.#refuse("Nothing is at work.");
+        else if (!stopped) this.#actions.stop();
+        return;
+      }
       const all = [...(busy ? ["the commander"] : []), ...working].join(", ");
       const notes = [
         ...(all ? [`This interrupts ${all}. Changes that were made stay, and everyone can go on later.`] : []),

@@ -10,7 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { type ProgramStatus, type Terminal, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { readSettings } from "../src/roles.ts";
-import { STOP_ALL } from "../src/launch.ts";
+import { STOP_ALL, STOP_RUN } from "../src/launch.ts";
 import { type AskDocument, askFolder } from "../src/phone.ts";
 import { SettingsWindow } from "../src/ui/settings.ts";
 import { TaskFolder } from "../src/tasks.ts";
@@ -1584,6 +1584,25 @@ test("beside: /stop takes a question back even when no agent works", async (t) =
     }
     await until(() => ofType(told, "prompt").some((record) => record.message === `/${STOP_ALL}`), `/${STOP_ALL} is sent (${busy ? "busy" : "idle"})`);
     assert.deepEqual(answersOf(told), [], "taking back is not an answer");
+  }
+});
+
+test("beside: /stop takes back what was agreed to, also when nothing is open or at work", async (t) => {
+  for (const busy of [false, true]) {
+    const { terminal, told, write } = await besides(t);
+    await sleep(600);
+    terminal.press("\x1b[D");
+    terminal.press("\r");
+    await until(() => answersOf(told).length > 0, "it is agreed to");
+    if (busy) {
+      write("work");
+      await until(() => terminal.text.includes("Stop (Esc)"), "the commander works");
+    }
+    write("/stop");
+    const sent = () => ofType(told, "prompt").filter((record) => record.message === `/${STOP_ALL} ${STOP_RUN}`).length;
+    await until(() => sent() === 1, "the extension takes it back");
+    assert.equal(ofType(told, "abort").length, 0, "and stops the run itself");
+    assert.ok(!terminal.text.includes("Stop all work?"));
   }
 });
 

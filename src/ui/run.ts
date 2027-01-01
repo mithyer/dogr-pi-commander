@@ -6,7 +6,7 @@ import { StringDecoder } from "node:string_decoder";
 import { type Terminal, formatProgramResume, formatProgramResumeClear, takeProgramResumeToken } from "@earendil-works/pi-tui";
 import { findBridge } from "../antigravity.ts";
 import { conversationsOf, folderOf } from "../conversation.ts";
-import { NEWEST_PI, STOP_ALL } from "../launch.ts";
+import { NEWEST_PI, STOP_ALL, STOP_RUN } from "../launch.ts";
 import { AskFile, type Move } from "../phone.ts";
 import { installedPlugins, pluginsFor } from "../plugins.ts";
 import { answersText } from "../questions.ts";
@@ -265,6 +265,8 @@ export function runUi(
       child.stdin.end();
       setTimeout(() => child.kill(), END_WITHIN).unref();
     };
+    /** Whether a question beside the work was answered since everything was taken back the last time. */
+    let besideAnswered = false;
     /**
      * Answers a question and takes it off the window. `alone` tells how long it waited in seconds when the user did not answer it, and
      * `request` which request of a phone did.
@@ -275,6 +277,7 @@ export function runUi(
       const how = request !== undefined ? "phone" : alone === undefined ? "computer" : "alone";
       askFile?.ended(question, { how, button: at, ...(request === undefined ? {} : { request }) });
       send(choice.reply);
+      if (question.beside !== undefined) besideAnswered = true;
       talk.answered(question, choice.label, alone, request !== undefined);
       screen.update();
       tellStatus();
@@ -445,6 +448,15 @@ export function runUi(
         stop: () => {
           declineAll();
           send({ type: "abort" });
+        },
+        // TEST:ui.test.ts[beside]
+        takeBack: () => {
+          if (!besideAnswered) return false;
+          besideAnswered = false;
+          declineAll();
+          // The extension stops the run itself: only so what was answered is gone before the run ends.
+          send({ id: "stop", type: "prompt", message: `/${STOP_ALL} ${STOP_RUN}` });
+          return true;
         },
         // Our extension does it: it knows the agents, and it keeps their news from waking the commander again.
         stopAll: () => {
