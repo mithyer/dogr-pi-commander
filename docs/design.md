@@ -554,9 +554,9 @@ waited for one yes. Now such a question waits 30 seconds as before (`ASK_WAIT`),
 
 | Point | Rule |
 |---|---|
-| Which | A landing (`branch_land`), with the question before it about others who work in the folder of the base. Every other question holds the commander still as before. |
+| Which | A landing (`branch_land`), with the question before it about others who work in the folder of the base, a commit (`git_commit`) and a push (`git_push`). Every other question holds the commander still as before. |
 | A yes | Is a permission for the same call with the same facts, and the model is woken to make that call once more. The call does all of its checks again and finds the permission in place of asking. Nothing is ever done outside of a call. |
-| The facts | What the answer depends on, in full and not as it is shown: for a landing the repository, folder, both branches, both commits, where the base is checked out, what the last debugger said, and the kind of the question. With anything else the user is asked anew, and the older yes is gone for good, also when everything becomes as it was. The reason that the model gives is no fact. |
+| The facts | What the answer depends on, in full and not as it is shown: for a landing the repository, folder, both branches, both commits, where the base is checked out, what the last debugger said, and the kind of the question; for a commit the folder, the branch, the message, and for each file its content before and after; for a push the folder, the remote with its addresses, the name there, the object and the commits that go out. With anything else the user is asked anew, and the older yes is gone for good, also when everything becomes as it was. The reason that the model gives is no fact. |
 | Used up | When the call did what it was for, or found at the last moment that something changed. A call that asks twice keeps the first yes until then. |
 | A no | The model is told. It also takes back the yes to another question of the same call. |
 | In the window | Escape, Ctrl+C, Ctrl+G and a click beside it put it aside; only the button refuses. A button below the box brings it back. Put aside it does not count as `blocked`, and no time runs. A question that holds up the work is shown before it. |

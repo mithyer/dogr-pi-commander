@@ -7,7 +7,7 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { ASK_WAIT, type Named, OpenQuestions, StillOpen, askChoice, askYesNo } from "../src/ask.ts";
+import { ASK_WAIT, type Matter, type Named, OpenQuestions, StillOpen, askChoice, askYesNo } from "../src/ask.ts";
 import { keepCache, prepareRequests } from "../src/cache.ts";
 import { holdsSpace } from "../src/claim.ts";
 import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, usualAgentDir } from "../src/conversation.ts";
@@ -1459,26 +1459,26 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
    * @param ctx - the context of the call
    * @param kind - the kind of the question
    * @param question - the question, with what it is for
-   * @param about - `tool` and `of` name the call and what it is for, `step` and `facts` are as in `Matter`, `goal` says what happens after a
-   *   yes, such as "bring x into y", and `thread` is the thread, if any
+   * @param about - `call`, `step` and `facts` are as in `Matter`, `again` names the call for the model, such as "branch_land for t1", `goal`
+   *   says what happens after a yes, such as "bring x into y", and `thread` is the thread; without it that is the only open one
    * @returns whether the user said yes
    * @throws StillOpen when there is no answer yet
    */
   // TEST:land.test.ts[later]
   const askBeside = (
-    { undelivered }: Parts,
+    { undelivered, threads }: Parts,
     ctx: ExtensionContext,
     kind: Named,
     question: string,
-    { tool, of, step, facts, goal, thread }: { tool: string; of: string; step: string; facts: unknown; goal: string; thread?: string },
+    { again: named, goal, ...matter }: Pick<Matter, "call" | "step" | "facts" | "thread"> & { again: string; goal: string },
   ): Promise<boolean> => {
-    const again = `call ${tool} for ${of} again`;
+    const again = `call ${named} again`;
+    const [only, ...more] = threads.open;
+    const thread = matter.thread ?? (more.length ? undefined : only?.id);
     /** Stands in a file as long as an answer could still be lost together with this program. */
     const lost = `A question to the user was closed together with dgrm, and with it an answer that may have come: ${goal}? When that is still wanted, ${again}, and the user is asked anew.`;
     return questions.ask(ctx, kind, question, {
-      call: `${tool} ${of}`,
-      step,
-      facts,
+      ...matter,
       ...(thread ? { thread } : {}),
       open:
         `The user is asked whether to ${goal} and has not answered yet, so nothing was done. The question stays open in their window and holds up nothing else. ` +
@@ -2648,16 +2648,25 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       if (!files.length || clean.length) throw new Error(`These are no files with changes: ${clean.map((file) => JSON.stringify(file)).join(", ")}.`);
       const before = snapshot(folder)?.tree;
       const text = [`These files in ${folder} go into one commit on ${branch}:`, ...listed(files), "", "Its message:", message, "", "Commit them?"];
-      const ask = asking(ctx, purpose(`commit ${files.length} file(s) on ${branch}`, params.why));
-      if (!(await ask("commit", text.join("\n")))) return "Not committed: the user does not want this commit. Ask how to go on.";
+      const goal = `commit ${files.length} file(s) on ${branch}`;
+      // What the commit would change, file by file: the names alone would let through what somebody writes while the question is open.
+      const head = headTree(folder);
+      const change = (head && before && differences(folder, head, before)?.filter(({ path }) => files.includes(path))) || undefined;
+      const call = `git_commit ${JSON.stringify([folder, ...files.toSorted()])}`;
+      const about = { call, again: `git_commit for these files in ${folder}`, step: "commit", goal, facts: [folder, branch, message, change] };
+      if (!(await askBeside(parts, ctx, "commit", `${purpose(goal, params.why)}\n\n${text.join("\n")}`, about))) {
+        return "Not committed: the user does not want this commit. Ask how to go on.";
+      }
       // The question can stand for long. What is committed is what was there when it was asked.
       crew.oneWriter(folder);
       const after = snapshot(folder)?.tree;
       const changed = before && after ? differences(folder, before, after) : undefined;
-      if (!changed || changed.some(({ path }) => files.includes(path)) || (await scope.folderFacts(folder))?.branch !== branch) {
+      if (!change || !changed || changed.some(({ path }) => files.includes(path)) || (await scope.folderFacts(folder))?.branch !== branch) {
+        questions.done(call);
         return "Not committed: the files or the branch changed while the user was asked. Look with project_facts and ask again.";
       }
       await scope.commitFiles(folder, files, message);
+      questions.done(call);
       const now = await scope.folderFacts(folder);
       return `Committed ${files.length} file(s) on ${branch}: ${now?.commit}. ${now?.changed ?? 0} file(s) are still not committed.`;
     },
@@ -2685,11 +2694,19 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
         ...(left ? ["", `${left} file(s) are not committed and stay here.`] : []),
         ...["", `Push ${what}? What is pushed can hardly be taken back.`],
       ];
-      const ask = asking(ctx, purpose(`push ${what} to ${remote}`, params.why));
-      if (!(await ask("push", text.join("\n")))) return "Not pushed: the user does not want this push. Ask how to go on.";
+      const goal = `push ${what} to ${remote}`;
+      const call = `git_push ${JSON.stringify([folder, plan.ref])}`;
+      // The commits stand for what the remote has: when that went back meanwhile, more would go out than the user saw.
+      const facts = [folder, remote, plan.addresses, plan.ref, plan.id, plan.known, commits];
+      const thread = namedThread(params.thread);
+      const about = { call, again: `git_push for ${what} in ${folder}`, step: "push", goal, facts, ...(thread && thread !== NONE ? { thread } : {}) };
+      if (!(await askBeside(parts, ctx, "push", `${purpose(goal, params.why)}\n\n${text.join("\n")}`, about))) {
+        return "Not pushed: the user does not want this push. Ask how to go on.";
+      }
       // The question can stand for long, and somebody may have begun a release meanwhile.
       if (params.tag) await mayRelease(parts, folder, namedThread(params.thread), ctx.cwd);
       await scope.push(folder, plan);
+      questions.done(call);
       return `Pushed ${what} to ${remote}, ${commits.length} commit(s), at ${plan.id}.`;
     },
     ["tag", "thread", "worktree", "submodule"],
@@ -2984,7 +3001,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       const others = async () => (target ? (await writersThere(scope, target)).length + (await usersAt(scope, target, ctx.cwd)) : 0);
       const busy = await others();
       const goal = `bring ${branch} into ${base}`;
-      const call = { tool: "branch_land", of: thread.id };
+      const call = `branch_land ${thread.id}`;
       /** Whether the check counted when the last question opened. */
       let passed = false;
       /** Asks the question that fits the check at this very moment: its kind decides whether the question may be answered without the user. */
@@ -2992,7 +3009,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
         passed = isPassed(parts, thread.id, found);
         const waits = passed ? "" : "No debugger passed exactly these commits, so this question waits for you, however long it takes.\n\n";
         // Who else changed the same files is only a hint: it changes all the time while others work, and nobody decides by it.
-        const about = { ...call, step, goal, thread: thread.id, facts: [data, folder, branch, base, tip, old, target, facts] };
+        const about = { call, again: `branch_land for ${thread.id}`, step, goal, thread: thread.id, facts: [data, folder, branch, base, tip, old, target, facts] };
         return askBeside(parts, ctx, passed ? "landingPassed" : "landing", `${purpose(goal, params.why)}\n\n${waits}${question}`, about);
       };
       if (target && !(await mayMove(parts, target, ctx.cwd, (_kind, question) => ask("moving", question, question), "landing", `Move ${base} forward in ${target}`))) {
@@ -3013,7 +3030,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       if (!(await ask("landing", text.join("\n"), check))) return "Not landed: the user does not want this now. Ask how to go on.";
       // The question can stand for long. What goes in is what the user saw, or nothing.
       const changed = (why: string) => {
-        questions.done(`${call.tool} ${call.of}`);
+        questions.done(call);
         return why;
       };
       try {
@@ -3029,7 +3046,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       }
       if (target) await scope.forward(target, tip);
       else await scope.moveBranch(folder, base, tip, old);
-      questions.done(`${call.tool} ${call.of}`);
+      questions.done(call);
       // Also for a base that the call named: the branch must never go into another one later.
       threads.made({ data, branch, base, thread: thread.id, landed: tip, landedBy: thread.id });
       const behind = threads.open.filter((each) => {

@@ -6,11 +6,11 @@ import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { listed } from "../extensions/commander.ts";
 import { inSpace } from "./space.ts";
-import { repository } from "./fixture.ts";
+import { repository, until } from "./fixture.ts";
 
 /** Opens a space whose folder is a repository with a remote that has its first commit. */
-async function withRemote(t: TestContext) {
-  const space = await inSpace(t, {});
+async function withRemote(t: TestContext, askWait?: number) {
+  const space = await inSpace(t, {}, { askWait });
   const { folder, git } = repository(space.ctx.cwd);
   const remote = join(space.ctx.cwd, "remote.git");
   git("init", "--quiet", "--bare", "-b", "main", remote);
@@ -181,4 +181,70 @@ test("tag: a new one stays here, and one that exists is not moved", async (t) =>
   commit("a.txt", "two\n");
   await assert.rejects(call("tag_add", { name: "v1", message: "Again" }), /already exists/);
   await assert.rejects(call("tag_add", { name: "v2", message: "x", commit: "none" }), /no such commit/);
+});
+
+/** The same with a user who answers later, when the test says so. */
+async function later(t: TestContext) {
+  const space = await withRemote(t, 20);
+  const open: ((yes: boolean) => void)[] = [];
+  const { confirm } = space.ctx.ui;
+  space.ctx.ui.confirm = async (...words) => (await confirm(...words), new Promise<boolean>((resolve) => open.push(resolve)));
+  /** Answers the newest question with yes, and waits until the model hears of it. */
+  const yes = async () => {
+    space.sent.length = 0;
+    open.at(-1)!(true);
+    await until(() => space.sent.some((line) => /was answered with yes/.test(line)));
+  };
+  return { ...space, yes };
+}
+
+test("later: a commit takes what the user saw, and not what was written into the files while the question was open", async (t) => {
+  const { call, git, folder, asked, yes } = await later(t);
+  const write = (text: string) => writeFileSync(join(folder, "a.txt"), text);
+  const one = { files: ["a.txt"], message: "feat: change a file", why: "a rest" };
+  write("seen\n");
+  assert.match(await call("git_commit", one), /^The user is asked whether to commit 1 file\(s\) on main and has not answered yet/);
+  write("not seen\n");
+  await yes();
+  assert.equal(git("log", "-1", "--format=%s"), "first", "only a call commits");
+  assert.match(await call("git_commit", one), /^The user is asked/);
+  assert.equal(asked.length, 2);
+  await yes();
+  // The yes is for this message and this branch as well.
+  assert.match(await call("git_commit", { ...one, message: "feat: something else" }), /^The user is asked/);
+  await yes();
+  git("switch", "--quiet", "-c", "side");
+  assert.match(await call("git_commit", one), /^The user is asked/);
+  assert.equal(git("log", "-1", "--format=%s"), "first");
+  await yes();
+  // Another reason and another file change nothing about it.
+  writeFileSync(join(folder, "other.txt"), "other\n");
+  assert.match(await call("git_commit", { ...one, why: "in other words" }), /^Committed 1 file\(s\) on side/);
+  assert.equal(git("show", "HEAD:a.txt"), "not seen");
+  assert.equal(asked.length, 4);
+  // The same content once more is another commit.
+  git("reset", "--quiet", "--mixed", "HEAD~1");
+  assert.match(await call("git_commit", one), /^The user is asked/);
+});
+
+test("later: a push sends the commits that the user saw, and nothing when there are others", async (t) => {
+  const { call, git, commit, there, asked, yes } = await later(t);
+  const first = git("rev-parse", "HEAD");
+  commit("a.txt", "two\n");
+  assert.match(await call("git_push", { why: "x" }), /^The user is asked whether to push the branch main to origin/);
+  commit("b.txt", "b\n");
+  await yes();
+  assert.match(await call("git_push", { why: "x" }), /^The user is asked/);
+  await yes();
+  assert.equal(there("refs/heads/main"), first, "only a call pushes");
+  // Another place under the same name.
+  const url = git("remote", "get-url", "origin");
+  git("remote", "set-url", "--push", "origin", `${url}/`);
+  assert.match(await call("git_push", { why: "x" }), /^The user is asked/);
+  await yes();
+  assert.match(await call("git_push", { why: "x" }), /^Pushed the branch main to origin, 2 commit\(s\)/);
+  assert.equal(there("refs/heads/main"), git("rev-parse", "HEAD"));
+  assert.equal(asked.length, 3);
+  git("push", "--quiet", "--force", url, `${first}:refs/heads/main`);
+  assert.match(await call("git_push", { why: "x" }), /^The user is asked/, "the yes was for one push");
 });
