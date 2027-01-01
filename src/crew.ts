@@ -1385,6 +1385,8 @@ export class Crew {
     const about = ({ at = 0, thread }: Order) => sharesThread({ thread }, given.findLast((order) => (order.at ?? 0) <= at)?.thread);
     /** What a debugger said last about this work. */
     let said: { by: string; at: number; outcome: Report["outcome"] } | undefined;
+    /** The debugger that judged this work last among those that are still open. */
+    let open: { by: string; at: number } | undefined;
     for (const other of TaskFolder.all(this.#place)) {
       const { id, role, checks } = other.task();
       if (role !== "debugger" || checks !== task.id) continue;
@@ -1397,10 +1399,13 @@ export class Crew {
       });
       const report = reports.at(-1);
       if (report && report.at > (said?.at ?? 0)) said = { by: id, at: report.at, outcome: report.report.outcome };
+      const gone = factsOfTask(other).state === "gone";
+      const judged = reports.findLast(({ report: { outcome } }) => outcome === "done" || outcome === "rejected");
+      if (!gone && judged && judged.at > (open?.at ?? 0)) open = { by: id, at: judged.at };
       // A debugger that is there counts from when it was asked. One that is gone counts only for what it reported on: else nobody
       // looked, and the change waits again.
       const times =
-        factsOfTask(other).state === "gone"
+        gone
           ? reports.map(({ at }) => at)
           : orders.flatMap((order) => (order.kind === "instruction" && about(order) ? [order.at ?? 0] : []));
       decided = Math.max(decided, ...times);
@@ -1408,7 +1413,8 @@ export class Crew {
     const change = undecidedOf(author, finished, decided);
     // After a decision to leave the check out the coder went on to something else.
     const repairs = said?.outcome === "rejected" && !skipsOf(task, given).some((skip) => skip.at >= said!.at && sharesThread(skip, given.at(-1)?.thread));
-    return change && repairs ? { ...change, rejectedBy: said!.by } : change;
+    if (change && repairs) return { ...change, rejectedBy: said!.by };
+    return change && open ? { ...change, checkedBy: open.by } : change;
   }
 
   /** Finds what plain code saw of the changes of a task that somebody has to act on. */

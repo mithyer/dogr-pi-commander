@@ -954,6 +954,38 @@ test("decide: a coder's change waits until a check is left out or a debugger is 
   assert.deepEqual([waiting(), crew.undecided("c1")!.rejectedBy], [["e.ts"], undefined]);
 });
 
+test("decide: a debugger that checked earlier work of the coder and is still open is named for what is new", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  const task = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+  const later = () => new Promise((done) => setTimeout(done, 5));
+  const reports = async (id: string, outcome: Report["outcome"]) => {
+    await later();
+    task(id).note({ kind: "report", report: { outcome, summary: "made up" }, at: Date.now() });
+    task(id).note({ kind: "rest", why: "report", at: Date.now() });
+    await later();
+  };
+  const begin = async (role: Role, more: object = {}) => {
+    const { task: id } = await crew.start({ ...wanted(r, "work", role), limits: { agents: 9, rounds: 3, minutes: 30 }, ...more });
+    await until(() => task(id).notes().some((note) => note.kind === "busy"));
+  };
+  await begin("coder");
+  await reports("c1", "done");
+  assert.equal(crew.undecided("c1")!.checkedBy, undefined, "nobody checked it yet");
+  await begin("debugger", { checks: "c1" });
+  await reports("d1", "done");
+  assert.equal(crew.undecided("c1"), undefined);
+  await reports("c1", "done");
+  assert.deepEqual([crew.undecided("c1")!.checkedBy, crew.undecided("c1")!.rejectedBy], ["d1", undefined]);
+  // One that could not check anything knows nothing of the work.
+  await begin("debugger", { checks: "c1" });
+  await reports("d2", "failed");
+  await reports("c1", "done");
+  assert.equal(crew.undecided("c1")!.checkedBy, "d1");
+  await crew.end("d1");
+  assert.equal(crew.undecided("c1")!.checkedBy, undefined, "it is closed");
+});
+
 /** Gives an agent of the stand-in a conversation, as the real worker extension notes it. */
 function converse(r: Rig, folder: TaskFolder): string {
   const session = join(r.dir, "pi-sessions", "one.jsonl");

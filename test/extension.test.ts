@@ -245,6 +245,15 @@ test("tell: a coder's change comes with the call for a decision, and only plain 
   // After a check that found something the usual way is no second one.
   const repair = tell({ agent, outcome: "done", undecided: { ...change, rejectedBy: "d1" } });
   assert.match(repair, /after d1 rejected the work.*review_skip\), which is the usual way.*big problem.*d1 look at this change alone \(agent_send, or agent_reopen when it is closed\)\. Nobody else may/);
+  // A debugger that knows the work and is still there gets what is new.
+  const known = tell({ agent, outcome: "done", undecided: { ...change, checkedBy: "d1" } });
+  assert.match(known, /d1 checked earlier work of c1 and is still open\. Decide: send d1 what is new \(agent_send\) instead of starting another debugger, or .*review_skip/);
+  assert.doesNotMatch(known, /agent_start/);
+  // What came with a merge is named apart, and is still part of the decision.
+  const merged = { files: ["b.ts"], added: 3, removed: 2 };
+  const merge = tell({ agent, outcome: "done", undecided: { ...change, files: ["src/a.ts", "b.ts"], merged } });
+  assert.match(merge, /c1 changed 1 file\(s\) \(\+1 -0\): "src\/a\.ts"\. A merge in its run brought in 1 more, exactly as they were merged: 1 file\(s\) \(\+3 -2\): "b\.ts"\. No debugger was asked/);
+  assert.match(tell({ agent, undecided: { task: "c1", files: ["b.ts"], added: 3, removed: 2, merged } }), /c1 changed no file itself\. A merge .*"b\.ts"\. .*review_skip/);
   const unknown = { task: "c1", files: [], added: 0, removed: 0, unknown: true as const };
   assert.match(tell({ agent, undecided: unknown }), /What c1 changed in the files is not known\./);
 });
@@ -332,15 +341,6 @@ test("undelivered: news that only waited in the memory of pi when it ended is to
   assert.deepEqual([shown.sent.length, shown.details[0].wake, task.seen().untold], [1, false, undefined]);
 });
 
-test("found again: a commander that goes on is reminded of a question and a change that the one before left open", async (t) => {
-  const space = await inSpace(t, {});
-  const { start, handlers, sent, messages, commands, ctx, r, scope } = space;
-  const { folder } = repository(ctx.cwd);
-  ctx.cwd = folder;
-  const task = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
-  /** Ends the work of an agent with a report. */
-  const rest = (id: string, outcome: "done" | "question") => {
-    task(id).note({ kind: "report", report: { outcome, summary: "made up", ...(outcome === "question" ? { question: "A or B?" } : {}) }, at: Date.now() });
 test("closed panes: after the work was over they wake nobody, and one that leaves a decision does", async (t) => {
   const { start, sent, details, options, r, scope } = await inSpace(t, {});
   const task = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
@@ -359,6 +359,15 @@ test("closed panes: after the work was over they wake nobody, and one that leave
   assert.match(sent[coder]!, /c1 is gone: its pi was closed\./);
 });
 
+test("found again: a commander that goes on is reminded of a question and a change that the one before left open", async (t) => {
+  const space = await inSpace(t, {});
+  const { start, handlers, sent, messages, commands, ctx, r, scope } = space;
+  const { folder } = repository(ctx.cwd);
+  ctx.cwd = folder;
+  const task = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+  /** Ends the work of an agent with a report. */
+  const rest = (id: string, outcome: "done" | "question") => {
+    task(id).note({ kind: "report", report: { outcome, summary: "made up", ...(outcome === "question" ? { question: "A or B?" } : {}) }, at: Date.now() });
     task(id).note({ kind: "rest", why: "report", at: Date.now() });
   };
   await start("coder", "work");
@@ -1629,6 +1638,12 @@ test("threads: two goals and two wake-ups stay side by side, are told together, 
   const { start, call, handlers, sent, details, ctx, r, scope } = await inSpace(t, { limits: { agents: 5 } });
   assert.equal(await call("goal_status", { state: "active", summary: "Fix the login" }), "Active goal recorded: Fix the login");
   assert.equal(await call("goal_status", { state: "active", summary: "Write the guide", thread: "new" }), 'Active goal recorded as t2: Write the guide. Also open: t1 ("Fix the login").');
+  // A summary that is a sentence already gets no second full stop, whatever script it is in.
+  assert.equal(await call("goal_status", { state: "active", summary: "Write the guide.", thread: "t2" }), 'Active goal recorded as t2: Write the guide. Also open: t1 ("Fix the login").');
+  assert.match(await call("goal_status", { state: "active", summary: "\u5b8c\u6210\u3002", thread: "t2" }), /as t2: \u5b8c\u6210\u3002 Also open/);
+  assert.match(await call("wake_after", { minutes: 30, reason: "Look at the build." }), /Look at the build\. End your turn/);
+  await call("wake_after", { cancel: true });
+  await call("goal_status", { state: "active", summary: "Write the guide", thread: "t2" });
   await assert.rejects(call("goal_status", { state: "done" }), /2 threads are open/);
 
   // One reminder for both.
@@ -1656,12 +1671,6 @@ test("threads: two goals and two wake-ups stay side by side, are told together, 
   assert.equal(details.find((each) => each?.task === "c1").thread, "t2");
   assert.match(await call("space_status"), /Open threads:\n\{"thread":"t1","goal":"Fix the login","standing":"idle"\}\n\{"thread":"t2","goal":"Write the guide","standing":"change to decide","agents":\["c1"\]\}/);
   await assert.rejects(start("debugger", "report", { checks: "c1", thread: "t1" }), /c1 belongs to t2/);
-  // A summary that is a sentence already gets no second full stop, whatever script it is in.
-  assert.equal(await call("goal_status", { state: "active", summary: "Write the guide.", thread: "t2" }), 'Active goal recorded as t2: Write the guide. Also open: t1 ("Fix the login").');
-  assert.match(await call("goal_status", { state: "active", summary: "\u5b8c\u6210\u3002", thread: "t2" }), /as t2: \u5b8c\u6210\u3002 Also open/);
-  assert.match(await call("wake_after", { minutes: 30, reason: "Look at the build." }), /Look at the build\. End your turn/);
-  await call("wake_after", { cancel: true });
-  await call("goal_status", { state: "active", summary: "Write the guide", thread: "t2" });
   assert.match(await start("debugger", "report", { checks: "c1" }), /^Started debugger d1/);
   assert.equal(taskOf(r.env, scope.key, "d1").orders()[0]!.thread, "t2");
   assert.match(await start("planner", "report", { thread: "none" }), /^Started planner p1/);

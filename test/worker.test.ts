@@ -467,6 +467,33 @@ test("others: a commit of somebody else during the run of a debugger is no chang
   assert.deepEqual(after()[1]!.files, ["b.txt"]);
 });
 
+test("merged: what a merge brought into the run of a coder is noted apart from its own change", async (t) => {
+  const script: Answer = { tool: "bash", args: { command: "git merge -q --no-edit main && echo own > own.txt && git add own.txt && git commit -qm own" } };
+  const { crew, folder, work, rest } = await agent(t, [script, DONE]);
+  const { GIT_REFLOG_ACTION: _, ...mine } = process.env;
+  const env = { ...mine, GIT_COMMITTER_DATE: "1700000000 +0000" };
+  const git = (...words: string[]) => execFileSync("git", words, { cwd: work, env, encoding: "utf8" });
+  git("init", "--quiet", "-b", "main");
+  git("config", "user.name", "made-up");
+  git("config", "user.email", "made-up@example.invalid");
+  const commit = (name: string, text: string) => {
+    writeFileSync(join(work, name), text);
+    git("add", "-A");
+    git("commit", "-qm", name);
+  };
+  commit("first.txt", "1\n");
+  git("branch", "work");
+  commit("theirs.txt", "one\ntwo\n");
+  git("checkout", "-q", "work");
+  commit("before.txt", "1\n");
+  folder.order({ kind: "instruction", text: "Merge." });
+  await until(() => crew.list()[0]?.asks);
+  crew.answer("c1", 1, true);
+  const after = (await rest()).find((note) => note.kind === "after")!;
+  assert.deepEqual([after.files, after.lines], [["own.txt", "theirs.txt"], [3, 0]], "all of it counts");
+  assert.deepEqual(after.merged, { files: ["theirs.txt"], added: 2, removed: 0 });
+});
+
 /** A call that the commander has to allow: a file next to the work folder. */
 const OUTSIDE: Answer = { tool: "write", args: { path: "../outside.txt", content: "x" } };
 

@@ -13,8 +13,8 @@ import { HandedOn, devicesOf, installedPlugins, judgePlugin, pluginOf, repeatOf 
 import { failureOf, useModel } from "../src/recovery.ts";
 import { type Choice, letsThrough } from "../src/roles.ts";
 import { purposeIn } from "../src/purpose.ts";
-import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, headCommit, hold, insideSubmodules, movedSince, ownFiles, snapshot } from "../src/snapshot.ts";
-import { type Answer, type Order, type Repeat, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder, owesReport } from "../src/tasks.ts";
+import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, headCommit, hold, insideSubmodules, mergedFiles, movedSince, ownFiles, snapshot } from "../src/snapshot.ts";
+import { type Answer, type Merged, type Order, type Repeat, type Report, type Rest, TASK_VAR, TaskFolder, nextOrder, owesReport } from "../src/tasks.ts";
 import { useVersion } from "../src/version.ts";
 import { neededSoon } from "../src/warm.ts";
 import { oneLine } from "../src/world.ts";
@@ -152,6 +152,8 @@ export default function worker(pi: ExtensionAPI): void {
   let commit: string | undefined;
   /** The files that the agent wrote with a tool of pi in that run, as absolute paths. */
   const written = new Set<string>();
+  /** When the run began whose files are looked at, in milliseconds. */
+  let since = 0;
   /** The calls of a planner that were allowed to change files and are not over yet. */
   const changing = new Set<string>();
   /** The calls of the gateway to MCP servers that were allowed. */
@@ -295,6 +297,7 @@ export default function worker(pi: ExtensionAPI): void {
     before = task.role === "planner" || (task.planCheck && !holds) ? undefined : snapshot(task.folder);
     commit = before && headCommit(task.folder);
     written.clear();
+    since = Date.now();
     if (before) folder.note({ kind: "before", ...before, ...(commit ? { commit } : {}), ...inside(), at: Date.now() });
   };
 
@@ -311,6 +314,21 @@ export default function worker(pi: ExtensionAPI): void {
     task.role === "debugger" ? ownFiles(task.folder, { tree, ...(commit ? { commit } : {}) }, after, written) : changedFiles(task.folder, tree, after);
 
   /**
+   * Finds what of a coder's change only came in with a merge, for telling it apart. It stays part of the change.
+   *
+   * @param from - the tree before the run
+   * @param after - the tree after it
+   * @returns the files with their lines; nothing when there are none or git cannot tell
+   */
+  // TEST:worker.test.ts[merged]
+  const mergedIn = (from: string, after: string): { merged: Merged } | undefined => {
+    if (task.role !== "coder") return undefined;
+    const files = mergedFiles(task.folder, { tree: from, ...(commit ? { commit } : {}) }, after, since, written);
+    const lines = files.length ? changedLines(task.folder, from, after, files) : undefined;
+    return lines && { merged: { files, added: lines[0], removed: lines[1] } };
+  };
+
+  /**
    * Notes what the run changed.
    *
    * @param ran - false when no run began, so that nothing in the folder is the agent's
@@ -322,10 +340,11 @@ export default function worker(pi: ExtensionAPI): void {
     const after = ran ? snapshot(task.folder)?.tree : tree;
     const files = tree && after ? filesOf(tree, after) : undefined;
     const lines = files?.length ? changedLines(task.folder, tree!, after!, files) : undefined;
+    const merged = files?.length ? mergedIn(tree!, after!) : undefined;
     // Two different trees count as a change. When nothing in between is the agent's, the first one stands for both.
     const end = task.role === "debugger" && !files?.length ? tree : after;
     const now = headCommit(task.folder);
-    folder.note({ kind: "after", ...(files ? { tree: end!, files } : {}), ...(now ? { commit: now } : {}), ...inside(), ...(lines ? { lines } : {}), at: Date.now() });
+    folder.note({ kind: "after", ...(files ? { tree: end!, files } : {}), ...(now ? { commit: now } : {}), ...inside(), ...(lines ? { lines } : {}), ...merged, at: Date.now() });
   };
 
   /**

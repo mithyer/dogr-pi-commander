@@ -191,12 +191,20 @@ export function describeNear(near: (Near & { branch?: string; folder?: string })
  * @param change - the change
  * @returns the sentences
  */
-function changedText({ task, files, added, removed, unknown }: Undecided): string {
-  const { plain, more } = namedFiles(files);
-  const names = plain.length ? `: ${plain.map((file) => JSON.stringify(file)).join(", ")}${more ? `, and ${more} more` : ""}` : "";
-  return files.length
-    ? `${task} changed ${files.length} file(s) (+${added} -${removed})${names}.${unknown ? " Not all of what it changed is known." : ""}`
-    : `What ${task} changed in the files is not known.`;
+// TEST:extension.test.ts[tell]
+function changedText({ task, files, added, removed, merged, unknown }: Undecided): string {
+  if (!files.length) return `What ${task} changed in the files is not known.`;
+  /** Writes how much some files changed, and which. */
+  const these = (files: string[], added: number, removed: number): string => {
+    const { plain, more } = namedFiles(files);
+    const names = plain.length ? `: ${plain.map((file) => JSON.stringify(file)).join(", ")}${more ? `, and ${more} more` : ""}` : "";
+    return `file(s) (+${added} -${removed})${names}.`;
+  };
+  const left = unknown ? " Not all of what it changed is known." : "";
+  if (!merged) return `${task} changed ${files.length} ${these(files, added, removed)}${left}`;
+  const own = files.filter((file) => !merged.files.includes(file));
+  const itself = own.length ? `changed ${own.length} ${these(own, added - merged.added, removed - merged.removed)}` : "changed no file itself.";
+  return `${task} ${itself}${left} A merge in its run brought in ${merged.files.length} more, exactly as they were merged: ${merged.files.length} ${these(merged.files, merged.added, merged.removed)}`;
 }
 
 /**
@@ -207,13 +215,20 @@ function changedText({ task, files, added, removed, unknown }: Undecided): strin
  */
 // TEST:extension.test.ts[tell]
 export function toDecideText(change: Undecided): string {
-  const { task, rejectedBy } = change;
+  const { task, rejectedBy, checkedBy } = change;
   // Checking every repair again took as long as the work itself, so the usual way is named first.
   if (rejectedBy) {
     return (
       `${changedText(change)} It comes after ${rejectedBy} rejected the work. Decide: leave a second check out and say why (review_skip), ` +
       `which is the usual way; or, only when ${rejectedBy} found a big problem or this change is large or risky itself, have ` +
       `${rejectedBy} look at this change alone (agent_send, or agent_reopen when it is closed). Nobody else may.`
+    );
+  }
+  if (checkedBy) {
+    return (
+      `${changedText(change)} No debugger was asked to check this yet. ${checkedBy} checked earlier work of ${task} and is still open. Decide: ` +
+      `send ${checkedBy} what is new (agent_send) instead of starting another debugger, or leave the check out and say why (review_skip) when ` +
+      "the change is small and a mistake would cost little."
     );
   }
   return (
@@ -412,6 +427,9 @@ function lineOf({ agent, finished, outcome, late, questions, unchecked, discarde
   if (late) {
     return `[agent news, not a message of the user] ${agent.role} ${agent.task} has been working for more than ${late} minutes on one instruction, which is the limit of the user. It still works.`;
   }
+  if (finished) {
+    return `[agent news, not a message of the user] ${agent.role} ${agent.task} is gone: its pi was closed after its work was over. Nothing waits for you because of that.`;
+  }
   const claim = outcome ? ` with the outcome "${outcome}"; read it with task_report` : "";
   // What the program saw of the files stands beside what the agent claims.
   const seen = [
@@ -427,7 +445,4 @@ function lineOf({ agent, finished, outcome, late, questions, unchecked, discarde
       : []),
   ];
   return [`[agent news, not a message of the user] ${agent.role} ${agent.task} ${NEWS_TEXT[agent.state]}${claim}.`, ...seen].join(" ");
-  if (finished) {
-    return `[agent news, not a message of the user] ${agent.role} ${agent.task} is gone: its pi was closed after its work was over. Nothing waits for you because of that.`;
-  }
 }

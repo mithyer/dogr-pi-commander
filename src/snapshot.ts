@@ -260,6 +260,16 @@ function movedByOthers(folder: string, from: string, to: string): boolean {
   }
 }
 
+/** Names files by their real folders, as far as those are there. */
+const realNames = (paths: Iterable<string>): string[] =>
+  [...paths].map((path) => {
+    try {
+      return join(realpathSync(dirname(path)), basename(path));
+    } catch {
+      return path;
+    }
+  });
+
 /**
  * Names the files that an agent may have changed in a run: those that differ, without what others committed meanwhile. Whatever is not
  * surely somebody else's stays in the list, so a change of the agent is not lost: what others changed and did not commit, everything
@@ -282,14 +292,7 @@ export function ownFiles(folder: string, before: { tree: string; commit?: string
   } catch {
     return all.map(({ path }) => path);
   }
-  /** The files the agent wrote, by their real names as well. */
-  const wrote = [...written].map((path) => {
-    try {
-      return join(realpathSync(dirname(path)), basename(path));
-    } catch {
-      return path;
-    }
-  });
+  const wrote = realNames(written);
   const now = headCommit(folder);
   const others = before.commit !== undefined && now !== undefined && now !== before.commit && movedByOthers(folder, before.commit, now);
   /** What the commits of others made of each file. */
@@ -303,6 +306,64 @@ export function ownFiles(folder: string, before: { tree: string; commit?: string
     return !movedByOthers(place, each.before.slice(SUBMODULE.length), each.after.slice(SUBMODULE.length));
   });
   return own.map(({ path }) => path);
+}
+
+/**
+ * Names the files that only came in with a merge of a run: in them nothing is the agent's. This is for telling only, and whatever is not
+ * sure is left out. A file is named when what the run did to it is exactly what the merged side did to it since both sides parted, the
+ * agent's own side did not touch it in between, and the agent did not write it with a tool of pi. So a conflict never counts as merged, however
+ * it was solved. The merged commits have to be older than the run, and none that an agent made in this checkout: otherwise an agent
+ * could commit its work on another branch and merge that.
+ *
+ * @param folder - a folder in the checkout
+ * @param before - the tree and the commit before the run
+ * @param after - the tree after it
+ * @param since - when the run began, in milliseconds
+ * @param written - the files that the agent wrote with a tool of pi, as absolute paths
+ * @returns the files, from the top of the repository; none when git cannot tell
+ */
+// TEST:snapshot.test.ts[merged]
+export function mergedFiles(folder: string, before: { tree: string; commit?: string }, after: string, since: number, written: Iterable<string>): string[] {
+  try {
+    const now = headCommit(folder);
+    if (!before.commit || !now || now === before.commit) return [];
+    // It fails when the run ended on another branch. Then nothing is surely from a merge.
+    git(folder, ["merge-base", "--is-ancestor", before.commit, now]);
+    const merges = git(folder, ["rev-list", "--first-parent", "--merges", "--parents", `${before.commit}..${now}`]).split("\n").filter(Boolean);
+    if (!merges.length) return [];
+    const all = differences(folder, before.tree, after) ?? [];
+    const log = git(folder, ["reflog", "show", "--format=%H %gs", "HEAD"]).split("\n");
+    /** What agents had checked out here by a command of their own, their commits included. */
+    const agents = new Set(log.flatMap((entry) => (entry.slice(now.length + 1).startsWith(REFLOG_MARK) ? [entry.slice(0, now.length)] : [])));
+    /** The files that came in with one of the merges. */
+    const found = new Set<string>();
+    for (const [, own, other, ...more] of merges.map((line) => line.split(" "))) {
+      if (!own || !other || more.length) continue;
+      const commits = git(folder, ["log", "--no-show-signature", "--format=%H %ct", other, "--not", own]).split("\n").filter(Boolean);
+      // git knows only the second of a commit.
+      const old = commits.every((line) => {
+        const [id, second] = line.split(" ");
+        return !agents.has(id!) && (Number(second) + 1) * 1_000 <= since;
+      });
+      const [base, ...others] = git(folder, ["merge-base", "--all", own, other]).split("\n").filter(Boolean);
+      if (!old || !base || others.length) continue;
+      const mine = differences(folder, base, own);
+      const theirs = differences(folder, base, other);
+      if (!mine || !theirs) continue;
+      const touched = new Set(mine.map(({ path }) => path));
+      const brought = new Map(theirs.map((each) => [each.path, each]));
+      for (const { path, before, after } of all) {
+        const same = brought.get(path);
+        if (same && same.before === before && same.after === after && !touched.has(path)) found.add(path);
+      }
+    }
+    if (!found.size) return [];
+    const wrote = realNames(written);
+    const top = topOf(folder);
+    return [...found].filter((path) => !wrote.includes(join(top, path)));
+  } catch {
+    return [];
+  }
 }
 
 /**

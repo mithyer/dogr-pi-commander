@@ -1,7 +1,7 @@
 // A debugger may add checks but not change how the program behaves. Whether it kept to that is judged by a second debugger, and plain
 // code decides what there is to judge: it reads the trees the worker extension noted around each run. Pure functions over the logs.
 
-import type { Note, Order, Report, Task } from "./tasks.ts";
+import type { Merged, Note, Order, Report, Task } from "./tasks.ts";
 
 /** A name of a file that a line to a model may hold: path characters only, so that none reads like a sentence or needs quotes in a shell. */
 export const PLAIN_NAME = /^[\w@./+-]{1,80}$/;
@@ -23,6 +23,8 @@ export interface Run {
   files: string[];
   /** The lines added and removed; missing when nothing differs or git could not tell. */
   lines?: [number, number];
+  /** Those of the files that only came in with a merge, with their part of the lines; missing when there are none. */
+  merged?: Merged;
   /** When it began, in milliseconds. */
   from: number;
   /** When it ended; missing while it runs. */
@@ -80,8 +82,12 @@ export interface Undecided {
   added: number;
   /** The lines removed, summed over the runs. */
   removed: number;
+  /** Those of the files that only came in with a merge, with their part of the lines. Nobody checked them together with the rest. */
+  merged?: Merged;
   /** Set when not all of what was changed is known. */
   unknown?: true;
+  /** The id of a debugger that is still open and checked earlier work of the coder, so that it should get this change as well. */
+  checkedBy?: string;
   /** The id of the debugger that rejected the work of the coder before this change, which is then mostly the repair. */
   rejectedBy?: string;
 }
@@ -118,6 +124,7 @@ export function runsOf(notes: Note[], orders: Order[]): Run[] {
       if (note.inside || note.commit !== open.commit) open.inexact = true;
       if (note.commit) open.commit = note.commit;
       if (note.lines) open.lines = note.lines;
+      if (note.merged) open.merged = note.merged;
     } else if (note.kind === "reopened" && open) {
       // Its pi crashed in the middle of it. What the run changed stays unknown, also when the next one only reads and is not noted.
       open.to = note.at;
@@ -216,11 +223,17 @@ export function undecidedOf({ task, runs, gone }: Work, finished: number[], deci
   });
   if (!pending.length) return undefined;
   const sum = (side: 0 | 1) => pending.reduce((total, run) => total + (run.lines?.[side] ?? 0), 0);
+  const merges = pending.flatMap((run) => run.merged ?? []);
+  /** What the coder changed itself in at least one of the runs counts as its own. */
+  const own = new Set(pending.flatMap((run) => run.files.filter((file) => !run.merged?.files.includes(file))));
+  const came = [...new Set(merges.flatMap(({ files }) => files))].filter((file) => !own.has(file));
+  const part = (side: "added" | "removed") => merges.reduce((total, each) => total + each[side], 0);
   return {
     task: task.id,
     files: [...new Set(pending.flatMap((run) => run.files))],
     added: sum(0),
     removed: sum(1),
+    ...(came.length ? { merged: { files: came, added: part("added"), removed: part("removed") } } : {}),
     ...(pending.some((run) => !run.after) ? { unknown: true as const } : {}),
   };
 }
