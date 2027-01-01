@@ -341,6 +341,24 @@ test("found again: a commander that goes on is reminded of a question and a chan
   /** Ends the work of an agent with a report. */
   const rest = (id: string, outcome: "done" | "question") => {
     task(id).note({ kind: "report", report: { outcome, summary: "made up", ...(outcome === "question" ? { question: "A or B?" } : {}) }, at: Date.now() });
+test("closed panes: after the work was over they wake nobody, and one that leaves a decision does", async (t) => {
+  const { start, sent, details, options, r, scope } = await inSpace(t, {});
+  const task = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+  const told = (id: string, state: string) => until(() => details.findLastIndex((each) => each?.task === id && each.state === state) + 1);
+  for (const [id, role] of [["p1", "planner"], ["c1", "coder"]] as const) {
+    await start(role, "report", { fresh: "made-up" });
+    await told(id, "report");
+    task(id).note({ kind: "ended" });
+  }
+  const planner = (await told("p1", "gone")) - 1;
+  const coder = (await told("c1", "gone")) - 1;
+  assert.deepEqual([details[planner].finished, details[planner].wake, options[planner]], [true, false, { triggerTurn: false }]);
+  assert.match(sent[planner]!, /p1 is gone: its pi was closed after its work was over\. Nothing waits for you/);
+  // Nobody decided about a check of what the coder changed.
+  assert.deepEqual([details[coder].finished, details[coder].wake, options[coder]?.triggerTurn], [undefined, true, true]);
+  assert.match(sent[coder]!, /c1 is gone: its pi was closed\./);
+});
+
     task(id).note({ kind: "rest", why: "report", at: Date.now() });
   };
   await start("coder", "work");

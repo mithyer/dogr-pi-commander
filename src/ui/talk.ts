@@ -406,7 +406,8 @@ export function outcomeWord(outcome: unknown): string {
 
 /** Says what a piece of news means for the user. */
 // TEST:talk.test.ts[news]
-function senseOf({ question, late, state, outcome }: PiRecord): Sense {
+function senseOf({ question, late, state, outcome, finished }: PiRecord): Sense {
+  if (finished) return "plain";
   // A debugger that found something did its work well; what it found has to be mended.
   if (question || late || outcome === "question" || outcome === "rejected" || state === "silent" || state === "unreported") return "attention";
   if (outcome === "failed" || state === "error" || state === "gone") return "bad";
@@ -425,6 +426,7 @@ function newsLine(facts: PiRecord | undefined): string | undefined {
   const who = `${clean(facts.role)} ${clean(facts.task)} (${clean(facts.title)})`;
   if (facts.question) return `${who} waits for the commander to allow a tool call.`;
   if (facts.late) return `${who} has been working for more than ${facts.late} minutes and still works.`;
+  if (facts.finished) return `${who} was closed after its work was over.`;
   const states: Record<string, string> = {
     report: "handed in a report",
     silent: "stopped without a report",

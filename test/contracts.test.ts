@@ -303,8 +303,8 @@ test("reply: the answers from the phone in the samples are read and carried out"
 
 const report = (outcome: Report["outcome"]): Note[] => [{ kind: "report", report: { outcome, summary: "made up" }, at: AT }, { kind: "rest", why: "report", at: AT }];
 
-/** For each piece of news: what the agent notes after it began, and what the news means for the user. */
-const NEWS: Record<string, { notes: Note[]; sense: string; took?: number; cold?: true }> = {
+/** For each piece of news: what the agent notes after it began, what the news means for the user, and whether all but the last note was told. */
+const NEWS: Record<string, { notes: Note[]; sense: string; took?: number; cold?: true; known?: true }> = {
   "report: done": { notes: report("done"), sense: "good" },
   "report: rejected": { notes: report("rejected"), sense: "attention" },
   "report: failed": { notes: report("failed"), sense: "bad" },
@@ -317,6 +317,7 @@ const NEWS: Record<string, { notes: Note[]; sense: string; took?: number; cold?:
   "takes long": { notes: [], sense: "attention", took: 31 * 60_000 },
   "a tool call waits": { notes: [{ kind: "ask", question: { id: 1, tool: "bash", what: "made up", reason: "made up" }, at: AT }], sense: "attention" },
   "from before the commander was opened": { notes: report("done"), sense: "good", cold: true },
+  "pi was closed after its work was over": { notes: [...report("done"), { kind: "ended" }], sense: "plain", known: true },
 };
 
 test("agent-news: every state of an agent is told as in the samples", async (t) => {
@@ -325,7 +326,7 @@ test("agent-news: every state of an agent is told as in the samples", async (t) 
   /** Writes the files of the agents of these samples, as the commander and the worker extension do. */
   const work = (cold: boolean) => {
     const some = Object.entries(NEWS).filter(([, each]) => (each.cold === true) === cold);
-    for (const [name, { notes, took = 0 }] of some) {
+    for (const [name, { notes, took = 0, known }] of some) {
       const { task: id, role, title, thread } = news.samples[name].details;
       const path = join(tasksPlace(r.env, scope.key), id);
       mkdirSync(path, { recursive: true });
@@ -334,6 +335,7 @@ test("agent-news: every state of an agent is told as in the samples", async (t) 
       folder.save({ id, role, title, folder: r.dir, models: [{ model: "made-up/fake" }], terminal: `t-${id}`, since: now });
       folder.order({ kind: "instruction", text: "made up", at: now, ...(thread ? { thread } : {}) });
       for (const note of [{ kind: "started", pid: process.pid, at: now }, { kind: "took", order: 0, at: now - took }, { kind: "busy", by: "commander" }, ...notes] as Note[]) folder.note(note);
+      if (known) folder.markSeen({ notes: folder.notes().length - 1, gone: false });
     }
     return some.length;
   };

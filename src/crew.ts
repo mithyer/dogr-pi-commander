@@ -144,6 +144,8 @@ export interface AgentFacts {
 export interface News {
   /** The agent, as it is now. */
   agent: AgentFacts;
+  /** Set when its pi was closed after its work was over and told, and nothing of it waits for a decision or a check. This needs no turn. */
+  finished?: true;
   /** What its report claims, when it handed one in. */
   outcome?: Report["outcome"];
   /** Set when it still works but has reached the time limit: the limit in minutes. */
@@ -751,10 +753,7 @@ export class Crew {
     const task = author?.task();
     if (!author || !task || task.role === "debugger") return undefined;
     const orders = author.orders();
-    const checks = TaskFolder.all(this.#place).flatMap((folder): Said[] => {
-      const { id: by, role, checks } = folder.task();
-      return role === "debugger" && checks === id ? saidBy(by, folder.notes(), folder.orders()) : [];
-    });
+    const checks = this.#checksOf(id);
     const threads = [thread, factsOfTask(author).thread].filter((each) => each !== undefined);
     const found = findingOf(task, orders, checks, threads);
     if (!found) return undefined;
@@ -1171,6 +1170,7 @@ export class Crew {
     const runs = Math.max(began, notes.slice(0, seen.notes).findLastIndex((note) => note.kind === "rest")) + 1;
     const untold = notes.slice(Math.min(seen.notes, runs));
     const report = untold.findLast((note) => note.kind === "report")?.report;
+    if (gone && !rest && !report && this.#isOver(folder, notes, orders)) return [{ agent, finished: true }];
     // The news tells how the commander's own work ended, not what the user did there afterwards.
     const ended =
       gone || !rest
@@ -1192,6 +1192,52 @@ export class Crew {
       ...(wrote && untold.some((note) => note.kind === "after") ? { wrote } : {}),
     };
     return [{ agent: ended, ...(report ? { outcome: report.outcome } : {}), ...seenBy }];
+  }
+
+  /**
+   * Tells whether the closing of an agent leaves nothing to do: it had come to rest with a report that is no failure and no question, and
+   * nothing that it changed, found or has to mend waits for anybody. In doubt it does.
+   *
+   * @param folder - the files of its task
+   * @param notes - its notes
+   * @param orders - its orders
+   * @returns whether nothing is left
+   */
+  // TEST:crew.test.ts[closed]
+  #isOver(folder: TaskFolder, notes: Note[], orders: Order[]): boolean {
+    const task = folder.task();
+    const last = (kind: Note["kind"]) => notes.findLastIndex((note) => note.kind === kind);
+    const rest = notes[last("rest")] as Extract<Note, { kind: "rest" }> | undefined;
+    if (claimRuns(task) || waits(notes, orders) || !rest || rest.error || (rest.why !== "report" && rest.why !== "user")) return false;
+    if (Math.max(lastInstruction(notes, orders), last("busy"), last("ask")) > last("rest") || last("report") < lastInstruction(notes, orders)) return false;
+    const outcome = (notes[last("report")] as Extract<Note, { kind: "report" }> | undefined)?.report.outcome;
+    /** The one whose work has to be mended, when that is what is left. */
+    const author = task.role !== "debugger" ? task.id : outcome === "rejected" && !task.reviewer ? task.checks : undefined;
+    if (outcome !== "done" && (outcome !== "rejected" || !author || task.role !== "debugger")) return false;
+    try {
+      const { unchecked, discarded, undecided } = this.#changes(task);
+      return !unchecked && !discarded && !undecided && !(author && this.#toMend(author));
+    } catch {
+      return false;
+    }
+  }
+
+  /** Tells whether a debugger rejected the work of a task last, and that was not mended since or nobody decided about a check of the repair. */
+  #toMend(id: string): boolean {
+    const author = TaskFolder.find(this.#place, id);
+    if (!author) return true;
+    const found = this.#checksOf(id).filter(({ outcome }) => outcome === "done" || outcome === "rejected").sort((a, b) => a.at - b.at).at(-1);
+    if (found?.outcome !== "rejected") return false;
+    const mended = saidBy(id, author.notes(), author.orders()).some(({ outcome, asked }) => outcome === "done" && asked > found.at);
+    return !mended || this.undecided(id) !== undefined;
+  }
+
+  /** Lists what all debuggers said that were to check a task. */
+  #checksOf(id: string): Said[] {
+    return TaskFolder.all(this.#place).flatMap((folder): Said[] => {
+      const { id: by, role, checks } = folder.task();
+      return role === "debugger" && checks === id ? saidBy(by, folder.notes(), folder.orders()) : [];
+    });
   }
 
   /**

@@ -570,6 +570,99 @@ test("news: told once, for a report, for silence and for a crash", async (t) => 
   await assert.rejects(again.send("c1", "x"), /gone/);
 });
 
+test("closed: an agent whose work was over and told leaves nothing to do, and every other one is told as before", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  const task = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+  const limits = { agents: 30, rounds: 3, minutes: 30 };
+  /** Keeps the times of two steps apart, which decide what came after what. */
+  const later = () => new Promise((done) => setTimeout(done, 5));
+  /** Has an agent hand in a report, and the commander hear of it. */
+  const reports = async (id: string, outcome: Report["outcome"]) => {
+    await later();
+    task(id).note({ kind: "report", report: { outcome, summary: "made up" }, at: Date.now() });
+    task(id).note({ kind: "rest", why: "report", at: Date.now() });
+    await later();
+    crew.news(30);
+  };
+  const begin = async (role: Role, more: object = {}) => {
+    const { task: id } = await crew.start({ ...wanted(r, "work", role), limits, ...more });
+    await until(() => task(id).notes().some((note) => note.kind === "busy"));
+    return id;
+  };
+  /** Gives an agent more to do. */
+  const goOn = async (id: string) => {
+    const runs = task(id).notes().filter((note) => note.kind === "busy").length;
+    await crew.send(id, "work");
+    await until(() => task(id).notes().filter((note) => note.kind === "busy").length > runs);
+  };
+  /** Closes the pane of an agent and returns what is told. */
+  const closes = (id: string) => {
+    task(id).note({ kind: "ended" });
+    const [news, ...more] = crew.news(30);
+    assert.deepEqual([news?.agent.task, news?.agent.state, more], [id, "gone", []]);
+    return news!.finished === true;
+  };
+
+  const planner = await begin("planner");
+  await reports(planner, "done");
+  assert.equal(closes(planner), true);
+  // Its report comes together with the end, so nobody heard of it yet.
+  const quick = await begin("planner");
+  task(quick).note({ kind: "report", report: { outcome: "done", summary: "made up" }, at: Date.now() });
+  task(quick).note({ kind: "rest", why: "report", at: Date.now() });
+  assert.equal(closes(quick), false);
+  for (const outcome of ["question", "failed"] as const) {
+    const id = await begin("planner");
+    await reports(id, outcome);
+    assert.equal(closes(id), false, outcome);
+  }
+  assert.equal(closes(await begin("planner")), false, "it was working");
+  const asks = await begin("planner");
+  task(asks).note({ kind: "ask", question: { id: 1, tool: "bash", what: "made up", reason: "made up" }, at: 1 });
+  crew.news(30);
+  assert.equal(closes(asks), false, "a call waited for an answer");
+  const users = await begin("planner");
+  await reports(users, "done");
+  task(users).note({ kind: "user" });
+  task(users).note({ kind: "busy", by: "user" });
+  assert.equal(closes(users), false, "the user let it work");
+  for (const why of ["silent", "stopped", "error", "unreported"] as const) {
+    const id = await begin("planner");
+    task(id).note({ kind: "rest", why, at: Date.now() });
+    crew.news(30);
+    assert.equal(closes(id), false, why);
+  }
+
+  // A coder whose change waits for a decision, and one whose change was checked.
+  const undecided = await begin("coder");
+  await reports(undecided, "done");
+  assert.equal(closes(undecided), false);
+  const checked = await begin("coder");
+  await reports(checked, "done");
+  const checks = await begin("debugger", { checks: checked });
+  await reports(checks, "done");
+  assert.deepEqual([closes(checks), closes(checked)], [true, true]);
+
+  // What a debugger found is left to do until it was mended and somebody decided about a second check.
+  const made = await begin("coder");
+  await reports(made, "done");
+  const finds: string[] = [];
+  for (let i = 0; i < 2; i++) {
+    finds.push(await begin("debugger", { checks: made }));
+    await reports(finds[i]!, "rejected");
+  }
+  assert.equal(closes(finds[0]!), false);
+  await goOn(made);
+  await reports(made, "done");
+  crew.skip(made);
+  assert.deepEqual([closes(finds[1]!), closes(made)], [true, true]);
+  const broken = await begin("coder");
+  await reports(broken, "done");
+  await reports(await begin("debugger", { checks: broken }), "rejected");
+  assert.equal(closes(broken), false, "nobody mended it");
+});
+
 test("untold: news is found again until it reached the model, also of an agent that is closed or gone by now", async (t) => {
   const r = crewRig(t);
   const { crew, scope } = await crewOf(r);

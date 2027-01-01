@@ -24,6 +24,8 @@ export function load(foreign: [string, string][] = [], askWait?: number) {
   const sent: string[] = [];
   /** The facts beside each line, for the window of the commander. */
   const details: any[] = [];
+  /** How each message was sent: whether it starts a turn. */
+  const options: any[] = [];
   /** Each message whole, as pi gets it. */
   const messages: any[] = [];
   /** The models the commander itself was switched to. */
@@ -40,9 +42,9 @@ export function load(foreign: [string, string][] = [], askWait?: number) {
     registerCommand: (name: string, command: any) => commands.set(name, command),
     getThinkingLevel: () => "low",
     getAllTools: () => [...foreign.map(([name, path]) => ({ name, sourceInfo: { source: "cli", path } })), ...[...tools.keys()].map((name) => ({ name, sourceInfo: { source: "cli", path: "/made-up/commander.ts" } }))],
-    sendMessage: (message: any) => (messages.push(message), details.push(message.details), sent.push(message.content)),
+    sendMessage: (message: any, how?: any) => (messages.push(message), options.push(how), details.push(message.details), sent.push(message.content)),
   } as any, askWait);
-  return { handlers, tools, commands, sent, details, messages, models };
+  return { handlers, tools, commands, sent, options, details, messages, models };
 }
 
 /** Writes the models of each role as templates in its places, in the order main, backup, and for the debugger's B main2, backup2. */

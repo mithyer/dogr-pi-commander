@@ -296,15 +296,18 @@ export function watchSpace(context: Context, messages: Messages, locking: Lockin
       return text;
     };
     for (const news of batch) {
-      if (wake) reminders.told(news);
-      const { agent, outcome, late, questions } = news;
+      const { agent, finished, outcome, late, questions } = news;
+      // That a pane was closed after the work was over is worth no request, and nothing has to be done because of it.
+      const wakes = wake && !finished;
+      if (wakes) reminders.told(news);
       // Others read these details, too (Collie), and know one question.
       const question = questions?.[0];
       // The content is written for the model; the window of the commander words these facts for the user.
-      const details = { task: agent.task, role: agent.role, title: agent.title, thread: agent.thread, state: agent.state, outcome, late, question, wake };
-      const line = tell(news, toName(threads, agent), questions || late ? [] : sharedFiles(all, agent));
-      const locks = takeLocks();
-      bring(ctx, wake, locks ? `${line}\n\n${locks}` : line, () => {
+      const details = { task: agent.task, role: agent.role, title: agent.title, thread: agent.thread, state: agent.state, finished, outcome, late, question, wake: wakes };
+      const line = tell(news, toName(threads, agent), questions || late || finished ? [] : sharedFiles(all, agent));
+      // What the locks bring may have to wake the model, so it does not go along with what does not.
+      const locks = wake && !wakes ? "" : takeLocks();
+      bring(ctx, wakes, locks ? `${line}\n\n${locks}` : line, () => {
         crew.delivered(news);
         if (locks) undelivered.drop(locks);
       }, details);

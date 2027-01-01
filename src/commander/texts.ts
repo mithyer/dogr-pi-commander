@@ -399,7 +399,7 @@ export interface Shared {
 const SHARED_NAMED = 5;
 
 /** Writes the piece of news itself, see {@link tell}. */
-function lineOf({ agent, outcome, late, questions, unchecked, discarded, touched, undecided, wrote }: News): string {
+function lineOf({ agent, finished, outcome, late, questions, unchecked, discarded, touched, undecided, wrote }: News): string {
   if (questions) {
     const rare = " The call changes files or may do so. A planner seldom needs that: when in doubt refuse it and leave the step to a coder.";
     const [calls, how] =
@@ -427,4 +427,7 @@ function lineOf({ agent, outcome, late, questions, unchecked, discarded, touched
       : []),
   ];
   return [`[agent news, not a message of the user] ${agent.role} ${agent.task} ${NEWS_TEXT[agent.state]}${claim}.`, ...seen].join(" ");
+  if (finished) {
+    return `[agent news, not a message of the user] ${agent.role} ${agent.task} is gone: its pi was closed after its work was over. Nothing waits for you because of that.`;
+  }
 }
