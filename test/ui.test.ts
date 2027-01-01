@@ -1409,6 +1409,40 @@ test("window: the agents stand beside the conversation, or on a page of their ow
   await after(() => ((terminal.columns = 80), terminal.resized()), () => terminal.text.includes("Agents (Ctrl+T)"), "the window is narrow again");
 });
 
+test("window: a thread whose agents are all closed folds, and the keys and a click unfold it", async (t) => {
+  const { terminal, told, tasks } = open(t);
+  terminal.columns = 140;
+  await until(() => told().length > 1, "pi listens");
+  const folder = TaskFolder.create(tasks, { role: "coder", title: "CSV export", folder: "/made-up/shop", models: [{ model: "a/b" }], since: 1 });
+  folder.order({ kind: "instruction", text: "Write the export.", thread: "t1" });
+  folder.note({ kind: "started", pid: process.pid });
+  await until(() => terminal.text.includes("CSV export"), "the agent is there");
+  /** Does something and waits until the window shows this. */
+  const after = async (act: () => void, shown: RegExp) => {
+    terminal.written = "";
+    act();
+    await until(() => shown.test(terminal.text), String(shown));
+  };
+  await after(() => {
+    folder.note({ kind: "ended" });
+    folder.markSeen({ notes: 2, gone: true });
+  }, /▸ t1 · 1 closed/);
+  assert.ok(!terminal.text.includes("CSV export"));
+  terminal.press("\x14");
+  await after(() => terminal.press("\r"), /▾ t1 · 1 closed[^]*CSV export/);
+  const click = () => ["M", "m"].forEach((end) => terminal.press(`\x1b[<0;100;3${end}`));
+  await after(click, /▸ t1 · 1 closed/);
+  await after(click, /▾ t1 · 1 closed[^]*CSV export/);
+  // Another agent makes the window read and draw everything again.
+  const other = TaskFolder.create(tasks, { role: "coder", title: "Login page", folder: "/made-up/shop", models: [{ model: "a/b" }], since: 2 });
+  await after(() => other.note({ kind: "started", pid: process.pid }), /Login page[^]*▾ t1 · 1 closed[^]*CSV export/);
+  await after(() => {
+    other.note({ kind: "ended" });
+    other.markSeen({ notes: 2, gone: true });
+  }, /Login page/);
+  await after(() => terminal.press("\r"), /▸ t1 · 1 closed/);
+});
+
 test("window: Enter in the window of a closed agent has the extension bring it back", async (t) => {
   const { terminal, told, tasks } = open(t);
   await until(() => told().length > 1, "pi listens");

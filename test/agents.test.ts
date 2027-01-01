@@ -262,7 +262,7 @@ test("threads: each has an area with a line above it, and one area alone has non
   ];
   // The most urgent agent brings its thread to the top, and threads with closed agents only come last.
   assert.deepEqual(heads().map((line) => line.replace(/─+$/, "").trimEnd()).map((line) => line.slice(0, 20)), [
-    "── t2 · Second goal", "── No thread", "── t1 · First 目标 目标 ", "── t0",
+    "── t2 · Second goal", "── No thread", "── t1 · First 目标 目标 ", "── ▸ t0 · 1 closed",
   ]);
   assert.deepEqual(cards.order, ["c3", "d1", "c1", "p1", "c2", "c0"]);
   const drawn = lines();
@@ -280,8 +280,128 @@ test("threads: each has an area with a line above it, and one area alone has non
   assert.equal(click(5, 0), undefined);
   assert.equal(click(5, 1), undefined);
   assert.equal(click(5, 15), undefined);
-  for (const [x, y] of [[60, 4], [5, 13], [5, 17], [5, drawn.findIndex((line) => line.includes("title of c0"))]] as const) click(x, y);
-  assert.deepEqual(opened, ["d1", "c1", "p1", "c0"]);
+  for (const [x, y] of [[60, 4], [5, 13], [5, 17]] as const) click(x, y);
+  assert.deepEqual(opened, ["d1", "c1", "p1"]);
+});
+
+/** Makes cards in a window of so many lines. */
+function folding(height = 11) {
+  const opened: string[] = [];
+  const cards = new AgentCards((task) => opened.push(task), () => height);
+  /** The lines without the empty ones, each without its rule and with single spaces. */
+  const says = (width = 60) => plain(cards.render(width)).map((line) => line.replace(/─+$/, "").trim().replace(/ {2,}/g, " ")).filter(Boolean);
+  /** Clicks the first line that holds this text. */
+  const click = (text: string) => {
+    const y = plain(cards.render(60)).findIndex((line) => line.includes(text));
+    assert.ok(y >= 0, text);
+    return cards.handleMouse({ type: "click", button: "left", x: 8, y } as any);
+  };
+  return { cards, opened, says, click };
+}
+
+test("fold: a thread whose agents are all closed is one line, and a click shows them and hides them again", () => {
+  const { cards, opened, says, click } = folding();
+  const over = () => [of("t1", "One", "c1", "gone", [REPORT]), of("t1", "One", "d1", "gone"), of("t2", undefined, "c2", "gone")];
+  cards.exchanges = over();
+  const folded = ["── ▸ t1 · One · 2 closed", "── ▸ t2 · 1 closed"];
+  assert.deepEqual(says(), folded);
+  assert.deepEqual(plain(cards.render(60)).slice(0, 3).map((line) => line.trim() !== ""), [true, true, false], "they stand together");
+  assert.deepEqual(cards.order, ["c1", "d1", "c2"], "the floating window still leads to them");
+  click("t1");
+  const open = ["── ▾ t1 · One · 2 closed", "Closed", "c1 title of c1 done", "d1 title of d1 closed", "── ▸ t2 · 1 closed"];
+  assert.deepEqual(says(), open);
+  // The same agents again, as with every look at the files.
+  cards.exchanges = over();
+  assert.deepEqual(says(), open);
+  click("title of d1");
+  assert.deepEqual(opened, ["d1"]);
+  click("t1");
+  cards.exchanges = over();
+  assert.deepEqual(says(), folded);
+  assert.deepEqual(opened, ["d1"], "the line opens no agent");
+});
+
+test("fold: also a thread that is alone, but not the agents without a thread", () => {
+  const { cards, says } = folding();
+  cards.exchanges = [of("t1", "One", "c1", "gone")];
+  assert.deepEqual(says(), ["── ▸ t1 · One · 1 closed"]);
+  cards.exchanges = [of(undefined, undefined, "c1", "gone")];
+  assert.deepEqual(says(), ["Closed", "c1 title of c1 closed"]);
+});
+
+test("fold: a thread unfolds by itself when an agent is there again, and folds when the last one closes", () => {
+  const { cards, says, click } = folding();
+  const closed = [of("t1", "One", "c1", "gone"), of("t1", "One", "c2", "gone")];
+  for (const back of [[of("t1", "One", "c1", "report"), closed[1]!], [of("t1", "One", "c3", "working"), ...closed]]) {
+    cards.exchanges = closed;
+    assert.deepEqual(says(), ["── ▸ t1 · One · 2 closed"], "what was unfolded before counts no more");
+    click("t1");
+    assert.equal(says().length, 4);
+    cards.exchanges = back;
+    assert.match(says()[0]!, /^╭─ c[13] coder/, "as before, one thread alone has no line");
+    assert.ok(says().includes("c2 title of c2 closed"));
+  }
+  cards.exchanges = closed;
+  assert.deepEqual(says(), ["── ▸ t1 · One · 2 closed"]);
+});
+
+test("fold: the keys choose the line, Enter unfolds and folds it, and the choice stays on what is shown", () => {
+  const { cards, opened } = folding();
+  const t1 = of("t1", "One", "c1", "working");
+  const t2 = (state: AgentFacts["state"]) => of("t2", "Two", "c2", state);
+  cards.focused = true;
+  /** The line that stands out. */
+  const chosen = () => stripTerminalSequences(cards.render(60).find((line) => line.includes("\x1b[7m")) ?? "");
+  /** Presses keys, and draws after each as the window does. */
+  const press = (...keys: string[]) => {
+    for (const key of keys) {
+      cards.render(60);
+      cards.handleInput(key);
+    }
+  };
+  const [down, up, enter] = ["\x1b[B", "\x1b[A", "\r"];
+  cards.exchanges = [t1, t2("gone")];
+  press(down);
+  assert.match(chosen(), /▸ t2 · Two · 1 closed/);
+  press(enter);
+  assert.match(chosen(), /▾ t2/, "the choice stays on the line");
+  press(down, enter);
+  assert.deepEqual(opened, ["c2"]);
+  press(up, enter);
+  assert.match(chosen(), /▸ t2/);
+  // The floating window also leads to agents that are folded away.
+  cards.choose("c2");
+  assert.match(chosen(), /▸ t2/, "their thread is chosen then");
+  cards.exchanges = [t1, t2("report")];
+  press(enter);
+  assert.deepEqual(opened, ["c2", "c2"], "the agent that is back is chosen in place of the line");
+  cards.exchanges = [t1, t2("gone")];
+  assert.match(chosen(), /▸ t2/, "and the line when it is closed again");
+});
+
+test("fold: what is unfolded at the lower edge comes into view, with its line", () => {
+  const closed = Array.from({ length: 20 }, (_none, at) => of("t3", "Three", `d${at + 1}`, "gone"));
+  for (const [count, first, last] of [[2, /./, /title of d2 /], [20, /▾ t3/, /title of d10 /]] as const) {
+    const { cards, click } = folding(13);
+    /** Tells the view its height, as the window does with every drawing. */
+    const layout = () => cards.view.updateLayout(cards.render(60).length, 13, () => {});
+    cards.exchanges = [of("t1", "One", "c1", "working"), of("t2", "Two", "c2", "working"), ...closed.slice(0, count)];
+    layout();
+    cards.view.scrollToEnd();
+    click("▸ t3");
+    layout();
+    const seen = plain(cards.render(60)).slice(cards.view.scrollTop, cards.view.scrollTop + 13);
+    assert.ok(seen.some((line) => line.includes("▾ t3")), "its line is seen");
+    assert.match(seen[0]!, first);
+    assert.match(seen.at(-1)!, last);
+  }
+});
+
+test("fold: the line fits every width and keeps the number when the goal is cut", () => {
+  const { cards, says } = folding();
+  cards.exchanges = [of("t12", "目标 ".repeat(60), "c1", "gone")];
+  for (const width of [1, 10, 20, 36, 60, 100]) for (const line of cards.render(width)) assert.ok(visibleWidth(line) <= width, `${width}`);
+  assert.match(says(36)[0]!, /^── ▸ t12 · 目标 .*… · 1 closed$/);
 });
 
 test("threads: the keys go from area to area and show the line above the first card", () => {

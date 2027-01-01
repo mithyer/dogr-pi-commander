@@ -63,7 +63,7 @@ look at them, run this in the project:
 pi --session-dir ~/.local/state/dogr-pi-commander/<space>/agent-conversations --resume
 ```
 
-An agent that is closed can come back. Click it below "Closed" and press "Bring back": it is there again as it rested, with its whole
+An agent that is closed can come back. Click it below "Closed" (click the line of its goal first when that is folded) and press "Bring back": it is there again as it rested, with its whole
 conversation, and no model is called. Or ask the commander to open it again with something to do, also when it was closed in the middle of its
 work. You are then asked first when it was not the commander that closed it. This works as long as the files of its task are there, which is
 30 days after its last work. When its worktree was removed, the folder is made again from its branch; what git ignores, such as dependencies, is missing there.
@@ -97,7 +97,7 @@ A slash in the empty box lists the commands. They belong to the window: pi and t
 `/new`, `/resume` and `/stop` ask first when something is at work. A path such as `/tmp/log.txt` goes to the commander as text.
 
 At the right stands a card for each agent: how long it works, what came of it, and in a sentence each what it was asked (`→`) and what it
-answered (`←`), the newest at the bottom. With several goals side by side, the agents of each one stand below a line with its name. Click one, or press Ctrl+T and choose, to read everything in a floating window. Drag the line between the two sides to give one of them more room; two clicks on it bring
+answered (`←`), the newest at the bottom. With several goals side by side, the agents of each one stand below a line with its name. When all agents of a goal are closed, only that line is left, with their number (`▸ t1 · CSV export · 3 closed`); a click on it, or Enter, shows them and hides them again. Click an agent, or press Ctrl+T and choose, to read everything in a floating window. Drag the line between the two sides to give one of them more room; two clicks on it bring
 it back. In a window of less than 100 columns the button "Agents" shows them instead.
 
 The last line shows the numbers of the commander's own session as pi writes them (tokens, cache, cost, context in use) and what plugins tell.
