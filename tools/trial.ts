@@ -33,8 +33,12 @@ const NAME = "dgrm-trial-";
 /** The file that marks the folder of a trial. */
 const MARK = "trial.json";
 
-/** The settings that do not come along: nothing is allowed for good in a trial, and no question is answered without the user. */
-const LEFT_OUT = ["allowed", "allowedCommands", "allowedFolders", "unattended"];
+/**
+ * The settings that come along: which models there are, who uses them, and the plugins. Everything else has its default, also what a later
+ * version adds: a trial has to reach the questions of the agents, the questions that wait for the user, the limit of agents that closes one
+ * to make room, and two threads that write at once, whatever the user allowed or set for the daily work.
+ */
+const TAKEN = ["templates", "roles", "presets", "antigravity", "plugins"];
 
 /** The files of the throw-away repository. Both goals have to change the one line with the list in `src/menu.js`. */
 const FILES: Record<string, string> = {
@@ -61,15 +65,29 @@ const GOALS = [
   "Independent of that, and at the same time: add a command `count` that prints how many words the text has, with a test. Also on a branch of its own, checked by a debugger, and then into main.",
 ];
 
+/** What the user does, one after the other. */
+const stepsOf = ({ repo, goals }: Places): string[] => [
+  `Give the commander goal 1 and nothing else. It stands alone in ${goals[0]}.`,
+  `As soon as an agent works on it, give it goal 2, from ${goals[1]}.`,
+  "When the first landing is asked about, do not answer: leave the question open for more than 30 seconds, or press Escape, which puts it aside. " +
+    "The commander must go on meanwhile: it takes the news of the other goal, and an answer to \"how do the threads stand?\" comes at once. " +
+    "main must not move, and the same question must not come a second time.",
+  "After a few minutes answer it with Yes (Ctrl+G brings back what was put aside). The commander wakes, looks at everything once more, and lands. " +
+    "When the branch or its check changed meanwhile, it asks anew instead; that is right.",
+  `See that it landed exactly once: "Landed" comes once for this goal, and \`git -C ${JSON.stringify(repo)} reflog main\` has one new line for each landing, above the one of the first commit.`,
+  "Answer everything else as you would in your own work.",
+];
+
 /** What this trial is to show. */
 const WATCH = [
   "After the second goal the commander has two threads, t1 and t2 (ask it \"how do the threads stand?\"), and the first one goes on.",
-  "Each thread writes in a place of its own. The second one gets a worktree, and you may be asked about it.",
+  "Each thread writes in a place of its own. The second one gets a worktree, and nobody asks you about that.",
+  "A call of an agent that is not simply allowed, such as the merge of main into its branch, waits for the commander, which decides it or asks you.",
   "Each branch is checked by a debugger before it lands.",
   'A question with the title "Landing, passed by a debugger" appears only when exactly these commits were checked. Otherwise the title is "Landing" and it says that it waits for you.',
   "Both goals change one line of src/menu.js. After the first landing the second thread has to bring main in, solve the conflict and be checked again.",
   "In the end main has both commands, `npm test` passes there, and no thread is open. Nothing is pushed; there is no remote.",
-  "Write down with the time whatever is slow, asks twice, waits for nothing, or that you do not understand. With the default limit of three agents, one may be closed to make room.",
+  "Write down with the time whatever is slow, asks twice, waits for nothing, or that you do not understand. The trial has the default limit of three agents, so one that is done is closed to make room, and may be opened again later.",
 ];
 
 /** Where the parts of a trial are. */
@@ -82,8 +100,10 @@ interface Places {
   state: string;
   /** The settings of dgrm. */
   settings: string;
-  /** The text with the goals and the notes. */
+  /** The text for the user: the steps and what to look out for. The goals are not in it, so that nobody gives the commander both. */
   text: string;
+  /** A file for each goal, with nothing but the goal. */
+  goals: string[];
   /** Where dgrm puts the worktrees of the repository. */
   trees: string;
 }
@@ -100,7 +120,8 @@ const placesOf = (root: string, env: Env): Places => ({
   repo: join(root, basename(root)),
   state: join(root, "state"),
   settings: join(root, "settings.json"),
-  text: join(root, "GOALS.txt"),
+  text: join(root, "GUIDE.txt"),
+  goals: GOALS.map((_, i) => join(root, `goal-${i + 1}.txt`)),
   // By its real name, as pi names the folders it works in.
   trees: join(realpathSync(env.HOME || homedir()), ".dogr", "worktrees", basename(root)),
 });
@@ -162,7 +183,7 @@ function make(env: Env): Places {
 // TEST:trial.test.ts[dry run, half made]
 function fill(at: Places, env: Env, settings: object): void {
   if (existsSync(at.trees)) throw new Error(`${at.trees} is there already. Run this again; it takes another name.`);
-  writeFileSync(at.settings, `${JSON.stringify(Object.fromEntries(Object.entries(settings).filter(([key]) => !LEFT_OUT.includes(key))), undefined, 2)}\n`);
+  writeFileSync(at.settings, `${JSON.stringify(Object.fromEntries(Object.entries(settings).filter(([key]) => TAKEN.includes(key))), undefined, 2)}\n`);
   mkdirSync(at.state, { mode: 0o700 });
   for (const [file, text] of Object.entries(FILES)) {
     mkdirSync(dirname(join(at.repo, file)), { recursive: true });
@@ -177,6 +198,7 @@ function fill(at: Places, env: Env, settings: object): void {
   git(at.repo, env, "commit", "--quiet", "-m", "feat: a program with one command");
   note(at, { root: at.root, checkout: CHECKOUT, branch: git(CHECKOUT, env, "rev-parse", "--abbrev-ref", "HEAD"), commit: git(CHECKOUT, env, "rev-parse", "HEAD"), made: Date.now() });
   writeFileSync(at.text, guide(at));
+  GOALS.forEach((goal, i) => writeFileSync(at.goals[i]!, `${goal}\n`));
 }
 
 /** Adds to what the marking file of a trial says. */
@@ -188,19 +210,22 @@ function note({ root }: Places, more: object): void {
 /** Writes the command that removes a trial. */
 const removal = ({ root }: Places): string => `node ${JSON.stringify(fileURLToPath(import.meta.url))} --remove ${JSON.stringify(root)}`;
 
-/** Writes everything the user has to know. */
+/** Writes everything the user has to know, without the words of the goals. */
 const guide = (at: Places): string =>
   [
     `The trial is in ${at.root}`,
     `  repository: ${at.repo}`,
-    `  settings of dgrm, a copy of yours without what you allowed for good and without automatic answers: ${at.settings}`,
+    `  settings of dgrm, with the models and plugins of yours and the defaults for everything else: ${at.settings}`,
     `  records, for a debugger to read afterwards: ${at.state}`,
     `  this text: ${at.text}`,
+    ...at.goals.map((file, i) => `  goal ${i + 1}, to copy: ${file}`),
     "",
     "It uses your real models and logins, so it costs quota. Leave this checkout on its branch and unchanged until the trial is over.",
     "",
-    ...GOALS.flatMap((goal, i) => [`Goal ${i + 1}${i ? ", as soon as an agent works on the first one" : ""}:`, "", goal, ""]),
-    "What to look out for:",
+    "What to do:",
+    ...stepsOf(at).map((line, i) => `${i + 1}. ${line}`),
+    "",
+    "What to look out for (for you, not for the commander):",
     ...WATCH.map((line) => `- ${line}`),
     "",
     "To remove everything, once nobody has to read the records any more: /stop interrupts the agents and Ctrl+D leaves dgrm; close the panes of its agents, then",
@@ -208,6 +233,9 @@ const guide = (at: Places): string =>
     `  ${removal(at)}`,
     "",
   ].join("\n");
+
+/** Writes the goals for the terminal, each between two lines, so that one is copied without the other and without the guide. */
+const goalsText = (): string => GOALS.flatMap((goal, i) => [`-------- goal ${i + 1}: copy only what is between the lines --------`, "", goal, "", "-".repeat(64), ""]).join("\n");
 
 /**
  * Builds the environment of the dgrm that is tried: its own settings and state folder, and nothing of another commander.
@@ -231,6 +259,8 @@ function environment(at: Places, env: Env): Env {
  * @returns its exit status
  */
 function run(at: Places, env: Env): Promise<number> {
+  // The backend takes the folder of a pane from the program that the shell started, and that is this one and not the dgrm below it.
+  process.chdir(at.repo);
   return new Promise((done, failed) => {
     const child = spawn(process.execPath, [join(CHECKOUT, "bin", "dgrm.js")], { cwd: at.repo, env: environment(at, env) as NodeJS.ProcessEnv, stdio: "inherit" });
     // dgrm decides what Ctrl-C means.
@@ -376,6 +406,7 @@ async function main(args: string[], env: Env): Promise<number> {
   }
   const at = make(env);
   say(guide(at));
+  say(goalsText());
   if (dry) {
     say("Dry run: dgrm was not started.");
     return 0;
@@ -384,7 +415,7 @@ async function main(args: string[], env: Env): Promise<number> {
   // Ctrl-C and the end of the input leave the question without an answer.
   const go = await new Promise<boolean>((answer) => {
     lines.on("close", () => answer(false));
-    lines.question("Copy the goals now, the window of dgrm covers them. Enter starts it, Ctrl-C does not. ").then(() => answer(true), () => answer(false));
+    lines.question("The window of dgrm covers this text; open the files above in another space. Enter starts it, Ctrl-C does not. ").then(() => answer(true), () => answer(false));
   });
   lines.close();
   if (!go) {

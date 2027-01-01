@@ -7,6 +7,7 @@ import { basename, dirname, join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import type { Env } from "../src/backend.ts";
+import { readSettings } from "../src/roles.ts";
 import { type Rig, rig } from "./fixture.ts";
 
 const PROGRAM = fileURLToPath(new URL("../tools/trial.ts", import.meta.url));
@@ -42,6 +43,27 @@ function trial(env: Env, args: string[], terminal = false): { code: number | nul
   return { code: ran.status, said: `${ran.stdout}${ran.stderr}` };
 }
 
+/** What a trial takes from the settings of the user. */
+const TAKEN = {
+  templates: [{ id: "m1", model: "made-up/one" }],
+  roles: { coder: { main: "m1" } },
+  presets: [{ id: "p1", name: "own" }, { id: "p2", name: "other", roles: { coder: { main: "m1" } } }],
+  antigravity: true,
+  plugins: { "npm:made-up": { agents: true } },
+};
+
+/** What it leaves out, because nothing it is meant to show would be reached with it. */
+const LEFT = {
+  limits: { agents: 30, rounds: 9, minutes: 90 },
+  threads: { writing: 1 },
+  allowAgentCalls: true,
+  unattended: { confirmations: { on: true, seconds: 1 }, form: { on: true, seconds: 5 } },
+  allowedCommands: ["made-up"],
+  allowedFolders: ["/made-up"],
+  allowed: { x: ["y"] },
+  later: "a setting this version does not know",
+};
+
 /** Makes a rig in whose space the terminal is alone, with settings of the user. */
 function alone(t: TestContext): Rig & { own: string } {
   const r = rig();
@@ -53,7 +75,7 @@ function alone(t: TestContext): Rig & { own: string } {
   writeFileSync(file, JSON.stringify(picture));
   mkdirSync(join(r.dir, ".config", "dogr-pi-commander"), { recursive: true });
   const own = join(r.dir, ".config", "dogr-pi-commander", "settings.json");
-  writeFileSync(own, JSON.stringify({ limits: { agents: 4 }, allowedCommands: ["made-up"], allowedFolders: ["/made-up"], allowed: { x: ["y"] }, unattended: { form: { on: true, seconds: 5 } } }));
+  writeFileSync(own, JSON.stringify({ ...TAKEN, ...LEFT }));
   return { ...r, own };
 }
 
@@ -69,10 +91,23 @@ test("dry run: a repository, settings and records of its own, and nothing is sta
   const [root] = trials(r) as [string];
   const repo = join(root, basename(root));
   assert.match(said, /The space "app" has only this pane/);
-  assert.match(said, /Goal 1:[^]*`reverse`[^]*Goal 2, [^]*`count`[^]*What to look out for:[^]*--remove [^]*Dry run: dgrm was not started/);
+  assert.match(said, /What to do:[^]*What to look out for[^]*--remove [^]*- goal 1:.*-\n\n.*`reverse`.*\n\n-+\n[^]*- goal 2:.*-\n\n.*`count`.*\n\n-+\n[^]*Dry run: dgrm was not started/);
   assert.ok(said.includes(join(root, "state")));
   assert.equal(readFileSync(r.own, "utf8"), before);
-  assert.deepEqual(JSON.parse(readFileSync(join(root, "settings.json"), "utf8")), { limits: { agents: 4 } });
+  assert.deepEqual(JSON.parse(readFileSync(join(root, "settings.json"), "utf8")), TAKEN);
+  const { limits, writing, allowAgentCalls, unattended, allowed } = readSettings(join(root, "settings.json"));
+  assert.deepEqual([limits, writing, allowAgentCalls, unattended.confirmations.on, unattended.form.on], [{ agents: 3, rounds: 3, minutes: 30 }, undefined, false, false, false]);
+  assert.ok(!JSON.stringify(allowed).includes("made-up"));
+  // Whoever copies a file whole gives the commander one goal and nothing else.
+  const guide = readFileSync(join(root, "GUIDE.txt"), "utf8");
+  for (const [file, command, other] of [["goal-1.txt", "`reverse`", "`count`"], ["goal-2.txt", "`count`", "`reverse`"]] as const) {
+    const goal = readFileSync(join(root, file), "utf8");
+    assert.equal(goal.trim().split("\n").length, 1);
+    assert.ok(goal.includes(command) && !goal.includes(other) && !goal.includes("look out"));
+    assert.ok(guide.includes(join(root, file)) && !guide.includes(command));
+  }
+  assert.match(guide, /more than 30 seconds, or press Escape[^]*main must not move[^]*answer it with Yes[^]*exactly once[^]*reflog main/);
+  assert.doesNotMatch(guide, /you may be asked about it/);
   const git = (...words: string[]) => execFileSync("git", ["-C", repo, ...words], { encoding: "utf8" }).trim();
   assert.equal(git("log", "--format=%an %s", "main"), "dgrm trial feat: a program with one command");
   assert.equal(git("status", "--short"), "");
@@ -102,12 +137,15 @@ test("space: refused beside another pane, outside of a backend and for an agent,
 test("start: after Enter dgrm runs with the places of the trial, and gives its space back", (t) => {
   const r = alone(t);
   writeFileSync(join(r.dir, "stop"), "0");
-  // The window needs a pi that talks. This one only notes how it was started, which is enough here.
-  const { said } = trial({ ...r.env, TERM: "xterm", DOGR_COMMANDER_PRESET: "/made-up", XDG_STATE_HOME: join(r.dir, "real-state") }, [], true);
+  // The window needs a pi that talks. This one only notes how it was started, which is enough here, and the folder of the program in front.
+  const pi = join(r.dir, "pi.sh");
+  writeFileSync(pi, `#!/bin/sh\nfront=$(ps -o tpgid= -p $$ | tr -d ' ')\n{ readlink "/proc/$front/cwd" || lsof -a -d cwd -p "$front" -Fn | sed -n 's/^n//p'; } > ${JSON.stringify(join(r.dir, "front"))} 2>/dev/null\nexec ${JSON.stringify(r.env.DOGR_PI)} "$@"\n`, { mode: 0o755 });
+  const { said } = trial({ ...r.env, DOGR_PI: pi, TERM: "xterm", DOGR_COMMANDER_PRESET: "/made-up", XDG_STATE_HOME: join(r.dir, "real-state") }, [], true);
   const [root] = trials(r) as [string];
-  const pi = JSON.parse(readFileSync(join(r.dir, "pi.json"), "utf8"));
-  assert.ok(pi.args[pi.args.indexOf("--session-dir") + 1].startsWith(join(root, "state")), said);
-  assert.ok(pi.args.includes(fileURLToPath(new URL("../extensions/commander.ts", import.meta.url))));
+  const { args: words } = JSON.parse(readFileSync(join(r.dir, "pi.json"), "utf8"));
+  assert.ok(words[words.indexOf("--session-dir") + 1].startsWith(join(root, "state")), said);
+  assert.equal(readFileSync(join(r.dir, "front"), "utf8").trim(), join(root, basename(root)), "the backend shows this folder for the pane");
+  assert.ok(words.includes(fileURLToPath(new URL("../extensions/commander.ts", import.meta.url))));
   assert.ok(!existsSync(join(r.dir, "real-state")));
   assert.deepEqual(JSON.parse(readFileSync(join(r.dir, "doc-dogr-pi-commander.json"), "utf8")).value.spaces, {});
   assert.match(said, /The records are in /);
