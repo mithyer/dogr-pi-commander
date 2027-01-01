@@ -1,7 +1,9 @@
 // The buttons of the questions, and what happens to a question when the user is not there: which button lets the work go on, and how long
 // the window waits before it takes it. The user switches this on in the settings; without that every question waits for as long as it takes.
 
-import { type Declared, alwaysWaits } from "./ask.ts";
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
+import type { Declared } from "./ask.ts";
 
 /** The button that agrees to a question. */
 export const YES = "Yes";
@@ -38,6 +40,9 @@ const ALONE = "[note of dgrm, not a message of the user] The user did not answer
 /** The most time between two looks that counts, in milliseconds. A computer that slept must not wake up to an answer. */
 const MOST_BETWEEN = 5_000;
 
+/** How long a question stands there that has to be shown although the user set "at once", in seconds (owner's decision of 2027-01-01). */
+const AT_LEAST = 60;
+
 /** Whether a question is answered without the user, and after how long. */
 export interface Wait {
   /** Whether it is answered at all. */
@@ -45,6 +50,16 @@ export interface Wait {
   /** How long it waits for the user before, in seconds; 0 when it is not shown at all, which only a confirmation can be. */
   seconds: number;
 }
+
+/**
+ * Tells how long a confirmation waits before it is agreed to. Only "at once" is changed, and only for what nobody may agree to unseen.
+ *
+ * @param wait - what the user set for the confirmations
+ * @param shown - whether the question has to be shown: one of `alwaysShown`
+ * @returns the same, with a minute in place of "at once" for such a question
+ */
+// TEST:unattended.test.ts[shown]
+export const shownFor = (wait: Wait, shown: boolean): Wait => (shown && wait.seconds === 0 ? { ...wait, seconds: AT_LEAST } : wait);
 
 /** What decides whether a question is answered without the user: its words, and what was declared about it. */
 export interface Answerable extends Declared {
@@ -56,13 +71,12 @@ export interface Answerable extends Declared {
  * Finds the button that agrees to a question and to nothing beyond it: never one that allows something for good or for the session.
  *
  * @param question - the question as the window holds it
- * @returns the number of the button, or undefined when the question waits for the user: one of ours that was not declared to agree, one with
- *   the title of those that always wait, whoever asks it, and one with no button that is known to agree. Of a plugin's buttons that is
- *   "Yes" alone
+ * @returns the number of the button, or undefined when the question waits for the user: one of ours that was not declared to agree, and one
+ *   with no button that is known to agree. Of a plugin's buttons that is "Yes" alone
  */
 // TEST:unattended.test.ts[agreesAt]
-export function agreesAt({ title, choices, ours, agrees }: Answerable): number | undefined {
-  if (alwaysWaits(title) || agrees === false || (ours && !agrees)) return undefined;
+export function agreesAt({ choices, ours, agrees }: Answerable): number | undefined {
+  if (agrees === false || (ours && !agrees)) return undefined;
   const at = choices.findIndex(({ label }) => label === YES || (ours && label.startsWith(LEAVE)));
   if (at >= 0) return at;
   return ours && choices.length > 1 && choices.at(-1)!.label === NOT_READ ? 0 : undefined;
@@ -102,6 +116,60 @@ export const aloneText = (seconds: number): string =>
  */
 // TEST:extension.test.ts[failures]
 export const isAlone = (text: unknown): boolean => typeof text === "string" && text.startsWith(ALONE);
+
+/**
+ * Keeps in mind that the work went on after failures without the user, so that this happens only once until they have done something
+ * (owner's decision of 2027-01-01). It is kept in a file as well: a commander that crashed and came back has not heard from the user.
+ */
+// TEST:unattended.test.ts[once]
+export class Once {
+  readonly #file?: string;
+  /** Whether it was used up. */
+  #used: boolean;
+  /** The questions that came while it was used up. They wait until they are answered, also when the user does something else meanwhile. */
+  readonly #waiting = new WeakSet<object>();
+
+  /** @param tasks - the folder with the tasks of the space; without one it is kept only as long as the window runs */
+  constructor(tasks?: string) {
+    this.#file = tasks === undefined ? undefined : join(tasks, "went-on-alone");
+    this.#used = this.#file !== undefined && existsSync(this.#file);
+  }
+
+  /**
+   * Tells whether a question has to wait for the user. Once it had to, it does so for good.
+   *
+   * @param question - a question that is agreed to only once
+   */
+  waits(question: object): boolean {
+    if (this.#used) this.#waiting.add(question);
+    return this.#waiting.has(question);
+  }
+
+  /** Such a question was agreed to without the user. */
+  use(): void {
+    this.#used = true;
+    this.#keep((file) => {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      writeFileSync(file, "", { mode: 0o600 });
+    });
+  }
+
+  /** The user did something themselves, so it counts anew. */
+  renew(): void {
+    if (!this.#used) return;
+    this.#used = false;
+    this.#keep((file) => rmSync(file, { force: true }));
+  }
+
+  /** Changes the file. When that fails, the window still knows it for as long as it runs. */
+  #keep(change: (file: string) => void): void {
+    try {
+      if (this.#file !== undefined) change(this.#file);
+    } catch {
+      // The folder cannot be written. The commander needs it, too, and says so.
+    }
+  }
+}
 
 /** Counts down for one question at a time. */
 // TEST:unattended.test.ts[countdown]

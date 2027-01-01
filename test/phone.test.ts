@@ -43,14 +43,14 @@ const CHANGES: Buttons[] = ["start", "switch", "open it", "send it"].map((verb) 
 
 /**
  * Every question that the commander asks with buttons: its title, its buttons, and the one that is pressed without the user once they
- * switched that on; `undefined` where it waits for them. This is how it was before a question had to be declared (0.9.51).
+ * switched that on. None allows more than what it asks about this once (owner's decision of 2027-01-01).
  */
-const ASKS: Record<Kind, [title: string, alone: string | undefined, buttons: Buttons][]> = {
+const ASKS: Record<Kind, [title: string, alone: string, buttons: Buttons][]> = {
   typed: [["The user typed there", YES, YES_NO]],
-  failures: [["Several failures", undefined, YES_NO]],
+  failures: [["Several failures", YES, YES_NO]],
   unchecked: [["Unchecked changes", YES, YES_NO]],
   shared: [["Another commander is there", YES, YES_NO]],
-  takingOver: [["Taking over a lock", undefined, YES_NO]],
+  takingOver: [["Taking over a lock", YES, YES_NO]],
   model: [["Another model", YES, YES_NO]],
   busy: [["Agents at work", YES, YES_NO]],
   newBranch: [["New branch", YES, YES_NO]],
@@ -58,7 +58,7 @@ const ASKS: Record<Kind, [title: string, alone: string | undefined, buttons: But
   pull: [["Pull", YES, YES_NO]],
   commit: [["Commit", YES, YES_NO]],
   push: [["Push", YES, YES_NO]],
-  landing: [["Landing", undefined, YES_NO]],
+  landing: [["Landing", YES, YES_NO]],
   landingPassed: [["Landing, passed by a debugger", YES, YES_NO]],
   reopen: [["Open an agent again", YES, YES_NO]],
   pane: [["Read your pane", YES, YES_NO]],
@@ -88,7 +88,7 @@ const CHOICES = [
 ];
 
 test("buttons: every question dgrm can ask, what the phone may press, and what happens without the user", async () => {
-  // A new question has to be added above, with whether the phone may press its buttons and whether it waits for the user.
+  // A new question has to be added above, with whether the phone may press its buttons and which one is pressed without the user.
   assert.deepEqual(Object.keys(QUESTIONS).sort(), Object.keys(ASKS).sort());
   for (const [kind, asks] of Object.entries(ASKS) as [Kind, (typeof ASKS)[Kind]][]) {
     for (const [title, alone, buttons] of asks) {

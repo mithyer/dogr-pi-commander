@@ -51,7 +51,7 @@ export function landingTool(context: Context, messages: Messages, locking: Locki
   const { askBeside } = messages;
   const { heldText, waitText, mayGiveBack } = locking;
   const { tool, namedThread, why } = tooling;
-  const { writersThere, usersAt, mayMove } = rules;
+  const { inTheWay } = rules;
 
   /**
    * Looks how everything of a thread stands to its base: the branch in each of its folders, and each branch that was made for it and is
@@ -293,25 +293,10 @@ export function landingTool(context: Context, messages: Messages, locking: Locki
         throw new Error(pieces[0]?.over ?? `${thread.id} has no folder of its own by now. A branch lands from the folder in which its agents worked, before that is removed.`);
       }
       const { branch, base, tip, old, target, ahead, files, folder, data } = found;
-      /** Counts who else works where files would change. */
-      const others = async () => (target ? (await writersThere(scope, target)).length + (await usersAt(scope, target, ctx.cwd)) : 0);
-      const busy = await others();
+      /** Finds who else works where files would change. */
+      const others = async (): Promise<{ who: string[]; reasons: string[] }> => (target ? inTheWay(parts, target, ctx.cwd) : { who: [], reasons: [] });
+      const { who, reasons } = await others();
       const goal = `bring ${branch} into ${base}`;
-      /** Whether the check counted when the last question opened. */
-      let passed = false;
-      /** Asks the question that fits the check at this very moment: its kind decides whether the question may be answered without the user. */
-      const ask = (step: string, question: string, facts: string): Promise<boolean> => {
-        passed = isPassed(parts, thread.id, found);
-        const waits = passed ? "" : "No debugger passed exactly these commits, so this question waits for you, however long it takes.\n\n";
-        // Who else changed the same files is only a hint: it changes all the time while others work, and nobody decides by it.
-        const state = [data, folder, branch, base, tip, old, target];
-        const same = `with thread "${thread.id}" and otherwise the same parameters`;
-        const matter = { call, again: `branch_land for ${thread.id}`, same, step, goal, thread: thread.id, bound: true, state, facts };
-        return askBeside(parts, ctx, passed ? "landingPassed" : "landing", `${purpose(goal, params.why)}\n\n${waits}${question}`, matter);
-      };
-      if (target && !(await mayMove(parts, target, ctx.cwd, (_kind, question) => ask("moving", question, question), "landing", `Move ${base} forward in ${target}`))) {
-        return "Not landed: the user does not want the files to change there now. Ask how to go on.";
-      }
       const same = await alsoChanged(parts, thread.id, found);
       const check = await checkText(parts, thread.id, found);
       const text = [
@@ -321,15 +306,35 @@ export function landingTool(context: Context, messages: Messages, locking: Locki
         check,
         ...(same.length ? ["Others changed the same files, so they have to look again afterwards:", ...listed(same)] : []),
         target ? `${base} is checked out in ${target}; the files there change.` : `${base} is checked out nowhere, so no file changes.`,
+        ...reasons,
         "",
-        `Move ${base} forward to ${tip.slice(0, 12)}? Nothing is pushed.`,
+        `Move ${base} forward to ${tip.slice(0, 12)}${reasons.length ? " anyway" : ""}? Nothing is pushed.`,
       ];
-      if (!(await ask("landing", text.join("\n"), check))) return "Not landed: the user does not want this now. Ask how to go on.";
+      /** Whether the check counts at the moment the question opens: then the user may have set that it is not even shown. */
+      const passed = isPassed(parts, thread.id, found);
+      const matter = {
+        ...{ call, again: `branch_land for ${thread.id}`, same: `with thread "${thread.id}" and otherwise the same parameters`, step: "landing", goal },
+        // One question for all of it, so that one yes is enough. It holds for what it showed: these commits, this check, and whoever works there.
+        // Who else changed the same files is only a hint: it changes all the time while others work, and nobody decides by it.
+        ...{ thread: thread.id, bound: true, state: [data, folder, branch, base, tip, old, target], facts: [check, who] },
+      };
+      if (!(await askBeside(parts, ctx, passed ? "landingPassed" : "landing", `${purpose(goal, params.why)}\n\n${text.join("\n")}`, matter))) {
+        return "Not landed: the user does not want this now. Ask how to go on.";
+      }
       // The question can stand for long. What goes in is what the user saw, or nothing.
       try {
         const now = (await survey(parts, mine(thread.id), named, ctx.cwd)).find((piece) => piece.folder === folder);
         if (now?.reason) throw new Error(now.reason);
-        if (!now?.landing || !sameLanding(found, now.landing) || (await others()) > busy || (passed && !isPassed(parts, thread.id, found))) {
+        // Somebody who is done there by now is in nobody's way. Agents of other spaces are known only by their folder, so each one that the
+        // question showed stands for one of them.
+        const shown = [...who];
+        const more = (await others()).who.some((each) => {
+          const at = shown.indexOf(each);
+          if (at >= 0) shown.splice(at, 1);
+          return at < 0;
+        });
+        // The words about the check are what the user decided by, also when nobody had passed it.
+        if (!now?.landing || !sameLanding(found, now.landing) || more || (await checkText(parts, thread.id, found)) !== check) {
           return "Not landed: a branch, or who works there, changed while the user was asked, or its check did. Call this again, so that the user sees how it is now.";
         }
         // Once more: looking at the branches took a while, and after the base has moved it is too late to refuse.

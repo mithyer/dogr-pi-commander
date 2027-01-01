@@ -28,7 +28,8 @@ import {
 import type { Conversation } from "../conversation.ts";
 import type { Ask, End } from "../phone.ts";
 import type { Choice, Settings } from "../roles.ts";
-import { Countdown, agreesAt, clock } from "../unattended.ts";
+import { alwaysShown, onlyOnce } from "../ask.ts";
+import { Countdown, agreesAt, clock, shownFor } from "../unattended.ts";
 import { AgentCards, AgentWindow } from "./agents.ts";
 import { TICK, spinner } from "./beat.ts";
 import {
@@ -133,6 +134,8 @@ export interface ScreenActions {
   shorten(): void;
   /** Starts the commander again with the plugins the user wants now, as soon as it is done. */
   reload(): void;
+  /** Tells whether a question that is agreed to only once without the user has to wait for them now. */
+  waits(question: Question): boolean;
   /** Answers a question with one of its buttons. `alone` tells how long it waited in seconds when the user did not press it. */
   answer(question: Question, choice: number, alone?: number): void;
   /** The user put the form aside or brought it back, or a question of the window itself came or went: {@link Screen.waitsFor} may be another. */
@@ -985,12 +988,12 @@ export class Screen {
 
   /**
    * Shows how long the question on top still waits for the user, and tells how long that is. Only what is on top counts: below it nobody
-   * could read what is about to happen. A question of the window itself does not, because the user has just begun something there, nor does
-   * a form or a question that the user put aside.
+   * could read what is about to happen. A confirmation of the window itself does not, because the user has just begun something there (owner's
+   * decision of 2027-01-01), nor does a form or a question that the user put aside, or one that was agreed to without them once already.
    *
    * @returns the seconds that are left, how long it was to wait, and how it is answered then; undefined when it waits for good
    */
-  // TEST:ui.test.ts[unattended]
+  // TEST:ui.test.ts[unattended, once]
   #count(): { left: number; whole: number; go: () => void } | undefined {
     const card = this.#card?.question === this.#own?.question ? undefined : this.#card;
     const form = this.#formShown ? this.#form : undefined;
@@ -1000,8 +1003,9 @@ export class Screen {
       clearInterval(this.#counter);
       this.#counter = undefined;
     }
-    const wait = (card || form) && this.#unattended()?.[card ? "confirmations" : "form"];
-    const at = card && agreesAt(card.question);
+    const set = (card || form) && this.#unattended()?.[card ? "confirmations" : "form"];
+    const wait = set && card ? shownFor(set, alwaysShown(card.question.title)) : set;
+    const at = card && !(onlyOnce(card.question.title) && this.#actions.waits(card.question)) ? agreesAt(card.question) : undefined;
     const about = card ? (at === undefined ? undefined : card.question) : form && this.#talk.asked;
     const left = this.#countdown.look(about, wait || { on: false, seconds: 0 });
     const anew = "A key or the mouse starts the time anew.";
@@ -1360,7 +1364,7 @@ export class Screen {
     this.#actions.turned();
   }
 
-  /** Takes the answer to a question of pi or of the window itself. */
+  /** Takes the answer of the user to a question of pi or of the window itself. */
   #answer(question: Question, choice: number): void {
     const own = this.#own;
     if (question !== own?.question) return this.#actions.answer(question, choice);

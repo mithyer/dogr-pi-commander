@@ -255,7 +255,7 @@ test("unattended: the form is sent with the advice, but not while the user has p
   await until(() => terminal.statuses.at(-1)?.state !== "blocked", "nobody is waited for any more");
 });
 
-test("at once: a question is agreed to before the window shows it, except the one after failures", async (t) => {
+test("at once: a question is agreed to before the window shows it", async (t) => {
   const { terminal, told, write, settings } = open(t);
   const answers = () => ofType(told, "extension_ui_response");
   attend(settings, { confirmations: { on: true, seconds: 1, atOnce: true } });
@@ -268,57 +268,59 @@ test("at once: a question is agreed to before the window shows it, except the on
   assert.ok(terminal.statuses.every(({ state }) => state !== "blocked"), "nobody is called");
 });
 
-test("at once: failures wait all the same", async (t) => {
-  const { terminal, told, write, settings } = open(t);
-  attend(settings, { confirmations: { on: true, seconds: 0 } });
-  await until(() => told().length > 1, "pi listens");
-  write("ask after failures");
-  await until(() => terminal.text.includes("Several failures"), "the question is drawn");
-  await sleep(1_500);
-  assert.equal(ofType(told, "extension_ui_response").length, 0);
-  terminal.press("\x1b");
-});
+/** What stands above the buttons of a question that is shown for a minute although the user set "at once". */
+const FOR_A_MINUTE = /Without you: "([^"]+)" in (1:00|0:5\d)\./;
 
-for (const seconds of [0, 1]) {
-  test(`landing: only what a debugger passed is answered without the user, after ${seconds} s`, async (t) => {
-    const { terminal, told, write, settings } = open(t);
-    attend(settings, { confirmations: { on: true, seconds } });
+for (const [what, prompt, title] of [
+  ["whether the work goes on after failures", "ask after failures", "Several failures"],
+  ["a landing that no debugger passed", "ask to land", "Landing"],
+  ["a plugin with the title of one of them", "ask to land as plugin", "Landing"],
+] as const) {
+  test(`at once: ${what} is shown for a minute`, async (t) => {
+    const { terminal, told, write, settings, phone } = open(t);
+    attend(settings, { confirmations: { on: true, seconds: 0 } });
     await until(() => told().length > 1, "pi listens");
-    write("ask to land passed");
+    write(prompt);
+    await until(() => FOR_A_MINUTE.test(terminal.text), "the time is shown");
+    assert.ok(terminal.text.includes(title));
+    await until(() => phone().open !== undefined, "the phone hears of it");
+    assert.ok(Math.abs((phone().open as { answersAt: number }).answersAt - Date.now() - 60_000) < 3_000, "with its time");
+    await sleep(1_500);
+    assert.deepEqual(ofType(told, "extension_ui_response"), []);
+    terminal.press("\x1b");
+    await until(() => ofType(told, "extension_ui_response").length > 0, "the user answers");
+    assert.notEqual(ofType(told, "extension_ui_response")[0].confirmed, true);
+  });
+
+  test(`unattended: ${what} gets its yes after the time, and only when that is switched on`, async (t) => {
+    const { terminal, told, write, settings } = open(t);
+    await until(() => told().length > 1, "pi listens");
+    write(prompt);
+    await until(() => terminal.text.includes(title), "the question is drawn");
+    await sleep(1_500);
+    assert.ok(!terminal.text.includes("Without you"), "no time is shown");
+    assert.deepEqual(ofType(told, "extension_ui_response"), []);
+    attend(settings, { confirmations: { on: true, seconds: 1 } });
     await until(() => ofType(told, "extension_ui_response").length > 0, "it is answered");
     assert.equal(ofType(told, "extension_ui_response")[0].confirmed, true);
-
-    const drawn = terminal.text.length;
-    write("ask to land");
-    await until(() => terminal.text.slice(drawn).includes("Switch anyway?"), "the question is drawn");
-    await sleep(2_500);
-    assert.equal(ofType(told, "extension_ui_response").length, 1);
-    assert.ok(!terminal.text.slice(drawn).includes("Without you:"), "no time is shown");
-    terminal.press("\x1b");
-    await until(() => ofType(told, "extension_ui_response").length > 1, "the user answers");
-    assert.equal(ofType(told, "extension_ui_response")[1].confirmed, false);
+    await until(() => terminal.text.includes(`${title}: Yes (without you, after 1 s)`), "the conversation says so");
   });
 }
 
-test("unattended: whether the work goes on after failures waits for the user", async (t) => {
+test("at once: a landing that a debugger passed is not shown", async (t) => {
   const { terminal, told, write, settings } = open(t);
-  attend(settings, { confirmations: { on: true, seconds: 1 } });
+  attend(settings, { confirmations: { on: true, seconds: 0 } });
   await until(() => told().length > 1, "pi listens");
-  write("ask after failures");
-  await until(() => terminal.text.includes("Several failures"), "the question is drawn");
-  await sleep(2_500);
-  assert.deepEqual(ofType(told, "extension_ui_response"), []);
-  assert.ok(!terminal.text.includes("Without you"), "no time is shown");
-  terminal.press("\x1b");
-  await until(() => ofType(told, "extension_ui_response").length > 0, "the user answers");
-  assert.equal(ofType(told, "extension_ui_response")[0].confirmed, false);
+  write("ask to land passed");
+  await until(() => ofType(told, "extension_ui_response").length > 0, "it is answered");
+  assert.equal(ofType(told, "extension_ui_response")[0].confirmed, true);
+  assert.ok(!terminal.text.includes("Switch anyway?"));
 });
 
 for (const seconds of [0, 1]) {
   for (const [what, prompt, title] of [
     ["a question that nobody declared", "ask undeclared", "Delete everything"],
     ["a question that does not say what it is", "ask without a word", "Delete everything"],
-    ["a plugin with the title of one that always waits", "ask to land as plugin", "Landing"],
   ] as const) {
     test(`undeclared: ${what} waits for the user, after ${seconds} s`, async (t) => {
       const { terminal, told, write, settings } = open(t);
@@ -347,17 +349,62 @@ for (const seconds of [0, 1]) {
   });
 }
 
-test("unattended: what the user begins in the window waits for the user", async (t) => {
-  const { terminal, told, write, settings } = open(t);
+for (const seconds of [0, 1]) {
+  test(`unattended: what the user begins in the window waits for the user, after ${seconds} s`, async (t) => {
+    const { terminal, told, write, settings, phone } = open(t);
+    attend(settings, { confirmations: { on: true, seconds } });
+    await until(() => told().length > 1, "pi listens");
+    write("work");
+    await until(() => terminal.text.includes("Stop (Esc)"), "it works");
+    write("/new");
+    await until(() => terminal.text.includes("Start a new conversation?"), "the window asks");
+    await sleep(2_500);
+    assert.equal(ofType(told, "new_session").length, 0);
+    assert.ok(!/without you/i.test(terminal.text), "no time is shown, and nothing was done alone");
+    terminal.press("\x1b");
+    await until(() => phone().open === undefined, "nothing waits any more");
+    assert.deepEqual(ends(phone), ["computer"]);
+  });
+}
+
+test("once: after failures the work goes on alone one time, and again only after the user answered", async (t) => {
+  const { terminal, told, write, settings, phone } = open(t);
+  const answers = () => ofType(told, "extension_ui_response").map(({ confirmed }) => confirmed);
+  /** Makes sure that the question that is open now is not answered without the user. */
+  const waits = async (so: boolean[]) => {
+    await sleep(2_500);
+    assert.deepEqual(answers(), so);
+    const { open: asked } = phone();
+    assert.ok(asked !== undefined && !("answersAt" in asked), "it is open, without a time");
+  };
   attend(settings, { confirmations: { on: true, seconds: 1 } });
   await until(() => told().length > 1, "pi listens");
-  write("work");
-  await until(() => terminal.text.includes("Stop (Esc)"), "it works");
-  write("/new");
-  await until(() => terminal.text.includes("Start a new conversation?"), "the window asks");
+  write("keep failing");
+  await until(() => answers().length === 1, "the first is agreed to");
+  await waits([true]);
+  // The harmless button is the chosen one, so the user goes to the other.
+  terminal.press("\x1b[D");
+  terminal.press("\r");
+  await until(() => answers().length === 3, "the third is agreed to alone once more");
+  await waits([true, true, true]);
+  assert.deepEqual(ends(phone).sort(), ["alone 0", "alone 0", "computer 0"]);
+});
+
+test("once: what else is answered without the user does not count, and their own words do", async (t) => {
+  const { terminal, told, write, settings } = open(t);
+  const answers = () => ofType(told, "extension_ui_response").length;
+  attend(settings, { confirmations: { on: true, seconds: 1 }, form: { on: true, seconds: 1 } });
+  await until(() => told().length > 1, "pi listens");
+  write("fail around other questions");
+  await until(() => told().some(({ message }) => message?.startsWith("[note of dgrm")), "a question and the form are answered alone");
   await sleep(2_500);
-  assert.equal(ofType(told, "new_session").length, 0);
+  assert.equal(answers(), 2, "the second one about failures waits");
   terminal.press("\x1b");
+  await until(() => answers() === 3, "the user answers");
+  write("ask after failures");
+  await until(() => answers() === 4, "it is agreed to alone");
+  write("ask after failures");
+  await until(() => answers() === 5, "and after a text of the user again");
 });
 
 test("form: put aside while everything rests it no longer blocks, and brought back it does", async (t) => {
@@ -1637,8 +1684,8 @@ test("beside: a newer version does not wait for it", async (t) => {
   assert.deepEqual([renewed, answersOf(told)], [1, []]);
 });
 
-test("beside: without the user only what is declared is agreed to, and nothing while it is aside", async (t) => {
-  for (const [prompt, agrees] of [["ask beside passed", true], ["ask beside", false]] as const) {
+test("beside: without the user it is agreed to, but not while it is aside", async (t) => {
+  for (const prompt of ["ask beside passed", "ask beside"]) {
     const { terminal, told, settings } = await besides(t, prompt);
     await sleep(600);
     terminal.press("\x1b");
@@ -1646,14 +1693,8 @@ test("beside: without the user only what is declared is agreed to, and nothing w
     await sleep(2_500);
     assert.deepEqual(answersOf(told), [], "it is aside");
     terminal.press("\x07");
-    if (agrees) {
-      await until(() => answersOf(told).length > 0, "it is answered");
-      assert.equal(answersOf(told)[0].confirmed, true);
-    } else {
-      await sleep(2_500);
-      assert.deepEqual(answersOf(told), []);
-      terminal.press("\x1b");
-    }
+    await until(() => answersOf(told).length > 0, "it is answered");
+    assert.equal(answersOf(told)[0].confirmed, true);
   }
 });
 

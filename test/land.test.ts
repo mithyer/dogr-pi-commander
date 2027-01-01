@@ -9,7 +9,7 @@ import { Undelivered } from "../src/delivery.ts";
 import { snapshot } from "../src/snapshot.ts";
 import type { Report } from "../src/tasks.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
-import { repository, submodule, until } from "./fixture.ts";
+import { pane, repository, submodule, until } from "./fixture.ts";
 import { inSpace } from "./space.ts";
 
 /** The reason that goes with each call. */
@@ -61,6 +61,16 @@ async function landing(t: TestContext, agents = 5, askWait?: number) {
     task(id).note({ kind: "rest", why: "report", at: Date.now() });
   };
   return { ...space, ...project, project, task, rests, inTree, atHome, goal, land, ran };
+}
+
+/** Puts the pane of the user that is working into a folder, as the one of another terminal when that is named. */
+function userWorksIn(dir: string, folder: string, terminal?: string): void {
+  const file = join(dir, "world.json");
+  const picture = JSON.parse(readFileSync(file, "utf8"));
+  const pane = picture.machines[1].workspaces[0].tabs[0].panes[1];
+  pane.foreground.cwd = folder;
+  if (terminal) pane.id.native = terminal;
+  writeFileSync(file, JSON.stringify(picture));
 }
 
 /** Where a branch is. */
@@ -225,13 +235,7 @@ test("while the question stands: a branch that moved or somebody who began to wo
       ctx.ui.confirm = confirm;
     }
   };
-  /** Puts the pane of the user that is working into a folder. */
-  const userIn = (where: string) => {
-    const file = join(r.dir, "world.json");
-    const picture = JSON.parse(readFileSync(file, "utf8"));
-    picture.machines[1].workspaces[0].tabs[0].panes[1].foreground.cwd = where;
-    writeFileSync(file, JSON.stringify(picture));
-  };
+  const userIn = (where: string) => userWorksIn(r.dir, where);
   assert.match(await during(() => commit(tree, "late.txt")), /^Not landed: a branch, or who works there, changed/);
   gitIn(tree)("reset", "--quiet", "--hard", tip);
   assert.match(await during(() => userIn(folder)), /^Not landed: a branch, or who works there, changed/);
@@ -416,20 +420,21 @@ test("closed for a check: its change stays in sight while its thread is only don
   assert.doesNotMatch(await call("space_status"), /Closed to make room/);
 });
 
-test("passed: only a check of exactly these commits lets the question be answered without the user", async (t) => {
+test("passed: only a check of exactly these commits gives the question the title of one that was passed", async (t) => {
   const { goal, land, inTree, ran, start, rests, asked, texts, user, call } = await landing(t);
   await goal("one");
   const tree = await inTree("t1", "feat/one", "c1");
   commit(tree, "one.txt");
   user.confirm = false;
-  /** Asks, and returns the title of the question and whether it says that it waits. */
+  /** Asks, and returns the title of the question. Nothing in it says that it waits for good. */
   const question = async () => {
     asked.length = texts.length = 0;
     assert.match(await land(), /^Not landed: the user/);
     assert.equal(asked.length, 1);
-    return [asked[0], texts[0]!.includes("this question waits for you, however long it takes")];
+    assert.doesNotMatch(texts[0]!, /waits for you/);
+    return asked[0];
   };
-  const [waits, answered] = [["Landing", true], ["Landing, passed by a debugger", false]];
+  const [waits, answered] = ["Landing", "Landing, passed by a debugger"];
   assert.deepEqual(await question(), waits, "nobody looked");
   await call("review_skip", { task: "c1", reason: "made up" }).catch(() => undefined);
   assert.deepEqual(await question(), waits, "the check was left out");
@@ -496,32 +501,25 @@ test("passed: nothing uncommitted in a submodule and no other commit while it lo
   assert.equal(await title({}, { inside: true }), "Landing");
 });
 
-test("passed: a check that stops to count while the question about others stands changes the title of the next one", async (t) => {
+test("one question: it shows who works there and the commits, and nothing lands when the check stops to count", async (t) => {
   const { folder, goal, land, inTree, ran, start, rests, asked, texts, ctx, r } = await landing(t);
   await goal("one");
   const tree = await inTree("t1", "feat/one", "c1");
-  commit(tree, "one.txt");
+  const tip = commit(tree, "one.txt");
   await start("debugger", "report", { checks: "c1" });
   await rests("d1");
   ran("d1", tree, [], "done");
   // An agent of the user works in the folder in which main is checked out.
-  const file = join(r.dir, "world.json");
-  const picture = JSON.parse(readFileSync(file, "utf8"));
-  picture.machines[1].workspaces[0].tabs[0].panes[1].foreground.cwd = folder;
-  writeFileSync(file, JSON.stringify(picture));
+  userWorksIn(r.dir, folder);
   const { confirm } = ctx.ui;
-  let first = true;
-  ctx.ui.confirm = async (...words) => {
-    if (first) ran("d1", tree, [], "rejected");
-    first = false;
-    return confirm(...words);
-  };
+  ctx.ui.confirm = async (...words) => (ran("d1", tree, [], "rejected"), confirm(...words));
   asked.length = texts.length = 0;
-  await land();
+  assert.match(await land(), /^Not landed: a branch[^]*or its check did/);
+  ctx.ui.confirm = confirm;
+  assert.match(await land(), /^Landed: main/);
   assert.deepEqual(asked, ["Landing, passed by a debugger", "Landing"]);
-  assert.match(texts[0]!, /working there/);
-  assert.doesNotMatch(texts[0]!, /waits for you/);
-  assert.match(texts[1]!, /this question waits for you, however long it takes/);
+  for (const text of texts) assert.match(text, /change one\.txt[^]*1 agent\(s\) of yours are working there\.[^]*Move main forward to [0-9a-f]{12} anyway\?/);
+  assert.equal(at(folder, "main"), tip);
 });
 
 test("taken over: a thread that goes on with a branch another one landed has not landed anything by that", async (t) => {
@@ -608,22 +606,27 @@ test("later: a yes does not count for a branch that moved, and a no is told and 
   assert.equal(at(folder, "main"), first);
 });
 
-test("later: a landing that asks twice asks each question once", async (t) => {
+test("later: one yes lands also where somebody works", async (t) => {
   const { land, folder, tip, open, word, asked, texts, r } = await later(t);
-  const file = join(r.dir, "world.json");
-  const picture = JSON.parse(readFileSync(file, "utf8"));
-  picture.machines[1].workspaces[0].tabs[0].panes[1].foreground.cwd = folder;
-  writeFileSync(file, JSON.stringify(picture));
-  await land();
-  assert.match(texts.at(-1)!, /working there/);
+  userWorksIn(r.dir, folder);
+  assert.match(await land(), /^The user is asked/);
+  assert.match(texts.at(-1)!, /change one\.txt[^]*working there/);
   open[0]!(true);
   await word(/was answered with yes/);
-  await land();
-  assert.doesNotMatch(texts.at(-1)!, /working there/);
-  open[1]!(true);
-  await until(() => open.length === 2 && asked.length === 2);
   assert.match(await land(), /^Landed: main/);
-  assert.deepEqual([asked.length, at(folder, "main")], [2, tip]);
+  assert.deepEqual([asked.length, at(folder, "main")], [1, tip]);
+});
+
+test("later: the yes holds only for those who were shown to work there", async (t) => {
+  const { land, folder, open, word, asked, r } = await later(t);
+  const first = at(folder, "main");
+  userWorksIn(r.dir, folder);
+  await land();
+  userWorksIn(r.dir, folder, "made-up");
+  open[0]!(true);
+  await word(/was answered with yes/);
+  assert.match(await land(), /^The user is asked/, "as many, but somebody else");
+  assert.deepEqual([asked.length, at(folder, "main")], [2, first]);
 });
 
 test("later: /stop takes the question back, and that is no answer", async (t) => {
@@ -689,4 +692,53 @@ test("later, gone: with its thread the question goes, and a call that names none
   assert.equal(at(folder, "main"), first);
   assert.match(await land("t1"), /^Landed: main/);
   assert.deepEqual([asked.length, at(folder, "main")], [2, tip]);
+});
+
+test("while the question stands: a rejection that arrives while the question is open stops a landing that had not passed either", async (t) => {
+  const { folder, goal, land, inTree, ran, start, rests, ctx } = await landing(t);
+  await goal("one");
+  const tree = await inTree("t1", "feat/one", "c1");
+  commit(tree, "one.txt");
+  await start("debugger", "report", { checks: "c1" });
+  await rests("d1");
+  ran("d1", tree, [], "done");
+  // Another commit arrives after the check, so the question shows an earlier pass and not a current one.
+  commit(tree, "two.txt");
+  const first = at(folder, "main");
+  const { confirm } = ctx.ui;
+  ctx.ui.confirm = async (...words) => (ran("d1", tree, [], "rejected"), confirm(...words));
+  try {
+    assert.match(await land(), /^Not landed: a branch[^]*or its check did/);
+  } finally {
+    ctx.ui.confirm = confirm;
+  }
+  assert.equal(at(folder, "main"), first);
+});
+
+test("while the question stands: a second user agent in another space is not hidden by one that left this space", async (t) => {
+  const { folder, goal, land, inTree, ctx, r } = await landing(t);
+  await goal("one");
+  const tree = await inTree("t1", "feat/one", "c1");
+  commit(tree, "one.txt");
+  const first = at(folder, "main");
+  const file = join(r.dir, "world.json");
+  /** Puts one working user pane of this space and `other` working user panes of another space into the target folder. */
+  const setPanes = (here: boolean, other: number) => {
+    const picture = JSON.parse(readFileSync(file, "utf8"));
+    picture.machines[1].workspaces[0].tabs[0].panes[1].foreground.cwd = here ? folder : "/work/app";
+    picture.machines[1].workspaces[1].tabs[0].panes = Array.from({ length: other }, (_, i) =>
+      pane(`t${4 + i}`, { cwd: folder, foreground: { name: "zsh", cwd: folder }, activity: { state: "working", failed: false } }),
+    );
+    writeFileSync(file, JSON.stringify(picture));
+  };
+  setPanes(true, 1);
+  const { confirm } = ctx.ui;
+  // The pane in this space leaves while a second pane in another space starts working in the target folder.
+  ctx.ui.confirm = async (...words) => (setPanes(false, 2), confirm(...words));
+  try {
+    assert.match(await land(), /^Not landed: a branch, or who works there, changed/);
+  } finally {
+    ctx.ui.confirm = confirm;
+  }
+  assert.equal(at(folder, "main"), first);
 });

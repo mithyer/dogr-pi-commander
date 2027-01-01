@@ -48,6 +48,8 @@ const later = (act) => {
     note({ type: "later" });
   }, 1_000);
 };
+/** What follows one after the other, each once a question or a form was answered, without a word of the user in between. */
+let next = [];
 /** How many conversations there were. */
 let sessions = 1;
 /** The earlier conversation that was gone back to, if any. */
@@ -83,6 +85,7 @@ process.stdin.on("data", (piece) => {
       const models = [{ provider: "local", id: "strong" }, { provider: "local", id: "fast" }];
       send({ type: "response", command: "get_available_models", success: true, data: { models } });
     } else if (record.type === "set_model") send({ type: "response", command: "set_model", success: true, data: {} });
+    else if (next.length && (record.type === "extension_ui_response" || record.message?.startsWith("[note of dgrm"))) next.shift()();
     else if (record.type === "extension_ui_response") say("Thank you.");
     else if (record.type === "prompt" && record.message === "ask") {
       card();
@@ -113,6 +116,12 @@ process.stdin.on("data", (piece) => {
       mark();
       show("Delete everything");
     } else if (record.type === "prompt" && record.message === "ask after failures") {
+      card("Several failures");
+    } else if (record.type === "prompt" && record.message === "keep failing") {
+      next = Array.from({ length: 3 }, () => () => card("Several failures"));
+      card("Several failures");
+    } else if (record.type === "prompt" && record.message === "fail around other questions") {
+      next = [() => card(), askUser, () => card("Several failures")];
       card("Several failures");
     } else if (record.type === "prompt" && record.message === "ask to land") {
       card("Landing");

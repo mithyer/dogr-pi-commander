@@ -13,7 +13,8 @@ import { answersText } from "../questions.ts";
 import { crashed } from "../resume.ts";
 import { choosePreset, chosenPreset, presetFile } from "../preset.ts";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
-import { agreesAt } from "../unattended.ts";
+import { alwaysShown, onlyOnce } from "../ask.ts";
+import { Once, agreesAt, isAlone } from "../unattended.ts";
 import { VERSION, isNewer } from "../version.ts";
 import { ExchangeReader } from "./exchange.ts";
 import { worksIn } from "./links.ts";
@@ -265,6 +266,12 @@ export function runUi(
       child.stdin.end();
       setTimeout(() => child.kill(), END_WITHIN).unref();
     };
+    /**
+     * Whether the work went on after failures without the user already. It counts anew with what the user does about the work: their own
+     * answer to any question or form, here or from the phone, a text of theirs, stopping, another conversation, and bringing an agent back.
+     */
+    // TEST:ui.test.ts[once]
+    const once = new Once(tasks);
     /** Whether a question beside the work was answered since everything was taken back the last time. */
     let besideAnswered = false;
     /**
@@ -276,6 +283,8 @@ export function runUi(
       if (!question || !choice) return;
       const how = request !== undefined ? "phone" : alone === undefined ? "computer" : "alone";
       askFile?.ended(question, { how, button: at, ...(request === undefined ? {} : { request }) });
+      if (alone === undefined) once.renew();
+      else if (onlyOnce(question.title)) once.use();
       send(choice.reply);
       if (question.beside !== undefined) besideAnswered = true;
       talk.answered(question, choice.label, alone, request !== undefined);
@@ -287,8 +296,8 @@ export function runUi(
     const agreeAtOnce = () => {
       for (const question of [...talk.questions]) {
         const at = agreesAt(question);
-        // What the user put aside they want to decide themselves.
-        if (at === undefined || screen.isAside(question)) continue;
+        // What the user put aside they want to decide themselves. What has to be shown is counted down for in the window.
+        if (at === undefined || screen.isAside(question) || alwaysShown(question.title)) continue;
         try {
           const { on, seconds } = readSettings(file).unattended.confirmations;
           if (on && seconds === 0) answer(at, question, { alone: 0 });
@@ -392,6 +401,7 @@ export function runUi(
      */
     // TEST:ui.test.ts[pictures]
     const say = (text: string, own = text, note?: string) => {
+      if (!isAlone(text)) once.renew();
       talk.said(text);
       if (note) talk.note(note, "info");
       const { pictures, left } = picturesIn(own);
@@ -446,11 +456,13 @@ export function runUi(
         },
         say: (text, own) => say(text, own),
         stop: () => {
+          once.renew();
           declineAll();
           send({ type: "abort" });
         },
         // TEST:ui.test.ts[beside]
         takeBack: () => {
+          once.renew();
           if (!besideAnswered) return false;
           besideAnswered = false;
           declineAll();
@@ -460,17 +472,20 @@ export function runUi(
         },
         // Our extension does it: it knows the agents, and it keeps their news from waking the commander again.
         stopAll: () => {
+          once.renew();
           declineAll();
           send({ id: "stop", type: "prompt", message: `/${STOP_ALL}` });
         },
         // TEST:ui.test.ts[window: Enter]
         bringBack: (task) => {
+          once.renew();
           talk.note(`Bringing ${task} back …`, "info");
           send({ id: "back", type: "prompt", message: `/${BRING_BACK} ${task}` });
           screen.update();
         },
         conversations: () => (resume ? conversationsOf(resume.conversations, remembered) : []),
         resume: (path) => {
+          once.renew();
           declineAll();
           screen.footer.leaving();
           send({ id: "resume", type: "switch_session", sessionPath: path });
@@ -481,12 +496,14 @@ export function runUi(
           screen.update();
         },
         restart: () => {
+          once.renew();
           declineAll();
           talk.clear();
           screen.footer.leaving();
           send({ id: "new", type: "new_session" });
           screen.update();
         },
+        waits: (question) => once.waits(question),
         answer: (question, at, alone) => answer(at, question, { alone }),
         turned: () => tellStatus(),
         shown: writeAsks,
