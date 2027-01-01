@@ -14,7 +14,7 @@ import { type Said, findingOf, keepsFailing, saidBy, skipsOf } from "./recheck.t
 import { type Unchecked, type Work, commandFor, runsOf, sharesThread, touchedChecks, uncheckedOf, undecidedOf, type Undecided } from "./review.ts";
 import { type Choice, type Limits, type Role, settingsFile } from "./roles.ts";
 import type { FolderFacts, SpaceScope } from "./scope.ts";
-import { type Note, type Order, type Report, type Rest, type Kept, type Seen, type Task, TaskFolder, isFailure, lastInstruction, tasksPlace, type Question, openQuestions, sinceOpened, waits } from "./tasks.ts";
+import { type Note, type Order, type Report, type Rest, type Kept, type Seen, type Task, TaskFolder, isFailure, lastInstruction, nextOrder, tasksPlace, type Question, openQuestions, sinceOpened, waits } from "./tasks.ts";
 import { type CacheState, cacheOf, neededSoon } from "./warm.ts";
 
 /** How long an agent may take to come up, in milliseconds. */
@@ -1429,7 +1429,8 @@ export class Crew {
       const orders = other.orders();
       /** The instruction it works on, while its notes are gone through. */
       let on: Order | undefined;
-      const reports = other.notes().flatMap((note) => {
+      const notes = other.notes();
+      const reports = notes.flatMap((note) => {
         if (note.kind === "took" && orders[note.order]?.kind === "instruction") on = orders[note.order];
         return note.kind === "report" && (!on || about(on)) ? [{ ...note, asked: on?.at ?? note.at, here: sharesThread({ thread: on?.thread }, current) }] : [];
       });
@@ -1438,13 +1439,13 @@ export class Crew {
       const { state } = factsOfTask(other);
       const judged = reports.findLast(({ here, report: { outcome } }) => here && (outcome === "done" || outcome === "rejected"));
       if (state !== "gone" && judged && judged.at > (open?.at ?? 0)) open = { by: id, at: judged.at };
-      // A debugger at work counts from when it was asked, also while it waits for an answer or changes its model. One at rest or gone
-      // counts only for what it reported on, as it was when it was asked: else nobody looked, and the change waits again.
-      const times =
-        state === "working"
-          ? orders.flatMap((order) => (order.kind === "instruction" && about(order) ? [order.at ?? 0] : []))
-          : reports.map(({ asked }) => asked);
-      decided = Math.max(decided, ...times);
+      // A debugger counts for what it reported on, as it was when it was asked. While it works, also when it waits for an answer or
+      // changes its model, it counts as well for what it was asked since it last came to rest or was opened again. For a check that
+      // was cut off before nobody looked, whatever it does now.
+      const cut = notes.findLastIndex((note) => note.kind === "rest" || note.kind === "reopened");
+      const now = state === "working" ? orders.slice(nextOrder(notes.slice(0, cut + 1))) : [];
+      const asked = now.flatMap((order) => (order.kind === "instruction" && about(order) ? [order.at ?? 0] : []));
+      decided = Math.max(decided, ...reports.map((each) => each.asked), ...asked);
     }
     const left = undecidedOf(author, finished.map(({ at }) => at), decided);
     const own = from ? from.thread : current;

@@ -1964,6 +1964,23 @@ test("threads: a check or a skip names the work for other threads that it covers
   assert.doesNotMatch(await call("agent_send", { task: "d1", instruction: "report" }), /also covers/, "that work was for no thread");
 });
 
+test("threads: sending an interrupted debugger to another thread does not count its old interrupted check or claim to cover it", async (t) => {
+  const { start, call, r, scope } = await inSpace(t, { limits: { agents: 5 } });
+  const [c1, d1] = ["c1", "d1"].map((id) => taskOf(r.env, scope.key, id)) as [TaskFolder, TaskFolder];
+  await call("goal_status", { state: "active", summary: "one" });
+  await start("coder", "report");
+  await rests(c1, 1);
+  await start("debugger", "work", { checks: "c1" });
+  await until(() => d1.notes().some((note) => note.kind === "busy"));
+  d1.note({ kind: "rest", why: "stopped", at: Date.now() });
+  await call("goal_status", { state: "parked", thread: "t1" });
+  await call("goal_status", { state: "active", summary: "two", thread: "new" });
+  // d1 goes on to unrelated work in t2; its interrupted check in t1 must not count while it works.
+  const sent = await call("agent_send", { task: "d1", instruction: "work", thread: "t2" });
+  assert.doesNotMatch(sent, /also covers/, "t2 does not cover the interrupted check of t1");
+  assert.match(await call("task_report", { task: "c1" }), /"undecided":/, "c1's change in t1 still waits while d1 works in t2");
+});
+
 test("threads: order holds back a coder until the thread before it is over, and says who can go on then", async (t) => {
   const { start, call, sent, handlers, ctx, r, scope } = await inSpace(t, { limits: { agents: 5 } });
   const reminders = () => sent.filter((line) => line.includes("still open"));

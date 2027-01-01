@@ -1108,6 +1108,54 @@ test("decide: a debugger at rest counts only for the work it was asked about and
   assert.equal(crew.undecided("c1")!.elsewhere, undefined, "that was decided");
 });
 
+test("decide: a debugger at work in another thread counts for what it reported on, and not for a check that was cut off", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  const task = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+  const later = () => new Promise((done) => setTimeout(done, 5));
+  const busy = (id: string) => task(id).notes().filter((note) => note.kind === "busy").length;
+  const reports = async (id: string) => {
+    await later();
+    task(id).note({ kind: "report", report: { outcome: "done", summary: "made up" }, at: Date.now() });
+    task(id).note({ kind: "rest", why: "report", at: Date.now() });
+    await later();
+  };
+  /** Sends the debugger on and waits until it works. */
+  const goes = async (thread: string) => {
+    const before = busy("d1");
+    await crew.send("d1", "work", { thread });
+    await until(() => busy("d1") > before);
+    assert.equal(crew.report("d1").agent.state, "working");
+  };
+  await crew.start({ ...wanted(r, "work"), thread: "t1" });
+  await until(() => busy("c1"));
+  await reports("c1");
+  await crew.start({ ...wanted(r, "work", "debugger"), checks: "c1", thread: "t1" });
+  await until(() => busy("d1"));
+  await reports("d1");
+  await goes("t2");
+  assert.equal(crew.undecided("c1"), undefined, "it reported on that before it went to t2");
+
+  // A check that was interrupted, and one whose pi crashed in the middle of it.
+  for (const cut of ["rest", "reopened"]) {
+    await reports("d1");
+    await reports("c1");
+    assert.ok(crew.undecided("c1"));
+    await goes("t1");
+    assert.equal(crew.undecided("c1"), undefined, "it is at it");
+    const d1 = task("d1");
+    if (cut === "rest") d1.note({ kind: "rest", why: "stopped", at: Date.now() });
+    else {
+      const started = d1.notes().findLast((note) => note.kind === "started")!;
+      d1.note({ kind: "reopened", orders: d1.orders().length, at: Date.now() });
+      d1.note(started);
+    }
+    await later();
+    await goes("t2");
+    assert.ok(crew.undecided("c1"), `nobody looked: ${cut}`);
+  }
+});
+
 /** Gives an agent of the stand-in a conversation, as the real worker extension notes it. */
 function converse(r: Rig, folder: TaskFolder): string {
   const session = join(r.dir, "pi-sessions", "one.jsonl");
