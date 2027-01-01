@@ -428,22 +428,26 @@ export function keepRules(context: Context, models: Models, messages: Messages) 
   };
 
   /**
-   * Counts the user's own agents that are working in the checkout a folder belongs to, those in other spaces included. For a submodule
+   * Finds the user's own agents that are working in the checkout a folder belongs to, those in other spaces included. For a submodule
    * those in the project around it count as well, but none that was started further up, for example in the home folder of the user.
    *
    * @param scope - the space
    * @param folder - the folder
    * @param home - the folder of the commander
-   * @returns their number
+   * @returns an entry for each: its terminal, or its folder when it is in another space, of which nothing else is told
    */
   // TEST:extension.test.ts[branch, somebody else works, submodule]
-  const usersAt = async (scope: SpaceScope, folder: string, home: string): Promise<number> => {
+  const usersIn = async (scope: SpaceScope, folder: string, home: string): Promise<string[]> => {
     const { panes } = await scope.status();
     // A change of files concerns the whole checkout, not only the folder that was named.
     const top = (await scope.repository(folder))?.top ?? folder;
-    const here = panes.filter((pane) => pane.owner === "user" && pane.state === "working").map((pane) => pane.folder);
-    return [...here, ...(await scope.elsewhere())].filter((each) => within(each, top) || (within(each, home) && overlap(each, top))).length;
+    const here = panes.filter((pane) => pane.owner === "user" && pane.state === "working").map(({ terminal, folder }) => ({ name: terminal, folder }));
+    const elsewhere = (await scope.elsewhere()).map((folder) => ({ name: folder, folder }));
+    return [...here, ...elsewhere].filter((each) => within(each.folder, top) || (within(each.folder, home) && overlap(each.folder, top))).map(({ name }) => name);
   };
+
+  /** Counts what {@link usersIn} finds. */
+  const usersAt = async (scope: SpaceScope, folder: string, home: string): Promise<number> => (await usersIn(scope, folder, home)).length;
 
   /**
    * Tells whether a task in a folder could go into a worktree instead.
@@ -456,6 +460,29 @@ export function keepRules(context: Context, models: Models, messages: Messages) 
   const couldMove = async (scope: SpaceScope, folder: string): Promise<boolean> => {
     const top = (await scope.repository(folder))?.top;
     return top !== undefined && !existsSync(join(top, ".gitmodules"));
+  };
+
+  /**
+   * Finds who works in a folder whose files are about to change, other than the agents of this commander.
+   *
+   * @param parts - the space with its agents
+   * @param folder - the folder
+   * @param home - the folder of the commander
+   * @returns `who` with an entry for each of them, in a fixed order, and `reasons` with what the user has to read about them before they agree
+   * @throws Error while an agent of this commander changes the folder
+   */
+  // TEST:extension.test.ts[branch], land.test.ts[one question, while the question stands, later]
+  const inTheWay = async ({ scope, crew }: Parts, folder: string, home: string): Promise<{ who: string[]; reasons: string[] }> => {
+    crew.oneWriter(folder);
+    const working = await usersIn(scope, folder, home);
+    // Asked each time: a yes to share the folder is no yes to another branch.
+    const others = (await writersThere(scope, folder)).map(({ key }) => key);
+    // Asked by plain code: the files change under the hands of whoever works there.
+    const reasons = [
+      ...(others.length ? [`${others.length} agent(s) of another commander work there; the files change for them too.`] : []),
+      ...(working.length ? [`${working.length} agent(s) of yours are working there.`] : []),
+    ];
+    return { who: [...others, ...working].sort(), reasons };
   };
 
   /**
@@ -472,22 +499,14 @@ export function keepRules(context: Context, models: Models, messages: Messages) 
    * @throws Error while an agent of this commander changes the folder
    */
   // TEST:extension.test.ts[branch]
-  const mayMove = async ({ scope, crew }: Parts, folder: string, home: string, ask: Ask, kind: Named, step: string): Promise<boolean> => {
-    crew.oneWriter(folder);
-    const working = await usersAt(scope, folder, home);
-    // Asked each time: a yes to share the folder is no yes to another branch.
-    const others = (await writersThere(scope, folder)).length;
-    // Asked by plain code: the files change under the hands of whoever works there.
-    const reasons = [
-      ...(others ? [`${others} agent(s) of another commander work there; the files change for them too.`] : []),
-      ...(working ? [`${working} agent(s) of yours are working there.`] : []),
-    ];
+  const mayMove = async (parts: Parts, folder: string, home: string, ask: Ask, kind: Named, step: string): Promise<boolean> => {
+    const { reasons } = await inTheWay(parts, folder, home);
     return reasons.length === 0 || ask(kind, `${reasons.join(" ")} ${step} anyway?`);
   };
 
   return {
     beside, kept, findingIn, onlyFinder, mayTouch, mayGoOn, unchecked, writersThere, mayShare, othersIn, planMode, modeLine, mayWrite,
-    claimPlace, settle, mayGoTo, usersAt, couldMove, mayMove,
+    claimPlace, settle, mayGoTo, usersAt, couldMove, inTheWay, mayMove,
   };
 }
 

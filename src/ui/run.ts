@@ -13,6 +13,7 @@ import { answersText } from "../questions.ts";
 import { crashed } from "../resume.ts";
 import { choosePreset, chosenPreset, presetFile } from "../preset.ts";
 import { type Choice, isModelName, readSettings, settingsFile, writeSettings } from "../roles.ts";
+import { alwaysShown } from "../ask.ts";
 import { agreesAt } from "../unattended.ts";
 import { VERSION, isNewer } from "../version.ts";
 import { ExchangeReader } from "./exchange.ts";
@@ -287,8 +288,8 @@ export function runUi(
     const agreeAtOnce = () => {
       for (const question of [...talk.questions]) {
         const at = agreesAt(question);
-        // What the user put aside they want to decide themselves.
-        if (at === undefined || screen.isAside(question)) continue;
+        // What the user put aside they want to decide themselves. What has to be shown is counted down for in the window.
+        if (at === undefined || screen.isAside(question) || alwaysShown(question.title)) continue;
         try {
           const { on, seconds } = readSettings(file).unattended.confirmations;
           if (on && seconds === 0) answer(at, question, { alone: 0 });

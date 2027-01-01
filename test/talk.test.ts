@@ -185,7 +185,7 @@ test("requests: a question of a plugin is told from one of ours by where it come
   assert.equal(talk.status, "", "the footer stays as it is");
 });
 
-test("requests: only what is declared to agree may be answered without the user", () => {
+test("requests: only what is declared as a question of the list may be answered without the user", () => {
   /** What is known about a question after this text. */
   const after = (text?: string) => {
     const talk = new Talk();
@@ -195,7 +195,7 @@ test("requests: only what is declared to agree may be answered without the user"
     return [question!.ours, question!.agrees, agreesAt(question!)];
   };
   assert.deepEqual(after(JSON.stringify({ kind: "push", title: "Push" })), [true, true, 0]);
-  assert.deepEqual(after(JSON.stringify({ kind: "failures", title: "Push" })), [true, false, undefined]);
+  assert.deepEqual(after(JSON.stringify({ kind: "failures", title: "Push" })), [true, true, 0], "no kind waits for good any more");
   // Not on the list, also not by a name that every object has.
   for (const kind of ["made-up", "constructor", "__proto__", 1, undefined]) assert.deepEqual(after(JSON.stringify({ kind, title: "Push" })), [true, false, undefined], String(kind));
   // Nothing that says what comes.

@@ -28,7 +28,8 @@ import {
 import type { Conversation } from "../conversation.ts";
 import type { Ask, End } from "../phone.ts";
 import type { Choice, Settings } from "../roles.ts";
-import { Countdown, agreesAt, clock } from "../unattended.ts";
+import { alwaysShown } from "../ask.ts";
+import { Countdown, agreesAt, clock, shownFor } from "../unattended.ts";
 import { AgentCards, AgentWindow } from "./agents.ts";
 import { TICK, spinner } from "./beat.ts";
 import {
@@ -985,14 +986,15 @@ export class Screen {
 
   /**
    * Shows how long the question on top still waits for the user, and tells how long that is. Only what is on top counts: below it nobody
-   * could read what is about to happen. A question of the window itself does not, because the user has just begun something there, nor does
-   * a form or a question that the user put aside.
+   * could read what is about to happen. A confirmation of the window itself counts as well, and then what the user began there is done. A
+   * form or a question that the user put aside does not.
    *
    * @returns the seconds that are left, how long it was to wait, and how it is answered then; undefined when it waits for good
    */
   // TEST:ui.test.ts[unattended]
   #count(): { left: number; whole: number; go: () => void } | undefined {
-    const card = this.#card?.question === this.#own?.question ? undefined : this.#card;
+    const card = this.#card;
+    const own = card !== undefined && card.question === this.#own?.question;
     const form = this.#formShown ? this.#form : undefined;
     // It is looked at also while nothing is counted: the user may switch it on in another window.
     if (card || form) this.#counter ??= setInterval(() => this.#countOn(), COUNT_EVERY).unref();
@@ -1000,8 +1002,10 @@ export class Screen {
       clearInterval(this.#counter);
       this.#counter = undefined;
     }
-    const wait = (card || form) && this.#unattended()?.[card ? "confirmations" : "form"];
-    const at = card && agreesAt(card.question);
+    const set = (card || form) && this.#unattended()?.[card ? "confirmations" : "form"];
+    const wait = set && card ? shownFor(set, own || alwaysShown(card.question.title)) : set;
+    // The first button of the window's own confirmation does what the user began.
+    const at = card && (own ? 0 : agreesAt(card.question));
     const about = card ? (at === undefined ? undefined : card.question) : form && this.#talk.asked;
     const left = this.#countdown.look(about, wait || { on: false, seconds: 0 });
     const anew = "A key or the mouse starts the time anew.";
@@ -1010,7 +1014,7 @@ export class Screen {
     if (form) form.counts = text(form.undecided ? "Without you the commander decides" : "Without you the recommended answers are sent");
     if (left === undefined || !wait) return undefined;
     const whole = wait.seconds;
-    return { left, whole, go: () => (card ? this.#actions.answer(card.question, at!, whole) : form!.sendAlone(whole)) };
+    return { left, whole, go: () => (card ? this.#answer(card.question, at!, whole) : form!.sendAlone(whole)) };
   }
 
   /** Looks at the time that is left and answers when there is none. */
@@ -1360,12 +1364,15 @@ export class Screen {
     this.#actions.turned();
   }
 
-  /** Takes the answer to a question of pi or of the window itself. */
-  #answer(question: Question, choice: number): void {
+  /** Takes the answer to a question of pi or of the window itself. `alone` tells how long it waited in seconds when the user gave none. */
+  // TEST:ui.test.ts[unattended]
+  #answer(question: Question, choice: number, alone?: number): void {
     const own = this.#own;
-    if (question !== own?.question) return this.#actions.answer(question, choice);
-    this.#actions.ended(question, { how: "computer" });
+    if (question !== own?.question) return this.#actions.answer(question, choice, alone);
+    this.#actions.ended(question, { how: alone === undefined ? "computer" : "alone" });
     this.#own = undefined;
+    // The user has to find what was done without them. What they press themselves they see.
+    if (alone !== undefined) this.#talk.answered(question, question.choices[choice]!.label, alone);
     own.presses[choice]?.();
     this.update();
     // After the button did its work: it may have taken the questions of the commander away, too.

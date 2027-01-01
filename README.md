@@ -279,16 +279,17 @@ If you want the work to go on while you are away, type `/setting` and go to the 
 
 | Switch | What happens after the time |
 |---|---|
-| Confirmations | The answer is the one that lets the work go on: "Yes", but never "Always allow". This covers the questions of the program, **also a push**, a commit, and bringing a finished branch into its base when a debugger passed exactly these commits. Changes that are not committed are left as they are |
+| Confirmations | The answer is the one that lets the work go on: "Yes", but never "Always allow" or "Allow this session". This covers every question of the program, **also a push**, a commit, bringing a finished branch into its base, taking over a lock that another goal left, going on after several failed reports, and what you begin yourself, such as `/new`. Changes that are not committed are left as they are |
 | Questions in the form | The form is sent with what you filled in and otherwise with what the commander recommends. Where it recommends nothing, it decides itself, but may not take that for a permission |
 
-The time of the confirmations goes down to **at once**: then they are not shown at all, and nobody can stop a push any more. The form always
-has a time, because it is how the commander asks what it cannot decide.
+The time of the confirmations goes down to **at once**: then they are not shown at all, and nobody can stop a push any more. Four
+are shown for a minute all the same: whether the work goes on after several failed reports, whether finished work goes into its base branch
+when no debugger passed exactly these commits, whether a goal takes over a lock that another one left, and what you begin yourself. The form
+always has a time, because it is how the commander asks what it cannot decide.
 
 The time that is left stands above the buttons, and any key or the mouse starts it anew. The conversation shows what was answered without
-you. What is refused without asking you stays refused. Some questions always wait for you: whether the work goes on after several failed
-reports, so that agents that fail again and again do not use up your models, whether finished work goes into its base branch when no
-debugger passed exactly these commits, whether a goal takes over a lock that another one left, what you begin yourself, such as `/new`, and a form or a question that you put aside.
+you. What is refused without asking you stays refused, and a form or a question that you put aside waits for you. While you are away, agents
+that fail again and again can go on using up your models: switch the confirmations off when you do not want that.
 
 In the settings file it is `"unattended": {"confirmations": {"on": true, "seconds": 60}, "form": {"on": true, "seconds": 300}}`.
 "At once" is `"seconds": 1, "atOnce": true`, so that an older `dgrm` beside this one can still read the file.

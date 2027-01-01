@@ -1,7 +1,7 @@
 // The buttons of the questions, and what happens to a question when the user is not there: which button lets the work go on, and how long
 // the window waits before it takes it. The user switches this on in the settings; without that every question waits for as long as it takes.
 
-import { type Declared, alwaysWaits } from "./ask.ts";
+import type { Declared } from "./ask.ts";
 
 /** The button that agrees to a question. */
 export const YES = "Yes";
@@ -38,6 +38,9 @@ const ALONE = "[note of dgrm, not a message of the user] The user did not answer
 /** The most time between two looks that counts, in milliseconds. A computer that slept must not wake up to an answer. */
 const MOST_BETWEEN = 5_000;
 
+/** How long a question stands there that has to be shown although the user set "at once", in seconds (owner's decision of 2027-01-01). */
+const AT_LEAST = 60;
+
 /** Whether a question is answered without the user, and after how long. */
 export interface Wait {
   /** Whether it is answered at all. */
@@ -45,6 +48,16 @@ export interface Wait {
   /** How long it waits for the user before, in seconds; 0 when it is not shown at all, which only a confirmation can be. */
   seconds: number;
 }
+
+/**
+ * Tells how long a confirmation waits before it is agreed to. Only "at once" is changed, and only for what nobody may agree to unseen.
+ *
+ * @param wait - what the user set for the confirmations
+ * @param shown - whether the question has to be shown: one of `alwaysShown`, and what the user began in the window itself
+ * @returns the same, with a minute in place of "at once" for such a question
+ */
+// TEST:unattended.test.ts[shown]
+export const shownFor = (wait: Wait, shown: boolean): Wait => (shown && wait.seconds === 0 ? { ...wait, seconds: AT_LEAST } : wait);
 
 /** What decides whether a question is answered without the user: its words, and what was declared about it. */
 export interface Answerable extends Declared {
@@ -56,13 +69,12 @@ export interface Answerable extends Declared {
  * Finds the button that agrees to a question and to nothing beyond it: never one that allows something for good or for the session.
  *
  * @param question - the question as the window holds it
- * @returns the number of the button, or undefined when the question waits for the user: one of ours that was not declared to agree, one with
- *   the title of those that always wait, whoever asks it, and one with no button that is known to agree. Of a plugin's buttons that is
- *   "Yes" alone
+ * @returns the number of the button, or undefined when the question waits for the user: one of ours that was not declared to agree, and one
+ *   with no button that is known to agree. Of a plugin's buttons that is "Yes" alone
  */
 // TEST:unattended.test.ts[agreesAt]
-export function agreesAt({ title, choices, ours, agrees }: Answerable): number | undefined {
-  if (alwaysWaits(title) || agrees === false || (ours && !agrees)) return undefined;
+export function agreesAt({ choices, ours, agrees }: Answerable): number | undefined {
+  if (agrees === false || (ours && !agrees)) return undefined;
   const at = choices.findIndex(({ label }) => label === YES || (ours && label.startsWith(LEAVE)));
   if (at >= 0) return at;
   return ours && choices.length > 1 && choices.at(-1)!.label === NOT_READ ? 0 : undefined;

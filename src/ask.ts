@@ -17,23 +17,29 @@ export const TAKEN_BACK = "commander-asks-no-more";
 interface Listed {
   /** Its title. Without one each question of this kind brings its own. */
   title?: string;
-  /** Whether it is agreed to without the user, once they switched that on and do nothing, or waits for them however long it takes. */
-  alone: "agrees" | "waits";
+  /**
+   * How it is agreed to once the user switched that on and does nothing: after the time they set, which can be none at all ("agrees"), or
+   * never without having been shown ("shown"). Until 2027-01-01 the second ones waited for the user however long it took.
+   */
+  alone: "agrees" | "shown";
 }
 
-/** Every kind of question. A new one belongs here, and "agrees" only when nothing is lost by a yes that nobody gave. */
+/**
+ * Every kind of question. A new one belongs here, and as "agrees" only when nothing is lost by a yes that nobody saw coming. One whose yes
+ * allows more than what it asks about needs a button of its own for that, which is never pressed without the user.
+ */
 // TEST:phone.test.ts[buttons]
 export const QUESTIONS = {
   /** Whether the commander goes on with an agent in whose pane the user typed. */
   typed: { title: "The user typed there", alone: "agrees" },
   /** Whether the work goes on after too many failures: nothing else stops agents that fail again and again. */
-  failures: { title: "Several failures", alone: "waits" },
+  failures: { title: "Several failures", alone: "shown" },
   /** Whether a change counts that no other debugger checked. */
   unchecked: { title: "Unchecked changes", alone: "agrees" },
   /** Whether an agent works where another commander has some. */
   shared: { title: "Another commander is there", alone: "agrees" },
   /** Whether a thread takes a lock over from one that nobody goes on with: something half done may stand behind the lock. */
-  takingOver: { title: "Taking over a lock", alone: "waits" },
+  takingOver: { title: "Taking over a lock", alone: "shown" },
   /** Whether a model is used that the user did not set for the role. */
   model: { title: "Another model", alone: "agrees" },
   /** Whether an agent starts where agents of the user work. */
@@ -49,7 +55,7 @@ export const QUESTIONS = {
   /** Whether a branch or a tag is pushed. */
   push: { title: "Push", alone: "agrees" },
   /** Whether a branch lands that no debugger passed exactly as it is (the user's decision of 2026-12-30). */
-  landing: { title: "Landing", alone: "waits" },
+  landing: { title: "Landing", alone: "shown" },
   /** The same when a debugger passed exactly the commits that would land. */
   landingPassed: { title: "Landing, passed by a debugger", alone: "agrees" },
   /** Whether an agent that is gone is opened again. */
@@ -76,16 +82,16 @@ export type Subject = Named | { kind: Exclude<Kind, Named>; title: string };
 /** The part of the context that is needed to ask. */
 type Asking = { ui: Pick<ExtensionContext["ui"], "confirm" | "select" | "setStatus"> };
 
-/** The titles of what always waits. */
-const WAITING: ReadonlySet<string> = new Set(Object.values(QUESTIONS).flatMap((each) => (each.alone === "waits" ? [each.title] : [])));
+/** The titles of what is never agreed to without having been shown. */
+const SHOWN: ReadonlySet<string> = new Set(Object.values(QUESTIONS).flatMap((each) => (each.alone === "shown" ? [each.title] : [])));
 
 /**
- * Tells whether a question with this title waits for the user, whoever asks it and whatever was declared.
+ * Tells whether a question with this title has to be shown before it is agreed to, whoever asks it and whatever was declared.
  *
  * @param title - the title as the window shows it
  */
-// TEST:unattended.test.ts[agreesAt]
-export const alwaysWaits = (title: string): boolean => WAITING.has(title);
+// TEST:unattended.test.ts[shown]
+export const alwaysShown = (title: string): boolean => SHOWN.has(title);
 
 /** Finds the kind and the title of a question. */
 const named = (subject: Subject) => (typeof subject === "string" ? { kind: subject, title: QUESTIONS[subject].title } : subject);
@@ -168,8 +174,7 @@ export function declaredBy(before: Record<string, unknown> | undefined, question
   const { kind, title, beside } = read(before.statusText);
   if (typeof title !== "string") return { agrees: false };
   if (title !== question.title) return {};
-  const listed: Listed | undefined = typeof kind === "string" && Object.hasOwn(QUESTIONS, kind) ? QUESTIONS[kind as Kind] : undefined;
-  return { ours: true, agrees: listed?.alone === "agrees", ...(typeof beside === "number" ? { beside } : {}) };
+  return { ours: true, agrees: typeof kind === "string" && Object.hasOwn(QUESTIONS, kind), ...(typeof beside === "number" ? { beside } : {}) };
 }
 
 /** How long a call waits for the answer to a question that may stay open beside the work, in milliseconds (asked, 2027-01-01). */

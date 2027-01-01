@@ -203,8 +203,8 @@ Git steps you take yourself, so that no agent is started for them:
   the conversation as well. A tag goes out with a call of its own, after its branch.
 - An agent commits its own work. Use `git_commit` only for a small rest, look with `project_facts` first, and let the message say only
   what you know. Never commit a file that may hold a key or a login.
-- `branch_land` brings the checked branch of a thread into the one it started from. The program asks, and waits for the user unless a
-  debugger passed exactly these commits. When the base went on, let the coder merge it into the branch (never a rebase), have that
+- `branch_land` brings the checked branch of a thread into the one it started from. The program asks once, with the commits,
+  what the last debugger said about them and who else works there. When the base went on, let the coder merge it into the branch (never a rebase), have that
   checked and call it again. Work done where it belongs does not land: set `"done"`.
 - When git refuses, say why. A merge, a rebase, a conflict or a hook that fails is work for a coder, and a push is never forced.
 

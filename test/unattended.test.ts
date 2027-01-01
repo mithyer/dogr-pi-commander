@@ -2,8 +2,8 @@
 
 import assert from "node:assert/strict";
 import { test } from "node:test";
-import { QUESTIONS } from "../src/ask.ts";
-import { Countdown, LEAVE, NOT_READ, YES, agreesAt, clock, duration } from "../src/unattended.ts";
+import { QUESTIONS, alwaysShown } from "../src/ask.ts";
+import { Countdown, LEAVE, NOT_READ, YES, agreesAt, clock, duration, shownFor } from "../src/unattended.ts";
 
 test("agreesAt: the button that goes on, and never one that allows more than this once", () => {
   const choices = (labels: string[]) => labels.map((label) => ({ label }));
@@ -30,9 +30,18 @@ test("agreesAt: the button that goes on, and never one that allows more than thi
   assert.equal(plugin([YES, "No"]), 0);
   assert.equal(plugin(["More", YES, "No"]), 1);
   for (const labels of [["Delete all", "Cancel"], [`${LEAVE}start`, "Do not start"], ["1. newest", NOT_READ]]) assert.equal(plugin(labels), undefined);
-  // What always waits does so by its title, whoever asks.
-  for (const { title } of [QUESTIONS.failures, QUESTIONS.landing, QUESTIONS.takingOver]) assert.deepEqual([own([YES, "No"], title), plugin([YES, "No"], title)], [undefined, undefined], title);
-  assert.equal(own([YES, "No"], QUESTIONS.landingPassed.title), 0);
+  // No question waits for good by its title any more, whoever asks.
+  for (const { title } of [QUESTIONS.failures, QUESTIONS.landing, QUESTIONS.takingOver]) assert.deepEqual([own([YES, "No"], title), plugin([YES, "No"], title)], [0, 0], title);
+});
+
+test("shown: with at once, what used to wait for the user stands there for a minute, and the rest keeps the time that was set", () => {
+  const titles = Object.values(QUESTIONS).flatMap((each) => ("title" in each && alwaysShown(each.title) ? [each.title] : []));
+  assert.deepEqual(titles, ["Several failures", "Taking over a lock", "Landing"]);
+  assert.equal(alwaysShown("made-up"), false);
+  const atOnce = { on: true, seconds: 0 };
+  assert.deepEqual([shownFor(atOnce, true), shownFor(atOnce, false)], [{ on: true, seconds: 60 }, atOnce]);
+  for (const seconds of [10, 300]) assert.deepEqual(shownFor({ on: true, seconds }, true), { on: true, seconds });
+  assert.equal(shownFor({ on: false, seconds: 0 }, true).on, false, "switched off it stays off");
 });
 
 test("times: seconds and minutes as they are read", () => {
