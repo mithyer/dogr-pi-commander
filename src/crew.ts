@@ -350,12 +350,13 @@ export class Crew {
    * Finds what a coder changed whose check the commander has not decided about yet.
    *
    * @param id - the id of its task
+   * @param from - holds the thread of a check, if it has one: work for any other is named in `elsewhere`. Left out, the thread of the coder counts
    * @returns the change, or nothing when there is none or the task is no coder
    */
   // TEST:crew.test.ts[decide]
-  undecided(id: string): Undecided | undefined {
+  undecided(id: string, from?: { thread?: string }): Undecided | undefined {
     const task = this.#find(id).task();
-    return task.role === "coder" ? this.#undecided(task, this.#worksIn(task.folder)) : undefined;
+    return task.role === "coder" ? this.#undecided(task, this.#worksIn(task.folder), undefined, from) : undefined;
   }
 
   /**
@@ -1394,9 +1395,10 @@ export class Crew {
    * @param task - the task of the coder
    * @param all - what was done in its folder
    * @param only - a thread, when only what was changed and decided in that one counts
+   * @param from - holds the thread from which the work for others is named; that of the coder when it is left out
    * @returns the change, or nothing when nothing waits
    */
-  #undecided(task: Task, all: Work[], only?: string): Undecided | undefined {
+  #undecided(task: Task, all: Work[], only?: string, from?: { thread?: string }): Undecided | undefined {
     const work = all.find((each) => each.task.id === task.id);
     if (!work) return undefined;
     const author = only ? { ...work, runs: work.runs.filter((run) => sharesThread(run, only)) } : work;
@@ -1408,7 +1410,7 @@ export class Crew {
     const finished = kept.notes().flatMap((note) => {
       const order = note.kind === "took" ? orders[note.order] : undefined;
       if (order?.kind === "instruction") thread = order.thread;
-      return note.kind === "rest" && (note.why === "report" || note.why === "silent") && sharesThread({ thread }, only) ? [note.at ?? 0] : [];
+      return note.kind === "rest" && (note.why === "report" || note.why === "silent") && sharesThread({ thread }, only) ? [{ at: note.at ?? 0, thread }] : [];
     });
     const skips = skipsOf(task, given);
     let decided = Math.max(0, ...skips.filter((skip) => sharesThread(skip, only)).map(({ at }) => at));
@@ -1429,22 +1431,32 @@ export class Crew {
       let on: Order | undefined;
       const reports = other.notes().flatMap((note) => {
         if (note.kind === "took" && orders[note.order]?.kind === "instruction") on = orders[note.order];
-        return note.kind === "report" && (!on || about(on)) ? [{ ...note, here: sharesThread({ thread: on?.thread }, current) }] : [];
+        return note.kind === "report" && (!on || about(on)) ? [{ ...note, asked: on?.at ?? note.at, here: sharesThread({ thread: on?.thread }, current) }] : [];
       });
       const report = reports.findLast(({ here }) => here);
       if (report && report.at > (said?.at ?? 0)) said = { by: id, at: report.at, outcome: report.report.outcome };
-      const gone = factsOfTask(other).state === "gone";
+      const { state } = factsOfTask(other);
       const judged = reports.findLast(({ here, report: { outcome } }) => here && (outcome === "done" || outcome === "rejected"));
-      if (!gone && judged && judged.at > (open?.at ?? 0)) open = { by: id, at: judged.at };
-      // A debugger that is there counts from when it was asked. One that is gone counts only for what it reported on: else nobody
-      // looked, and the change waits again.
+      if (state !== "gone" && judged && judged.at > (open?.at ?? 0)) open = { by: id, at: judged.at };
+      // A debugger at work counts from when it was asked, also while it waits for an answer or changes its model. One at rest or gone
+      // counts only for what it reported on, as it was when it was asked: else nobody looked, and the change waits again.
       const times =
-        gone
-          ? reports.map(({ at }) => at)
-          : orders.flatMap((order) => (order.kind === "instruction" && about(order) ? [order.at ?? 0] : []));
+        state === "working"
+          ? orders.flatMap((order) => (order.kind === "instruction" && about(order) ? [order.at ?? 0] : []))
+          : reports.map(({ asked }) => asked);
       decided = Math.max(decided, ...times);
     }
-    const change = undecidedOf(author, finished, decided);
+    const left = undecidedOf(author, finished.map(({ at }) => at), decided);
+    const own = from ? from.thread : current;
+    const others = new Set([...author.runs, ...finished].flatMap(({ thread }) => (thread && thread !== own ? [thread] : [])));
+    const elsewhere = [...others].flatMap((thread) => {
+      const runs = author.runs.filter((run) => run.thread === thread);
+      // Only without git, where there are no runs at all, does the end of one stand for a change.
+      const ends = author.runs.length ? [] : finished.filter((end) => end.thread === thread).map(({ at }) => at);
+      const part = undecidedOf({ ...author, runs, gone: true }, ends, decided);
+      return part ? [{ thread, files: part.files }] : [];
+    });
+    const change = left && { ...left, ...(elsewhere.length ? { elsewhere } : {}) };
     // After a decision to leave the check out the coder went on to something else.
     const repairs = said?.outcome === "rejected" && !skips.some((skip) => skip.at >= said!.at && sharesThread(skip, current));
     if (change && repairs) return { ...change, rejectedBy: said!.by };

@@ -1,19 +1,36 @@
 // The tools with which the commander directs its agents: start, send, open again, answer, stop and look at the screen, and leave out a check.
 
 import { join } from "node:path";
-import { checksPlan, onlyReads } from "../crew.ts";
+import { type AgentFacts, type Crew, checksPlan, onlyReads } from "../crew.ts";
 import { ownLocks } from "../locks.ts";
 import { purpose } from "../purpose.ts";
 import { type Choice, ROLES, type Role, isModelName, modelsSet, troubleOf } from "../roles.ts";
 import { tasksPlace } from "../tasks.ts";
 import { oneLine } from "../world.ts";
-import { experience, REUSE } from "./texts.ts";
+import { elsewhereText, experience, REUSE } from "./texts.ts";
 import type { Context } from "./context.ts";
 import type { Models } from "./models.ts";
 import type { Messages } from "./messages.ts";
 import type { Locking } from "./locks.ts";
 import type { Tooling } from "./tooling.ts";
 import type { Rules } from "./rules.ts";
+
+/**
+ * Looks, before a debugger gets an instruction, at what its check would cover of the work for other threads than that of the check.
+ *
+ * @param crew - the agents
+ * @param author - the agent whose work it checks, if there is one and its files are still there
+ * @param thread - the thread of the instruction; without one all threads count as others
+ * @returns what tells, once the debugger with this id has the instruction, which work that was; nothing when the check covers none
+ */
+// TEST:extension.test.ts[threads: a check or a skip]
+function covering(crew: Crew, author: AgentFacts | undefined, thread: string | undefined): (id: string) => string[] {
+  const elsewhere = author && crew.undecided(author.task, { thread })?.elsewhere;
+  return (id) =>
+    elsewhere && !crew.undecided(author.task)
+      ? [`It also covers the work of ${author.task} for ${elsewhereText(elsewhere)}. Send ${id} what your instruction did not name.`]
+      : [];
+}
 
 /**
  * Registers the tool that starts an agent. The model gets the tools in the order in which they are registered, so those of
@@ -174,6 +191,7 @@ export function startTool(context: Context, models: Models, messages: Messages, 
       }
       // Read this late, because the user may just have had something committed.
       const git = await scope.folderFacts(folder);
+      const covered = covering(crew, checked, meant);
       const agent = await orWait(parts, meant, needed, () =>
         crew.start({
           ...{ role, title, instruction, folder, models, limits, gist: params.gist },
@@ -200,6 +218,7 @@ export function startTool(context: Context, models: Models, messages: Messages, 
         ...(agent.plan ? [`Its plan file: ${agent.plan}`] : []),
         ...lockLine(needed),
         ...modeLine(plan),
+        ...covered(agent.task),
         ...(skipped.length ? [`Left out, because pi does not know them or has no login: ${skipped.join(", ")}. Tell the user.`] : []),
         ...(checked?.model === agent.model ? ["It uses the same model as the author, because no other one is set. Tell the user."] : []),
         "End your turn now; you are woken when it needs you.",
@@ -221,7 +240,7 @@ export function startTool(context: Context, models: Models, messages: Messages, 
  */
 export function agentTools(context: Context, models: Models, messages: Messages, locking: Locking, tooling: Tooling, rules: Rules): void {
   const { read, reminders, settingsNow } = context;
-  const { usable, othersFor } = models;
+  const { usable, agentOf, othersFor } = models;
   const { asking } = messages;
   const { lockLine, lostLine, lockNames, lookerFor, orWait, gotLocks, locks, newLock } = locking;
   const { tool, placeOf, namedThread, thread, task, card, why } = tooling;
@@ -251,8 +270,9 @@ export function agentTools(context: Context, models: Models, messages: Messages,
         return `Noted: the change of ${agent.task} is used without a check.`;
       }
       const left = crew.skip(params.task);
-      ctx.ui.notify(`No check of ${left.task}: ${reason}`, "info");
-      return `Noted, and the user sees the reason. A further change of ${left.task} asks for a new decision.`;
+      const others = left.elsewhere && elsewhereText(left.elsewhere);
+      ctx.ui.notify(`No check of ${left.task}${others ? ` (also for ${others})` : ""}: ${reason}`, "info");
+      return `Noted, and the user sees the reason.${others ? ` It also covers the work of ${left.task} for ${others}.` : ""} A further change of ${left.task} asks for a new decision.`;
     },
   );
 
@@ -306,6 +326,7 @@ export function agentTools(context: Context, models: Models, messages: Messages,
       const more = { gist: params.gist, title: params.title?.trim() || undefined, thread: meant, plan, others: models, needs: { locks: needed, others: othersIn(scope, agent.folder) } };
       // A word without locks to an agent at work leaves it what it has, so not only the locks of this call count.
       const before = ownLocks(parts.threads.find(meant)?.waits?.locks ?? [], { ...lookerFor(scope, meant), self: join(tasksPlace(process.env, scope.key), params.task) });
+      const covered = covering(crew, agentOf(crew, agent.checks), meant);
       const { held: has, dropped } = await orWait(parts, meant, needed, () => crew.send(params.task, params.instruction, more), params.task);
       gotLocks(parts, meant, has.filter((lock) => !before.includes(lock)));
       if (joins) await claimPlace(parts, meant, agent);
@@ -313,7 +334,7 @@ export function agentTools(context: Context, models: Models, messages: Messages,
       wentOn();
       reminders.moved();
       const goes = models ? ` The user set other models meanwhile: from this instruction on it uses ${models.models[0]!.model}.` : "";
-      const reads = [...lockLine(has), ...lostLine(dropped), ...modeLine(plan)].map((line) => ` ${line}`).join("");
+      const reads = [...lockLine(has), ...lostLine(dropped), ...modeLine(plan), ...covered(params.task)].map((line) => ` ${line}`).join("");
       return `Sent to ${params.task}.${others && "stays" in others ? ` ${others.stays}` : goes}${reads} End your turn now; you are woken when it needs you.`;
     },
     ["title", "thread", "locks", "newLock"],
@@ -381,6 +402,7 @@ export function agentTools(context: Context, models: Models, messages: Messages,
       if (writes && !(await mayShare(scope, folder, ask))) {
         return `Not opened: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
       }
+      const covered = covering(crew, agentOf(crew, agent.checks), meant);
       const now = await orWait(parts, meant, needed, () =>
         crew.reopen(agent.task, {
           ...{ instruction: params.instruction, gist: params.gist, limits, ...(set ?? { models }) },
@@ -402,6 +424,7 @@ export function agentTools(context: Context, models: Models, messages: Messages,
         ...(now.closed ? [`${now.closed} was closed for it, because the limit of agents was reached.`] : []),
         ...lockLine(needed),
         ...modeLine(plan),
+        ...covered(now.task),
         "End your turn now; you are woken when it needs you.",
       ].join("\n");
     },

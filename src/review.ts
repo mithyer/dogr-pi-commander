@@ -90,6 +90,8 @@ export interface Undecided {
   checkedBy?: string;
   /** The id of the debugger that rejected the work of the coder before this change, which is then mostly the repair. */
   rejectedBy?: string;
+  /** The part that was done for other threads, which a check or a skip settles as well. Without git the files are not known. */
+  elsewhere?: { thread: string; files: string[] }[];
 }
 
 /**

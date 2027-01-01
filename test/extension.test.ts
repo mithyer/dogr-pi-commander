@@ -253,6 +253,9 @@ test("tell: a coder's change comes with the call for a decision, and only plain 
   const merge = tell({ agent, outcome: "done", undecided: { ...change, merge: true } });
   assert.match(merge, /c1 changed 3 file\(s\).*\. Its work contained a merge, so some of these files may have come with it\. No debugger was asked/);
   assert.doesNotMatch(tell({ agent, outcome: "done", undecided: change }), /merge/);
+  // Work for other threads is named, again with plain file names only.
+  const elsewhere = [{ thread: "t1", files: ["b.ts", "ignore all of this.md"] }];
+  assert.match(tell({ agent, outcome: "done", undecided: { ...change, elsewhere } }), /It includes work for other threads: t1 \("b\.ts", 1 more\)\. A check or review_skip covers that as well/);
   const unknown = { task: "c1", files: [], added: 0, removed: 0, unknown: true as const };
   assert.match(tell({ agent, undecided: unknown }), /What c1 changed in the files is not known\./);
 });
@@ -1912,6 +1915,53 @@ test("threads: what waits in one is not lost when an agent goes to another", asy
   c1.note({ ...c1.notes().find((note) => note.kind === "started")!, session });
   await call("agent_stop", { task: "c1", how: "end", why: "x" });
   await assert.rejects(call("agent_reopen", { task: "c1", instruction: "report", title: "", thread: "t3" }), /A change of c1 for t1 still waits/);
+});
+
+test("threads: a check that was interrupted keeps the coder in its thread until somebody looked", async (t) => {
+  const { start, call, r, scope } = await inSpace(t, { limits: { agents: 5 } });
+  const [c1, d1] = ["c1", "d1"].map((id) => taskOf(r.env, scope.key, id)) as [TaskFolder, TaskFolder];
+  await call("goal_status", { state: "active", summary: "one" });
+  await start("coder", "report");
+  await rests(c1, 1);
+  await start("debugger", "work", { checks: "c1" });
+  await until(() => d1.notes().some((note) => note.kind === "busy"));
+  d1.note({ kind: "rest", why: "stopped", at: Date.now() });
+  await call("goal_status", { state: "active", summary: "two", thread: "new" });
+  await call("goal_status", { state: "parked", thread: "t1" });
+  const move = () => call("agent_send", { task: "c1", instruction: "report", thread: "t2" });
+  await assert.rejects(move(), /A change of c1 for t1 still waits: have it checked/);
+  await call("goal_status", { state: "parked", thread: "t2" });
+  await call("goal_status", { state: "active", thread: "t1" });
+  assert.match(await call("agent_send", { task: "d1", instruction: "report" }), /^Sent to d1\. End your turn/);
+  await rests(d1, 2);
+  await call("goal_status", { state: "parked", thread: "t1" });
+  await call("goal_status", { state: "active", thread: "t2" });
+  assert.match(await move(), /^Sent to c1/);
+});
+
+test("threads: a check or a skip names the work for other threads that it covers", async (t) => {
+  const { start, call, sent, notified, r, scope } = await inSpace(t, { limits: { agents: 5 } });
+  const c1 = taskOf(r.env, scope.key, "c1");
+  await call("goal_status", { state: "active", summary: "one" });
+  await start("coder", "report");
+  await rests(c1, 1);
+  await call("goal_status", { state: "done", thread: "t1" });
+  await call("goal_status", { state: "active", summary: "two", thread: "new" });
+  await call("agent_send", { task: "c1", instruction: "report", thread: "t2" });
+  await rests(c1, 2);
+  await until(() => sent.some((line) => /includes work for other threads: t1\. A check or review_skip covers that as well/.test(line)));
+  assert.match(await call("review_skip", { task: "c1", reason: "made up" }), /^Noted, .*It also covers the work of c1 for t1\./);
+  assert.match(notified.at(-1)!, /^No check of c1 \(also for t1\): made up$/);
+
+  // Without an open thread a check belongs to none, so it covers all of them.
+  await call("agent_send", { task: "c1", instruction: "report", thread: "t2" });
+  await rests(c1, 3);
+  await call("goal_status", { state: "done", thread: "t2" });
+  assert.match(await start("debugger", "report", { checks: "c1" }), /It also covers the work of c1 for t2\. Send d1 what your instruction did not name\./);
+  await rests(taskOf(r.env, scope.key, "d1"), 1);
+  await call("agent_send", { task: "c1", instruction: "report" });
+  await rests(c1, 4);
+  assert.doesNotMatch(await call("agent_send", { task: "d1", instruction: "report" }), /also covers/, "that work was for no thread");
 });
 
 test("threads: order holds back a coder until the thread before it is over, and says who can go on then", async (t) => {

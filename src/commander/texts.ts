@@ -201,6 +201,22 @@ function changedText({ task, files, added, removed, merge, unknown }: Undecided)
 }
 
 /**
+ * Names the threads for which a part of a change was done, each with its files as far as they are known.
+ *
+ * @param elsewhere - the parts
+ * @returns the names, in one line
+ */
+// TEST:extension.test.ts[tell, threads: a check or a skip]
+export function elsewhereText(elsewhere: NonNullable<Undecided["elsewhere"]>): string {
+  const parts = elsewhere.map(({ thread, files }) => {
+    const { plain, more } = namedFiles(files);
+    const names = [...plain.map((file) => JSON.stringify(file)), ...(more ? [`${more} more`] : [])];
+    return names.length ? `${thread} (${names.join(", ")})` : thread;
+  });
+  return parts.join(", ");
+}
+
+/**
  * Writes what a coder changed and asks for the decision about its check. It leaves both ways open.
  *
  * @param change - the change
@@ -208,24 +224,28 @@ function changedText({ task, files, added, removed, merge, unknown }: Undecided)
  */
 // TEST:extension.test.ts[tell]
 export function toDecideText(change: Undecided): string {
-  const { task, rejectedBy, checkedBy } = change;
+  const { task, rejectedBy, checkedBy, elsewhere } = change;
+  const others = elsewhere
+    ? ` It includes work for other threads: ${elsewhereText(elsewhere)}. A check or review_skip covers that as well, so name it in the instruction to the debugger.`
+    : "";
+  const changed = `${changedText(change)}${others}`;
   // Checking every repair again took as long as the work itself, so the usual way is named first.
   if (rejectedBy) {
     return (
-      `${changedText(change)} It comes after ${rejectedBy} rejected the work. Decide: leave a second check out and say why (review_skip), ` +
+      `${changed} It comes after ${rejectedBy} rejected the work. Decide: leave a second check out and say why (review_skip), ` +
       `which is the usual way; or, only when ${rejectedBy} found a big problem or this change is large or risky itself, have ` +
       `${rejectedBy} look at this change alone (agent_send, or agent_reopen when it is closed). Nobody else may.`
     );
   }
   if (checkedBy) {
     return (
-      `${changedText(change)} No debugger was asked to check this yet. ${checkedBy} checked earlier work of ${task} and is still open. Decide: ` +
+      `${changed} No debugger was asked to check this yet. ${checkedBy} checked earlier work of ${task} and is still open. Decide: ` +
       `send ${checkedBy} what is new (agent_send) instead of starting another debugger, or leave the check out and say why (review_skip) when ` +
       "the change is small and a mistake would cost little."
     );
   }
   return (
-    `${changedText(change)} No debugger was asked to check it. Decide: leave the check out and say why (review_skip) when the change is ` +
+    `${changed} No debugger was asked to check it. Decide: leave the check out and say why (review_skip) when the change is ` +
     `small and a mistake would cost little, or have it checked once (agent_start, role debugger, checks ${task}).`
   );
 }

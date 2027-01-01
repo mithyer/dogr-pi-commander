@@ -1058,6 +1058,56 @@ test("decide: a debugger that checked earlier work of the coder and is still ope
   assert.deepEqual([crew.undecided("c3")!.rejectedBy, crew.undecided("c3")!.checkedBy], ["d4", undefined]);
 });
 
+test("decide: a debugger at rest counts only for the work it was asked about and reported on", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  const task = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+  const later = () => new Promise((done) => setTimeout(done, 5));
+  const busy = (id: string) => task(id).notes().filter((note) => note.kind === "busy").length;
+  const reports = (id: string, outcome: Report["outcome"]) => {
+    task(id).note({ kind: "report", report: { outcome, summary: "made up" }, at: Date.now() });
+    task(id).note({ kind: "rest", why: "report", at: Date.now() });
+  };
+  /** Has the coder change a file, as the worker extension notes it. */
+  const changes = async (file: string) => {
+    await later();
+    task("c1").note({ kind: "before", tree: `before ${file}`, at: Date.now() });
+    task("c1").note({ kind: "after", tree: `after ${file}`, files: [file], lines: [1, 0], at: Date.now() });
+    reports("c1", "done");
+    await later();
+  };
+  const waiting = () => crew.undecided("c1")?.files;
+  await crew.start({ ...wanted(r, "work"), thread: "t1" });
+  await until(() => busy("c1"));
+  await changes("a.ts");
+  await crew.start({ ...wanted(r, "work", "debugger"), checks: "c1", thread: "t1" });
+  await until(() => busy("d1"));
+  // One that waits for an answer, or goes on with another model, is still at it.
+  task("d1").note({ kind: "ask", question: { id: 1 } as any, at: Date.now() });
+  task("d1").note({ kind: "model", model: "b", after: "a" } as any);
+  assert.equal(waiting(), undefined, "it only pauses");
+  task("d1").note({ kind: "rest", why: "stopped", at: Date.now() });
+  assert.notEqual(crew.report("d1").agent.state, "gone");
+  assert.deepEqual(waiting(), ["a.ts"], "it is open, and nobody looked");
+
+  // What it says later is about what was there when it was asked.
+  await changes("b.ts");
+  reports("d1", "done");
+  assert.deepEqual(waiting(), ["b.ts"]);
+  await crew.end("d1");
+  assert.deepEqual(waiting(), ["b.ts"]);
+
+  // The work of another thread is named, seen from the thread of the coder or from that of a check.
+  await crew.send("c1", "work", { thread: "t2" });
+  await until(() => busy("c1") === 2);
+  await changes("c.ts");
+  assert.deepEqual(crew.undecided("c1")!.elsewhere, [{ thread: "t1", files: ["b.ts"] }]);
+  assert.deepEqual(crew.undecided("c1", {})!.elsewhere, [{ thread: "t1", files: ["b.ts"] }, { thread: "t2", files: ["c.ts"] }]);
+  assert.deepEqual(crew.skip("c1").elsewhere, [{ thread: "t1", files: ["b.ts"] }]);
+  await changes("d.ts");
+  assert.equal(crew.undecided("c1")!.elsewhere, undefined, "that was decided");
+});
+
 /** Gives an agent of the stand-in a conversation, as the real worker extension notes it. */
 function converse(r: Rig, folder: TaskFolder): string {
   const session = join(r.dir, "pi-sessions", "one.jsonl");
