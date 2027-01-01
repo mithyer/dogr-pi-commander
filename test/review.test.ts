@@ -119,15 +119,10 @@ test("thread: a run belongs to the thread of the instruction it began with", () 
   assert.deepEqual(runsOf(notes, orders).map(({ thread }) => thread), ["t1", "t2", undefined]);
 });
 
-test("undecided: what only came in with a merge stays in the change and is named apart", () => {
-  const merged = { files: ["b.ts", "c.ts"], added: 7, removed: 2 };
-  const merge = run("t0", "t1", { files: ["a.ts", "b.ts", "c.ts"], from: 1, to: 2, lines: [10, 3], merged });
-  const coder = (...runs: Run[]) => work("c1", runs, { role: "coder" });
-  assert.deepEqual(undecidedOf(coder(merge), [], 0), { task: "c1", files: ["a.ts", "b.ts", "c.ts"], added: 10, removed: 3, merged });
-  // What it changed itself in another run is its own.
-  const own = run("t1", "t2", { files: ["b.ts"], from: 3, to: 4, lines: [1, 0] });
-  const both = undecidedOf(coder(merge, own), [], 0)!;
-  assert.deepEqual([both.files, both.merged?.files], [["a.ts", "b.ts", "c.ts"], ["c.ts"]]);
-  const notes: Note[] = [{ kind: "before", tree: "t0", at: 1 }, { kind: "after", tree: "t1", files: merge.files, lines: [10, 3], merged, at: 2 }];
-  assert.deepEqual(runsOf(notes, [])[0]!.merged, merged);
+test("undecided: a merge in one of the runs that wait is told, and all files stay in the change", () => {
+  const notes: Note[] = [{ kind: "before", tree: "t0", at: 1 }, { kind: "after", tree: "t1", files: ["a.ts", "b.ts"], lines: [10, 3], merge: true, at: 2 }];
+  const own = run("t1", "t2", { files: ["c.ts"], from: 3, to: 4, lines: [1, 0] });
+  const coder = work("c1", [...runsOf(notes, []), own], { role: "coder" });
+  assert.deepEqual(undecidedOf(coder, [], 0), { task: "c1", files: ["a.ts", "b.ts", "c.ts"], added: 11, removed: 3, merge: true });
+  assert.deepEqual(undecidedOf(coder, [], 2), { task: "c1", files: ["c.ts"], added: 1, removed: 0 }, "the merge was decided about");
 });

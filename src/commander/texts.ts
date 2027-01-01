@@ -192,19 +192,12 @@ export function describeNear(near: (Near & { branch?: string; folder?: string })
  * @returns the sentences
  */
 // TEST:extension.test.ts[tell]
-function changedText({ task, files, added, removed, merged, unknown }: Undecided): string {
+function changedText({ task, files, added, removed, merge, unknown }: Undecided): string {
   if (!files.length) return `What ${task} changed in the files is not known.`;
-  /** Writes how much some files changed, and which. */
-  const these = (files: string[], added: number, removed: number): string => {
-    const { plain, more } = namedFiles(files);
-    const names = plain.length ? `: ${plain.map((file) => JSON.stringify(file)).join(", ")}${more ? `, and ${more} more` : ""}` : "";
-    return `file(s) (+${added} -${removed})${names}.`;
-  };
-  const left = unknown ? " Not all of what it changed is known." : "";
-  if (!merged) return `${task} changed ${files.length} ${these(files, added, removed)}${left}`;
-  const own = files.filter((file) => !merged.files.includes(file));
-  const itself = own.length ? `changed ${own.length} ${these(own, added - merged.added, removed - merged.removed)}` : "changed no file itself.";
-  return `${task} ${itself}${left} A merge in its run brought in ${merged.files.length} more, exactly as they were merged: ${merged.files.length} ${these(merged.files, merged.added, merged.removed)}`;
+  const { plain, more } = namedFiles(files);
+  const names = plain.length ? `: ${plain.map((file) => JSON.stringify(file)).join(", ")}${more ? `, and ${more} more` : ""}` : "";
+  const came = merge ? " Its work contained a merge, so some of these files may have come with it." : "";
+  return `${task} changed ${files.length} file(s) (+${added} -${removed})${names}.${came}${unknown ? " Not all of what it changed is known." : ""}`;
 }
 
 /**

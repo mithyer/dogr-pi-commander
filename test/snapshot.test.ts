@@ -4,7 +4,7 @@ import { execFileSync } from "node:child_process";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { test } from "node:test";
-import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, differences, headCommit, headTree, hold, insideSubmodules, mergedFiles, movedSince, ownFiles, snapshot } from "../src/snapshot.ts";
+import { REFLOG_MARK, REFLOG_VAR, changedFiles, changedLines, differences, headCommit, hasMerge, headTree, hold, insideSubmodules, movedSince, ownFiles, snapshot } from "../src/snapshot.ts";
 import { repository } from "./fixture.ts";
 
 test("snapshot: a change of the same size in the second of the last git command is seen", (t) => {
@@ -123,83 +123,38 @@ test("own: what others committed during a run is left out, everything that may b
   assert.deepEqual(changedLines(folder, headTree(folder)!, "4b825dc642cb6eb9a060e54bf8d69288fbee4904", ["b.txt"]), [0, 1]);
 });
 
-test("merged: only what is surely as it was merged is told apart, and nothing that the agent touched", (t) => {
+test("merge: a merge since a commit is seen, committed, moved forward or under way, and nothing else is one", (t) => {
   const dir = mkdtempSync(join(tmpdir(), "dgrm-tree-test-"));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const { folder } = repository(dir);
-  const write = (name: string, text: string) => writeFileSync(join(folder, name), text);
-  /** Runs git as the agent or somebody else does, at a time in seconds. */
-  const at = (second: number, mark: boolean, ...words: string[]) =>
-    execFileSync("git", ["-c", "user.name=made-up", "-c", "user.email=made-up@example.invalid", ...words], {
-      ...{ cwd: folder, encoding: "utf8" as const, stdio: ["ignore", "pipe", "ignore"] as const },
-      env: {
-        ...{ PATH: process.env.PATH, HOME: dir, GIT_CONFIG_NOSYSTEM: "1", GIT_EDITOR: "true" },
-        ...{ GIT_COMMITTER_DATE: `${second} +0000`, ...(mark ? { [REFLOG_VAR]: REFLOG_MARK } : {}) },
-      },
-    });
-  const RUN = 1_700_000_000;
-  const before = (...words: string[]) => at(RUN - 100, false, ...words);
-  const during = (...words: string[]) => at(RUN + 10, true, ...words);
-  const LINES = "1\n2\n3\n4\n5\n6\n7\n8\n9\n";
-  for (const name of ["both.txt", "clean.txt", "edited.txt", "removed.txt", "theirs.txt", "tool.txt"]) write(name, LINES);
-  before("add", "--all");
-  before("commit", "-qm", "base");
-  const base = before("rev-parse", "HEAD").trim();
-  before("branch", "work");
-  // The other side changes all of them and adds one.
-  for (const name of ["both.txt", "clean.txt", "edited.txt", "theirs.txt", "tool.txt"]) write(name, LINES.replace("1", "main"));
-  write("new.txt", "new\n");
-  rmSync(join(folder, "removed.txt"));
-  before("add", "--all");
-  before("commit", "-qm", "main");
-  const main = before("rev-parse", "HEAD").trim();
-  before("checkout", "-q", "work");
-  // The branch has work of the coder already: git merges one file by itself, and the other is a conflict.
-  write("both.txt", LINES.replace("9", "work"));
-  write("theirs.txt", LINES.replace("1", "work"));
-  before("commit", "-qam", "work");
+  const { folder, git } = repository(dir);
+  const commit = (name: string, text: string) => {
+    writeFileSync(join(folder, name), text);
+    git("add", "--all");
+    git("commit", "-qm", name);
+    return headCommit(folder)!;
+  };
+  const base = commit("a.txt", "1\n");
+  git("branch", "work");
+  const main = commit("a.txt", "2\n");
+  git("checkout", "-q", "work");
+  assert.equal(hasMerge(folder, base), false);
+  git("merge", "-q", "main");
+  assert.equal(headCommit(folder), main);
+  assert.equal(hasMerge(folder, base), true, "git only moved the branch forward");
+  assert.equal(hasMerge(folder, main), false, "it was before this commit");
 
-  /** Begins at the branch again and does something as in a run that merges. */
-  const run = (work: () => void, { since = RUN, written = [] as string[] } = {}) => {
-    before("checkout", "-q", "-f", "work");
-    before("clean", "-qfd");
-    const from = { tree: snapshot(folder)!.tree!, commit: headCommit(folder)! };
-    before("checkout", "-q", "-B", "run");
-    work();
-    return mergedFiles(folder, from, snapshot(folder)!.tree!, since * 1_000, written.map((name) => join(folder, name))).sort();
-  };
-  /** Merges main, and takes what it has where there is a conflict. */
-  const merge = (branch = "main") => {
-    assert.throws(() => during("merge", "-q", branch));
-    during("checkout", "--theirs", "theirs.txt");
-    during("add", "--all");
-  };
-  const CAME = ["clean.txt", "edited.txt", "new.txt", "removed.txt", "tool.txt"];
-  assert.deepEqual(run(() => (merge(), during("commit", "-qm", "merge"))), CAME, "a solved conflict and a file both sides changed stay the coder's");
-  assert.deepEqual(
-    run(() => (merge(), write("edited.txt", "other\n"), during("commit", "-qam", "merge"), write("clean.txt", "later\n")), { written: ["tool.txt"] }),
-    ["new.txt", "removed.txt"],
-    "changed in the merge, after it, or written with a tool",
-  );
-  assert.deepEqual(run(() => write("clean.txt", "1\n")), [], "no merge");
-  assert.deepEqual(run(() => merge()), [], "the merge was not committed");
-  assert.deepEqual(run(() => (merge(), during("commit", "-qm", "merge")), { since: RUN - 100 }), [], "a commit in the second in which the run began");
-  // Work of the run itself on another branch is not somebody else's because it was merged, whatever date it has.
-  for (const second of [RUN + 5, RUN - 50]) {
-    const own = () => {
-      at(second, true, "checkout", "-q", "-B", "aside", "main");
-      write("aside.txt", "own\n");
-      at(second, true, "add", "--all");
-      at(second, true, "commit", "-qm", "aside");
-      during("checkout", "-q", "run");
-      merge("aside");
-      during("commit", "-qm", "merge");
-    };
-    assert.deepEqual(run(own), [], `at ${second}`);
-  }
-  assert.deepEqual(run(() => during("checkout", "-q", "-B", "run", main)), [], "another branch");
-  assert.notEqual(base, main);
-  assert.deepEqual(mergedFiles(dir, { tree: base, commit: base }, main, 0, []), [], "under no git");
+  git("checkout", "-q", "-b", "other", base);
+  const own = commit("b.txt", "1\n");
+  assert.equal(hasMerge(folder, base), false, "a commit is none");
+  git("merge", "-q", "--no-edit", "main");
+  assert.equal(hasMerge(folder, own), true);
+  assert.equal(hasMerge(folder, headCommit(folder)!), false);
+
+  git("checkout", "-q", "-b", "conflict", base);
+  const mine = commit("a.txt", "3\n");
+  assert.throws(() => git("merge", "-q", "main"));
+  assert.equal(hasMerge(folder, mine), true, "under way");
+  assert.equal(hasMerge(dir, base), false, "under no git");
 });
 
 test("own: a submodule that somebody else moved is not the agent's, committed or not", (t) => {

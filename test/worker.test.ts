@@ -467,7 +467,7 @@ test("others: a commit of somebody else during the run of a debugger is no chang
   assert.deepEqual(after()[1]!.files, ["b.txt"]);
 });
 
-test("merged: what a merge brought into the run of a coder is noted apart from its own change", async (t) => {
+test("merge: all files of a run with a merge count as the coder's, and the merge is noted", async (t) => {
   const script: Answer = { tool: "bash", args: { command: "git merge -q --no-edit main && echo own > own.txt && git add own.txt && git commit -qm own" } };
   const { crew, folder, work, rest } = await agent(t, [script, DONE]);
   const { GIT_REFLOG_ACTION: _, ...mine } = process.env;
@@ -491,7 +491,7 @@ test("merged: what a merge brought into the run of a coder is noted apart from i
   crew.answer("c1", 1, true);
   const after = (await rest()).find((note) => note.kind === "after")!;
   assert.deepEqual([after.files, after.lines], [["own.txt", "theirs.txt"], [3, 0]], "all of it counts");
-  assert.deepEqual(after.merged, { files: ["theirs.txt"], added: 2, removed: 0 });
+  assert.equal(after.merge, true);
 });
 
 /** A call that the commander has to allow: a file next to the work folder. */

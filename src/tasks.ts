@@ -213,16 +213,6 @@ export function isFailure(outcome?: Report["outcome"]): boolean {
  */
 export type Rest = "report" | "silent" | "stopped" | "error" | "user" | "unreported";
 
-/** The files of a change that are exactly as in a commit that was merged, so that nothing of the agent is in them. */
-export interface Merged {
-  /** The files, from the top of the repository. */
-  files: string[];
-  /** The lines added in them. */
-  added: number;
-  /** The lines removed in them. */
-  removed: number;
-}
-
 /** One line in the log of an agent. */
 export type Note =
   /**
@@ -245,10 +235,10 @@ export type Note =
    */
   | { kind: "before"; tree?: string; commit?: string; inside?: true; at: number }
   /**
-   * The same after it, with the files that differ and the lines added and removed; without them git could not tell. `merged` names those of a
-   * coder's `files` that only came in with a merge, with their part of `lines`; older agents do not note it.
+   * The same after it, with the files that differ and the lines added and removed; without them git could not tell. `merge` tells that the
+   * run of a coder contained a merge, which may have brought some of the files; older agents do not note it.
    */
-  | { kind: "after"; tree?: string; commit?: string; inside?: true; files?: string[]; lines?: [number, number]; merged?: Merged; at: number }
+  | { kind: "after"; tree?: string; commit?: string; inside?: true; files?: string[]; lines?: [number, number]; merge?: true; at: number }
   /** A run began; the user began it by typing, or the commander by an order. */
   | { kind: "busy"; by: "commander" | "user" }
   /** The user typed into the agent's pane. */

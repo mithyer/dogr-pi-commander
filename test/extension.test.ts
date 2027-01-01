@@ -249,11 +249,10 @@ test("tell: a coder's change comes with the call for a decision, and only plain 
   const known = tell({ agent, outcome: "done", undecided: { ...change, checkedBy: "d1" } });
   assert.match(known, /d1 checked earlier work of c1 and is still open\. Decide: send d1 what is new \(agent_send\) instead of starting another debugger, or .*review_skip/);
   assert.doesNotMatch(known, /agent_start/);
-  // What came with a merge is named apart, and is still part of the decision.
-  const merged = { files: ["b.ts"], added: 3, removed: 2 };
-  const merge = tell({ agent, outcome: "done", undecided: { ...change, files: ["src/a.ts", "b.ts"], merged } });
-  assert.match(merge, /c1 changed 1 file\(s\) \(\+1 -0\): "src\/a\.ts"\. A merge in its run brought in 1 more, exactly as they were merged: 1 file\(s\) \(\+3 -2\): "b\.ts"\. No debugger was asked/);
-  assert.match(tell({ agent, undecided: { task: "c1", files: ["b.ts"], added: 3, removed: 2, merged } }), /c1 changed no file itself\. A merge .*"b\.ts"\. .*review_skip/);
+  // A merge is told, and which files came with it is left open.
+  const merge = tell({ agent, outcome: "done", undecided: { ...change, merge: true } });
+  assert.match(merge, /c1 changed 3 file\(s\).*\. Its work contained a merge, so some of these files may have come with it\. No debugger was asked/);
+  assert.doesNotMatch(tell({ agent, outcome: "done", undecided: change }), /merge/);
   const unknown = { task: "c1", files: [], added: 0, removed: 0, unknown: true as const };
   assert.match(tell({ agent, undecided: unknown }), /What c1 changed in the files is not known\./);
 });
@@ -358,6 +357,7 @@ test("closed panes: after the work was over they wake nobody, and one that leave
   assert.deepEqual([details[coder].finished, details[coder].wake, options[coder]?.triggerTurn], [undefined, true, true]);
   assert.match(sent[coder]!, /c1 is gone: its pi was closed\./);
 });
+
 test("closed panes: a non-waking close at the end of the conversation does not hide unanswered news or a cut-off turn on restart", async (t) => {
   const space = await inSpace(t, {});
   await space.handlers.get("session_shutdown")!({});
@@ -375,7 +375,6 @@ test("closed panes: a non-waking close at the end of the conversation does not h
     [["commander-renewed"], ["commander-crashed", "commander-renewed"]],
   );
 });
-
 
 test("found again: a commander that goes on is reminded of a question and a change that the one before left open", async (t) => {
   const space = await inSpace(t, {});
