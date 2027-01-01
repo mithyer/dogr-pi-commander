@@ -4,10 +4,9 @@
 the commander of a space in [Dogr Desktop](https://github.com/mithyer/dogr-desktop); it works out what you want, starts a pi
 agent for each role with a model you chose, watches them, and reports back.
 
-> **State: third step (M3).** The commander claims its space, tells you what runs there, and takes a goal through planner, coder and
-> debugger with the models you set for each role, in worktrees when tasks run at the same time. Dogr Desktop can start it and mark
-> it; that part is built but not in a released version yet.
-> The plan is in [docs/design.md](docs/design.md).
+> The commander claims its space, tells you what runs there, and takes a goal through planner, coder and debugger with the models you
+> set for each role, in worktrees when tasks run at the same time. Dogr Desktop can start it and mark it.
+> How it works, and what is not checked yet, is in [docs/design.md](docs/design.md).
 
 ## The idea
 
@@ -40,7 +39,7 @@ window of a commander looks for a newer version, too: when it starts and when yo
 of tags then, at most every ten minutes, and sends nothing about you; with `PI_OFFLINE` or `PI_SKIP_VERSION_CHECK`, the variables of pi, it
 does not ask. It installs nothing by itself: a line with the button "Update and restart" appears, or "Restart dgrm" when the version is
 installed already. A commander keeps its old files until then, and goes on with the new version in the same terminal, with the same
-conversation, the text you had not sent and its agents. Versions that nobody uses any more are removed. `dgrm --version` tells which one is installed. The script edits no shell
+conversation, the text you had not sent and its agents. Versions that nobody uses any more are removed, except for the last one before that worked. `dgrm --version` tells which one is installed. The script edits no shell
 profile. `~/.local/bin` has to be on the `PATH` of your login shell; Dogr Desktop looks for `dgrm`,
 `node` and `pi` there, too. From a clone instead: `npm install --omit=dev --ignore-scripts` and link `bin/dgrm.js` yourself.
 
@@ -90,7 +89,7 @@ A slash in the empty box lists the commands. They belong to the window: pi and t
 | `/resume` | Goes back to an earlier conversation of this space. The agents stay as they are now. |
 | `/compact` | Shortens the older part of the conversation, so that the model has room again. |
 | `/preset` | Switches this space to another preset of models. |
-| `/setting` | Opens the settings in a floating window: models, limits, plugins and about. Ctrl+O does the same. |
+| `/setting` | Opens the settings in a floating window: models, limits, plugins, permissions and about. Ctrl+O does the same. |
 | `/stop` | Interrupts the commander and all of its agents. Nothing goes on until you write again. |
 
 `/new`, `/resume` and `/stop` ask first when something is at work. A path such as `/tmp/log.txt` goes to the commander as text.

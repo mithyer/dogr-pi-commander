@@ -1,7 +1,8 @@
 # Dogr Pi Commander: design draft
 
 Draft of 2026-12-23. **Asked** marks what the owner asked for, **Proposed** what this draft suggests, **Checked** what was
-tried or read in the code or the documentation.
+tried or read in the code or the documentation. Proposed tells whose idea something is, not whether it is built: what is missing is
+called "later", "not built" or "not planned" where it stands. `docs/history.md` has the first milestones and their checks.
 
 ## 1. Requirements (asked)
 
@@ -182,8 +183,9 @@ get through, but only another check like the one above can say so.
 - Not covered: when an agent crashed while no commander ran and the user has its conversation open in their own pi at the moment the
   next commander starts, the file moves away under that pi. What is said after that lands in a file without its beginning.
 
-Both extensions come in one package and need a pi version they were tested with; the start command checks it. The worker extension
-does three things:
+Both extensions come in one package. The start command refuses a pi older than 1.11.0, the oldest one they were tested with (`OLDEST_PI`
+in `src/launch.ts`). One that is newer than the newest tested one is not refused, only named in the window ("Updates", below). The worker
+extension does three things above all:
 
 1. **Reports the state.** pi's `agent_settled` event says when pi will not go on by itself, so nobody has to guess from the screen.
 2. **Adds the tool `report`.** The agent hands over a structured result: summary, commits, checks that ran, files to read, or a question.
@@ -217,7 +219,7 @@ In a terminal, `dgrm` therefore runs pi with `--mode rpc` as its child and draws
 | Pictures | One that the user names in a message goes with it, so that the commander sees it (asked, 2026-12-28): it has no tool that opens a file, and it guessed from the path and from what a program could read in the picture. The window reads the file and pi makes it smaller. Only what the user wrote counts, in the box or in their own words in a form: a question is written by the model, which could have a picture sent that nobody allowed it to read. The conversation says that a picture went along, or why it did not (10 with a text, 20 MB each, PNG, JPEG, GIF or WebP). |
 | Files and folders | One that a text names and that exists opens with a click while Command is held (asked, 2026-12-28; the key is that of the terminal). The window marks it as a link (OSC 8), because a terminal that looks for paths itself sees only the screen: it missed those that go on in the next line, stand right beside Chinese, have more words behind them, or are a file name or a folder alone. A path that is not absolute starts in the folder of the commander, that of an agent's text in the folder of the agent. What is shown is what opens: a link in Markdown to a file shows its path. A file that comes later is no link until its text is drawn anew. Without a terminal that knows links nothing is marked. |
 | Commands | Asked on 2026-12-25 in place of the buttons for a new conversation, the models and the plugins. A slash in the empty box lists them. `/new`, `/resume`, `/compact`, `/preset`, `/setting` and `/stop`; see below. |
-| Settings | A floating window (asked, 2026-12-25) with the pages Models (presets, the places of each role and the models), Limits (a `?` beside each opens its explanation), Plugins (the switches of section 3) and About (the version and where things are kept). It keeps its size on every page. No line appears above a switch after it was pressed, so that the next click or key hits what the user sees. Its cross, Escape or a click beside it closes it, as with the window of an agent (asked, 2026-12-26); within a form or a list Escape goes one step back. When a form is half filled in, the first click beside the window only warns. The list of `/resume` is the same kind of window. |
+| Settings | A floating window (asked, 2026-12-25) with the pages Models (presets, the places of each role and the models), Limits (a `?` beside each opens its explanation), Plugins (the switches of section 3), Permissions (what was allowed for good, and what goes on without the user or the commander; sections 3, 5 and 8) and About (the version and where things are kept). It keeps its size on every page. No line appears above a switch after it was pressed, so that the next click or key hits what the user sees. Its cross, Escape or a click beside it closes it, as with the window of an agent (asked, 2026-12-26); within a form or a list Escape goes one step back. When a form is half filled in, the first click beside the window only warns. The list of `/resume` is the same kind of window. |
 
 The window takes the mouse and the alternate screen, so the pane has no scrollback of its own; the window scrolls.
 
@@ -350,7 +352,7 @@ A space and its commander belong together: what is bound is the **conversation**
 - The window tells the terminal to run `dgrm` again after a restart (the Program Resume Protocol, OSC 7577, with the token
   `OSC7577_TOKEN`). pi in `--mode rpc` reports nothing, so this is `dgrm`'s job. When the user closes the commander the report is taken
   back; after a signal it stays.
-- Restarting only shows what happened. The agents get their terminals without the token, so their pi does not come back: it would
+- Restarting this way only shows what happened; after an update or a crash of pi the commander goes on ("Updates", below). The agents get their terminals without the token, so their pi does not come back: it would
   return without the worker extension, and so without its refusals.
 - A claim counts as left behind also when its process id now belongs to a later program, as after a reboot.
 
@@ -365,7 +367,7 @@ under it, and several commanders of different spaces can run at once. So nothing
 
 | Part | How |
 |---|---|
-| Files | `install.sh` gives every version a folder and points the link `current` at the newest; `dgrm` on the `PATH` leads through it. |
+| Files | `install.sh` gives every version a folder and points the link `current` at the newest; `dgrm` on the `PATH` leads through it. There is no npm package: Node.js does not run TypeScript files below `node_modules`, so one would need a build step. |
 | `dgrm update` | Finds the highest tag `vX.Y.Z` and, when that is newer than the installed version, runs the `install.sh` of the tag for the same places. `main` is not looked at: it can hold work that is not released (owner's decision of 2026-12-25). `install.sh` without a name takes the same tag. It needs no space and touches no commander that runs. A clone is refused. Dogr Desktop looks for the highest tag, too, and offers it; by itself it updates only a `dgrm` that is older than it can work with, and it never puts an older version over a newer one (2026-12-26; before, it installed one commit it was made for). |
 | Who uses a version | `dgrm` and every agent leave a file named after their process id in `users` of the version they run from. Their names in `ps` do not tell: pi sets its own. An older version goes when none of these processes runs, but only after the pi of the new version has answered for the first time (2026-12-31; before, it went earlier, and a version that did not start left nothing to go back to). The newest older version whose commander once answered (the file `worked` in its folder) always stays; when a new one does not start, `dgrm` prints the path of that one. |
 | The same version again | While a process uses its folder, `install.sh` puts the copy beside it as `X.Y.Z-2` (then `-3`) and only moves `current`. Without such a process it takes the place of the old copy. Only the three numbers are compared, so these folders go with their version. |
@@ -508,7 +510,7 @@ kept outside the repository.
 | `agent_read` | Reads an agent's screen | `shell read` | yes |
 | `pane_read` | Reads the last questions and answers of a pi in a pane of the user, after the user agreed | `shell resume-args`, pi's session file | yes |
 | `task_report` | Reads the last report of a task, the plan of a planner, what it changed with permission, the refused tool calls, and those that ran without a question because the user switched that on (`passed`, section 8). While a call waits for an answer it reads only that call, unless `whole` asks for everything | the worker's log and the plan file | yes |
-| `review_skip` | Leaves out the check of a coder's change and shows the user why (section 4). For a debugger's change the user is asked | the task files | yes |
+| `review_skip` | Leaves out the check of a coder's change and shows the user why (section 6). For a debugger's change the user is asked | the task files | yes |
 | `agent_start` | Starts the pi of a role with a task and the models of that role. While an agent of that role rests in the folder, or was closed there not long ago, it names it instead, until `fresh` says why it does not fit (section 7). `locks` names what this agent alone may use, and `newLock` what a new name protects (section 7) | `shell run`; before it fixed git commands that read; `git commit` of the files shown, only when the user presses that button (section 7) | yes |
 | `agent_send` | Gives an instruction to one of its agents, with a new title when it is another piece of work. `locks` and `newLock` as for a start | the worker extension | yes |
 | `agent_reopen` | Opens a closed agent again under its task, with its conversation (below), and with a new title when it is another piece of work. `locks` and `newLock` as for a start | `shell run`; the kept conversation is moved back | yes |
@@ -568,7 +570,8 @@ meanwhile is refused after ten minutes. The parts are `src/ask.ts` (the question
 ### The open question for the phone (asked, 2026-12-27; the details are proposed)
 
 The owner wants to answer the questions of a commander on the phone, in a form of the app. `dgrm` does its part: the window writes what is
-open into `ask.json`, next to the tasks, and takes answers in as files (below). Collie and the app do not use that yet.
+open into `ask.json`, next to the tasks, and takes answers in as files (below). Collie reads that file and writes the answers (**read** on
+2027-01-01 in its `bridge/dogr-commander-ask.ts` and `bridge/dogr-commander-reply.ts`), and the app has the form (`CommanderAskForm.swift`).
 
 | Point | Rule |
 |---|---|
@@ -960,7 +963,7 @@ and `src/threads.ts`, persisted in `followup.json` and `threads.json` next to th
 |---|---|
 | `wake_after` | One pending wake-up for the space, and with `thread` one for each open thread (1 to 120 minutes; a new call replaces the previous one of the same place, `cancel: true` clears it; when there is none in that place, the answer names those that are left). All that are due in one look are told in one message. A thread that ends or is parked loses its own. Checked on the existing `LOOK_EVERY` watch loop with zero model calls until due. Shown to the user in the conversation, a notice and `wake HH:MM` in the footer, which names the next one. |
 | Bounded unattended wakes | At most 5 automatic wake-ups may fire without a real message from the user in between (`MAX_WAKE_STREAK`), and those told in one message count as one; unattended form answers (`isAlone`) do not reset the streak. Reaching the cap refuses further scheduling until the user speaks. What other threads had scheduled before is held back until then, and the user is told once. It comes after the turn on the user's message, which may cancel it or end its thread. |
-| Restart and cleanup | Persisted across an update restart (`renewed = true`: a due wake fires on resume). On a cold start (`renewed = false`), an already-expired wake is dropped with a notice without waking the model; a future wake stays scheduled. `/stop`, `/new` and `/resume` clear every wake-up and park the open threads (below). |
+| Restart and cleanup | Persisted across a restart after an update or a crash of pi (`renewed = true`: a due wake fires on resume). On a cold start (`renewed = false`), an already-expired wake is dropped with a notice without waking the model; a future wake stays scheduled. `/stop`, `/new` and `/resume` clear every wake-up and park the open threads (below). |
 | `goal_status` | Says how a goal stands: `active` (with a short summary), `parked`, `done` or `dropped`, surfaced in `space_status`. Checked once on `agent_settled` (zero periodic LLM polling): if a thread is still open while no agent is working, no `ask_user` form is open, no `wake_after` is scheduled, and the commander is not halted, plain code sends one `[note of dgrm, not a message of the user]` reminder for all open threads. Re-arms after user input, agent news, a fired wake, or a dispatch (`agent_start`/`agent_send`/`agent_reopen`). |
 
 ### Threads: several goals side by side (asked, 2026-12-30)
@@ -1065,7 +1068,7 @@ pi does not ask before every tool call and has no sandbox of its own, so the wor
 | An agent runs a harmful command | Known dangerous commands (push, rewriting the history, publishing, changes through `gh`, removing outside the work folder) are refused and reported; the user decides. The command is read with its quoting, redirections, shell words and the programs that start another one. This catches mistakes, it is **not** a sandbox: a script file, another language or a form that is not recognised can do anything. |
 | The guard stops working without anybody seeing it, for example after a change in pi | A call of `bash` without a text in `command`, or of `read`, `edit` or `write` without one in `path`, is refused, and so is one of `grep`, `find` or `ls` whose `path` is no text. The exception is a plugin's tool in the place of one of these: it may name its parameters in another way, and its calls are asked about like those of any tool that was not tried. Its `bash` is still refused when no command is found under a usual name (`cmd`, `script` and the like), and its `edit` and `write` without a `path`. When pi tells about the result (`tool_result`) of a call that never came by `tool_call`, the agent interrupts its run, writes the reason down (a rest with an error, which `task_report` also shows once the agent is gone) and closes. A false alarm would cut off real work, so it was tried with pi 1.11.0 (`test/worker.test.ts`, "seen"): built-in tools, those of a plugin and calls made by another tool, whether they work, fail, are refused, are not valid or are interrupted. Whatever had a result had come by before. What it cannot do: take back the first call that was missed, and notice when both events are gone. |
 | Text an agent wrote or read contains instructions | It is data for the commander. Only the user's own messages are orders. |
-| Runaway cost | Limits on agents at once, failed rounds for each work and in the space, and time per task. Reaching one asks the user. The question about failed rounds waits for them also when they set that others are answered without them (section 5). |
+| Runaway cost | Limits on agents at once, failed rounds for each work and in the space, and time per instruction. With too many agents a start is refused, unless one that is done can be closed (section 7). Failed rounds ask the user, and that question waits for them also when they set that others are answered without them (section 5). Time only tells the commander, once; the agent goes on. A limit on money or tokens is not built. |
 | The user types into an agent's pane | The user wins: the commander stops sending there and asks. |
 | A claim is left behind after a crash | The claim names the commander's terminal; a claim whose terminal is gone may be taken over. |
 
@@ -1192,21 +1195,14 @@ all but about 12 were the same step again: a tap, a swipe or a text on the same 
 | What it gives up | The commander does not see the later steps. They stand in the pane of the agent, and the window says "allowed until its next instruction". What is refused by plain code stays refused, because that is looked at before. |
 | Versions | An agent from before 0.9.35 offers nothing, and an older commander does not take the offer: both ask about each call as before. |
 
-## 9. Milestones (proposed)
+## 9. How the parts work (built)
 
-| Step | Result | Ready when |
-|---|---|---|
-| M1 observer | The start command and the commander extension: it claims the space and says what runs there. It changes nothing but the claim. | A second commander is refused; a pane of another space is never shown |
-| M2 command | The worker extension, and one coder that is started, instructed and followed to its report | A real pi is driven to a report on a scratch backend; a write outside its folder is refused |
-| M3 roles | Role settings with several models, the worktree decision, the whole loop with its limits | A small real change goes through all three roles without a worktree; of two tasks at the same time the second gets one; a failing first model is replaced by the second |
-| M4 desktop | Start it from the space card, see that a space has one, edit the roles on the settings page (moved into the commander's window later) | Checked in the window |
+The first milestones, M1 to M4, are built. What they were and what was tried for them is in `docs/history.md`.
 
-### State of M1 (2026-12-23)
+### The start command and the claim
 
-Built. **Checked** on a scratch herdr-core 0.1.23 with dgrs 0.2.5, pi 1.11.0 and a real model: the commander claimed its space and
-listed its two panes, a terminal of another space was not shown, a second commander was refused, and leaving pi freed the space.
-Asked to write a file, it said that it cannot, and no file appeared. The tests use stand-ins and call no model.
-
+- **`bin/dgrm.js` checks the version of Node.js** before it loads the TypeScript. A login shell often finds an older Node.js than the
+  terminal in use, and that one only printed a stack trace.
 - The start command finds its backend by the socket in its own terminal's environment (`HC_TERMINAL_SOCKET`,
   `DGRN_TERMINAL_SOCKET`), never by the connection `dgrs use` made current: ids like `t1` exist in every backend.
 - A claim counts as left behind when its start command or its terminal is gone.
@@ -1215,27 +1211,11 @@ Asked to write a file, it said that it cannot, and no file appeared. The tests u
   since 2026-12-24, and those of a plugin that is switched on for the commander since 2026-12-25 (section 3).
 - Program arguments are not shown to the model, because they can hold a password.
 
-### State of M2 (2026-12-23)
-
-Built: one coder at a time, in the folder of the commander. **Checked** on a scratch herdr-core 0.1.23 with dgrs 0.2.5, pi 1.11.0 and a
-real model:
-
-| Case | Result |
-|---|---|
-| A small change with a test | The coder wrote it, ran the test, committed and reported; the commander woke up, read the report and said what it had not verified |
-| `write` outside the work folder | Refused, noted, no file appeared |
-| A correction to the same coder | Done in the same session, with a second commit |
-| The user typed into the coder's pane | The next instruction waited for the user's yes |
-| The user asks the coder something directly | Answered in its pane; the commander is not woken |
-| The commander is closed and started again | It finds the coder and its state |
-| Uncommitted changes in the folder | Asked first; after a no nothing started, after a yes the coder left the other file alone |
-| A coder that does not react to `end` | Its program is ended after 6 seconds |
-
-How it works:
+### Between the commander and its agents
 
 - **Orders and reports are files**, in `$XDG_STATE_HOME/dogr-pi-commander/<space>/<task>/` (`~/.local/state` without the variable),
-  readable by the user only. Each file has one writer: the commander writes `task.json`, `orders.jsonl` and `seen.json`, the agent
-  `notes.jsonl`. So nothing is lost when one of them restarts. A backend can set `XDG_STATE_HOME` for its terminals; the files are then there.
+  readable by the user only. Each file has one writer: the commander writes `task.json`, `orders.jsonl`, `answers.jsonl` and
+  `seen.json`, the agent `notes.jsonl`, `kept.jsonl`, `using.json` and `level.json`. So nothing is lost when one of them restarts. A backend can set `XDG_STATE_HOME` for its terminals; the files are then there.
 - **What the commander is told counts as told once pi has written it** (2026-12-31, `src/delivery.ts`). While its model works a message waits
   in the memory of pi, and a crash took it away although it was noted as dealt with. Now `seen.json` keeps in `untold` how far the commander
   had got before the oldest news that is still on its way; the message has arrived with `message_end`, and with the next event of pi it is
@@ -1260,28 +1240,15 @@ How it works:
   stand. The report is read with a tool, as data. An agent writes its report, what it changed and its rest one after the other, and is
   told about at its rest; so the news covers its whole run, also what a look in between has seen already. Before, such a look used the
   outcome up, and with a question the reminder to answer it as well (seen in the trial of 2026-12-30).
-- **Plain code asks the user**, not the model: before a coder or a debugger starts next to uncommitted changes or a working agent of the
-  user, before a model the user did not set is used, before the work goes on after several failures, and before the commander goes on after
+- **Plain code asks the user**, not the model: before a coder or a debugger starts next to uncommitted changes, or next to a working
+  agent of the user where a worktree is no way (section 7), before a model the user did not set is used, before the work goes on after several failures, and before the commander goes on after
   the user typed. It asks only about a start or an instruction that can happen, and a yes to going on counts once that worked.
 - A new terminal has the environment of the backend. `PATH` and `PI_CODING_AGENT_DIR` are handed on; an API key that exists only as a
   variable of the user's shell is not, because other users of the computer can read program arguments.
-- An agent runs without the user's extensions, skills and MCP servers, and without the project's own pi settings (`--no-approve`).
+- An agent runs without the user's extensions, except for the plugins that the user switched on for agents (section 3), without their skills,
+  without the MCP servers of pi itself, and without the project's own pi settings (`--no-approve`).
 
-### State of M3 (2026-12-23)
-
-Built: the three roles, several models per role with `/roles` (removed later, see section 3), the limits, worktrees and new branches. **Checked** on a scratch
-herdr-core 0.1.23 with dgrs 0.2.5, pi 1.11.0 and real models. First one small goal from the wish to the result, in the home folder:
-
-| Case | Result |
-|---|---|
-| A goal with open questions | The planner wrote the plan outside of the project and changed nothing in it; the commander named the choices and waited for the user |
-| The first model of the coder cannot be reached | The second one went on in the same session, wrote the change and committed it |
-| The debugger has the author's model first in its list | It got the other one |
-| The debugger finds a mistake | It reported `failed`; the commander sent the points to the same coder, which made a second commit; the same debugger looked again and passed it |
-| The end | The commander closed its agents and named what nobody had checked |
-| `/roles` in the real interface | Saved for that role; the other roles and the limits stayed |
-
-The limits were checked with stand-ins only, not with real models. How it works:
+### Settings, plans and limits
 
 - **The settings are read for every start**, so a change counts at once. A mistake in the file stops the start and is named, because a wrong
   model costs the user money.
@@ -1311,20 +1278,7 @@ The limits were checked with stand-ins only, not with real models. How it works:
 - **Time** counts from the moment an instruction was taken. The agent is not stopped; the commander hears of it once.
 - Files of agents that are gone are removed 30 days after the task began. Their conversations are kept (section 3).
 
-Not built, although section 8 names the risk: a limit on money or tokens.
-
-Then two small tools that have nothing to do with each other, wanted at the same time and on a new branch:
-
-| Case | Result |
-|---|---|
-| Where the work goes | The commander made the new branch in the home folder and one worktree, and started a coder in each at once |
-| Both are done | It named both commits and asked before the merge |
-| "Check one first, then merge" | The debugger worked in the worktree of that coder and began with another model than the author |
-| Both models of the debugger failed, because the network was away | The commander sent it on later, said that it now had the author's model, and held the merge back until the check passed |
-| Merge | The coder in the home folder merged and ran both tests again |
-| The end | The commander closed the agents, removed the worktree and kept the branch |
-
-How it works:
+### Worktrees and their cards
 
 - **The folder and the name are those of Dogr Desktop**: `~/.dogr/worktrees/<repository>/<branch as a slug>`. Another parent folder that the
   user set in the desktop is not known to the commander.
@@ -1359,21 +1313,18 @@ How it works:
 Not covered: submodules in a worktree (it starts without them). A worktree of a submodule itself works; a branch name stands for one
 worktree only, also across repositories.
 
-### State of M4 (2026-12-23)
+### What other programs read
 
-Built in Dogr Desktop, not in a released version yet. **Checked** in its window on macOS with a scratch herdr-core: the commander starts
-from the card of a space, is marked there, and is offered again after it was killed. A settings page of the desktop was checked too
-and removed on 2026-12-24 (section 3, "The window"). The models were made up and none answered, so this says nothing about directing agents. What the window shows is
-described in the design page of [Dogr Desktop](https://github.com/mithyer/dogr-desktop), section "Commander".
-
-- **`bin/dgrm.js` checks the version of Node.js** before it loads the TypeScript. A login shell often finds an older Node.js than the
-  terminal in use, and that one only printed a stack trace. This came up in the check.
+Dogr Desktop, Collie and, through it, the phone app read files and labels of `dgrm`, and Collie writes the answers from the phone.
+`contracts/` holds samples of this data, and `test/contracts.test.ts` checks that the code still writes and reads exactly them. One that
+was released is never changed or removed; `contracts/README.md` says how one is added. What the window of the desktop shows is described in
+the design page of [Dogr Desktop](https://github.com/mithyer/dogr-desktop), section "Commander".
 
 ## 10. Not checked yet
 
-- The commander on dogr-backend. The code names its variables, but only herdr-core was tried.
-- How the package is installed, and whether the desktop ships it. It runs from a checkout now; Node.js does not run TypeScript files
-  below `node_modules`, so an npm package needs a build step.
+- A whole piece of work with a real model and real agents on dogr-backend. Tried there: coming back after a restart, with stand-ins for pi
+  (section 3), and how it names the program of a pane (section 4). `test/extension.test.ts` starts, reads and ends an agent with a stand-in
+  for that backend.
 - A space on another machine. Version 1 assumes the commander runs where the backend runs.
 - The window in Dogr Desktop: selecting text while the window takes the mouse, and input methods for other scripts. It was checked in a
   herdr-core terminal only.
