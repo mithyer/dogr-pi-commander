@@ -7,11 +7,11 @@ import { basename, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { ASK_WAIT, WAITS, type Matter, type Named, StillOpen, askChoice, askYesNo } from "../src/ask.ts";
+import { ASK_WAIT, WAITS, type Named, StillOpen, askChoice, askYesNo } from "../src/ask.ts";
 import { keepCache, prepareRequests } from "../src/cache.ts";
 import { holdsSpace } from "../src/claim.ts";
 import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, usualAgentDir } from "../src/conversation.ts";
-import { NEWS_TYPE, Undelivered } from "../src/delivery.ts";
+import { Undelivered } from "../src/delivery.ts";
 import { type AgentFacts, Crew, type PlanMode, checksPlan, onlyReads } from "../src/crew.ts";
 import { FollowUp, MAX_WAKE_MINUTES, MAX_WAKE_STREAK, MIN_WAKE_MINUTES, formatTime } from "../src/followup.ts";
 import { overlap, within } from "../src/guard.ts";
@@ -21,15 +21,12 @@ import {
   noteRoot, ownLocks, projectLock, projectOf, readLocks, releaseLock, releaseNames, releaseOf, showLocks, takenFrom, waitersFor,
 } from "../src/locks.ts";
 import { type Near, around, nameSpace } from "../src/neighbors.ts";
-import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
+import { failureOf, keepGoing } from "../src/recovery.ts";
 import { purpose } from "../src/purpose.ts";
 import { cutOff } from "../src/resume.ts";
 import { ASK_PARAMETERS, ASK_USER, checkQuestions } from "../src/questions.ts";
 import { NOT_READ, type VERBS, changeButtons, isAlone } from "../src/unattended.ts";
-import { isAntigravity } from "../src/antigravity.ts";
-import {
-  ALL_ROUNDS, type Choice, ROLES, type Role, isModelName, modelsSet, orderFor, readSettings, settingsText, troubleOf, WRITING,
-} from "../src/roles.ts";
+import { ALL_ROUNDS, type Choice, ROLES, type Role, isModelName, modelsSet, readSettings, settingsText, troubleOf, WRITING } from "../src/roles.ts";
 import { type Landing, compare, sameLanding } from "../src/land.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
 import { differences, headTree, snapshot } from "../src/snapshot.ts";
@@ -43,8 +40,10 @@ import {
   nextUp, NOTE, remind, remindGoal, remindQuestions, remindThreads, RENEWED, REUSE, type Shared, type Standing, STOPPED, tell, wakeText,
   WENT_BACK,
 } from "../src/commander/texts.ts";
-import { type Ask, FAILURES, makeContext, type Parts, type Untold } from "../src/commander/context.ts";
+import { type Ask, FAILURES, makeContext, type Parts } from "../src/commander/context.ts";
 import { guardTools } from "../src/commander/permissions.ts";
+import { chooseModels } from "../src/commander/models.ts";
+import { keepMessages } from "../src/commander/messages.ts";
 
 // The tests read them here.
 export { FOCUS_REMINDER, describe, listed, remindGoal, remindQuestions, tell } from "../src/commander/texts.ts";
@@ -168,7 +167,11 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
 
   const context = makeContext(pi, askWait);
   guardTools(context);
+  const models = chooseModels(context);
+  const messages = keepMessages(context);
   const { read, hidden, delivery, reminders, questions, file, settingsNow } = context;
+  const { own, usable, agentOf, inOrder, othersFor } = models;
+  const { forgetAnswers, useUp, asking, askBeside, tellAnswers, bring, appeared } = messages;
   /** The circle that each thread was told of last. Only in memory: whether one was told at all stands with the thread. */
   const circles = new Map<string, string>();
   /** Looks for news while the session is open. */
@@ -183,21 +186,6 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
   let mistake = "";
   /** The last thing that kept the watch from looking, so that it is shown once as well. */
   let trouble = "";
-
-  /** Forgets answers that the model was not told of, with their notes; tells whether there were any. */
-  const forgetAnswers = (fits: (each: Untold) => boolean): boolean => {
-    const gone = context.untold.filter(fits);
-    context.untold = context.untold.filter((each) => !gone.includes(each));
-    for (const { drop } of gone) drop();
-    return gone.length > 0;
-  };
-
-  /** Ends a call as `OpenQuestions.done` does. To tell the model of an answer to it would be wrong from now on. */
-  // TEST:git.test.ts[busy]
-  const useUp = (call: string): boolean => {
-    forgetAnswers((each) => each.call === call);
-    return questions.done(call);
-  };
   /** The tasks of other commanders beside which the user let this one work, by `Neighbor.key`. Only in memory: a new one asks again. */
   const beside = new Set<string>();
   /** Whether the user was told that the preset of this space is gone. */
@@ -211,66 +199,6 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
    * cancel them or end their thread; 0 when nothing waits for that.
    */
   let answering = 0;
-
-  /** The model of the commander, for roles without one. */
-  const own = (ctx: ExtensionContext): Choice[] =>
-    ctx.model ? [{ model: `${ctx.model.provider}/${ctx.model.id}`, thinking: pi.getThinkingLevel() }] : [];
-
-  /** Tells whether pi knows a model and has a login for it. */
-  const usable = (ctx: ExtensionContext, { model }: Choice): boolean => {
-    const found = findModel(ctx, model);
-    return found !== undefined && ctx.modelRegistry.hasConfiguredAuth(found);
-  };
-
-  /** Finds the agent of a task, or nothing when its files are gone by now. */
-  const agentOf = (crew: Crew, task: string | undefined): AgentFacts | undefined => {
-    try {
-      return task === undefined ? undefined : crew.report(task).agent;
-    } catch {
-      return undefined;
-    }
-  };
-
-  /**
-   * Puts models into the order in which a task tries them: the model that wrote what is judged comes last, and before it the one whose
-   * work that was about.
-   *
-   * @param crew - the agents
-   * @param models - the models
-   * @param checks - the task whose work is judged, if any
-   * @returns the models, the first one to be used first
-   */
-  const inOrder = (crew: Crew, models: Choice[], checks?: string): Choice[] => {
-    const checked = agentOf(crew, checks);
-    return orderFor(models, checked?.model, agentOf(crew, checked?.checks)?.model);
-  };
-
-  /**
-   * Looks whether the user set other models for an agent since it got those it has, with another preset or in another place. An agent whose
-   * model the user named for its task keeps that one.
-   *
-   * @param crew - the agents
-   * @param ctx - the context of the call
-   * @param agent - the agent
-   * @param opens - whether it is opened again, with whatever its models need
-   * @returns the models for its next instruction with what the user set; why it stays with those it has; or nothing when nothing changed
-   */
-  // TEST:extension.test.ts[presets]
-  const othersFor = (crew: Crew, ctx: ExtensionContext, agent: AgentFacts, opens = false): { models: Choice[]; set: Choice[] } | { stays: string } | undefined => {
-    const { set: before, bridge } = crew.modelsOf(agent.task);
-    if (!before) return undefined;
-    const settings = settingsNow();
-    const trouble = troubleOf(settings, agent.role);
-    if (trouble) return { stays: `It stays with the models it has. ${trouble} Tell the user.` };
-    const set = modelsSet(settings, agent.role, agentOf(crew, agent.checks)?.role === "debugger");
-    if (JSON.stringify(set) === JSON.stringify(before)) return undefined;
-    const found = inOrder(crew, set.length ? set : own(ctx), agent.checks).filter((choice) => usable(ctx, choice));
-    // The extension for these models is loaded only when pi starts.
-    const models = found.filter((choice) => opens || bridge || !isAntigravity(choice));
-    if (models.length) return { models, set };
-    const why = found.length ? "it was started without the models of Antigravity; closed and opened again it can use them" : "pi has no login for them";
-    return { stays: `The user set other models for it meanwhile, but it stays with those it has: ${why}. Tell the user.` };
-  };
 
   /** The ids of the tasks whose agent the user did not let the commander use when it last asked. */
   const kept = new Set<string>();
@@ -1060,82 +988,6 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     }
   };
 
-  /** Asks with these lines above every question. */
-  const asking = (ctx: ExtensionContext, about: string): Ask => (kind, question) => askYesNo(ctx, kind, `${about}\n\n${question}`);
-
-  /**
-   * Asks a question that does not hold up the work for long, see {@link OpenQuestions}. An answer that comes after the call wakes the model,
-   * which has to make the same call once more: only that checks everything again.
-   *
-   * @param parts - the space
-   * @param ctx - the context of the call
-   * @param kind - the kind of the question
-   * @param question - the question, with what it is for
-   * @param about - `call`, `step`, `state`, `facts` and `bound` are as in `Matter`, `again` names the call for the model, such as "branch_land for t1", `goal`
-   *   says what happens after a yes, such as "bring x into y", and `thread` is the thread; without it that is the only open one. `same` says
-   *   what the call has to be made with, when not everything may be as before
-   * @returns whether the user said yes
-   * @throws StillOpen when there is no answer yet
-   */
-  // TEST:land.test.ts[later]
-  const askBeside = (
-    { undelivered, threads }: Parts,
-    ctx: ExtensionContext,
-    kind: Named,
-    question: string,
-    { again: named, goal, same = "with the same parameters", ...matter }: Pick<Matter, "call" | "step" | "state" | "facts" | "thread" | "bound"> & { again: string; goal: string; same?: string },
-  ): Promise<boolean> => {
-    const again = `call ${named} again`;
-    const [only, ...more] = threads.open;
-    const thread = matter.thread ?? (more.length ? undefined : only?.id);
-    const round = context.stops;
-    /** Stands in a file as long as an answer could still be lost together with this program. */
-    const lost = `A question to the user was closed together with dgrm, and with it an answer that may have come: ${goal}? When that is still wanted, ${again} ${same}, and the user is asked anew.`;
-    return questions.ask(ctx, kind, question, {
-      ...matter,
-      ...(thread ? { thread } : {}),
-      open:
-        `The user is asked whether to ${goal} and has not answered yet, so nothing was done. The question stays open in their window and holds up nothing else. ` +
-        `Go on with other work, and do not ${again} before you are woken with the answer. With nothing else to do, end your turn.`,
-      left: () => {
-        // The model made the call in the run in which the earlier answer came, and the user is asked anew.
-        forgetAnswers(({ call }) => call === matter.call);
-        undelivered.keep({ text: lost, wake: true });
-      },
-      dropped: () => undelivered.drop(lost),
-      answered: (yes) => {
-        // Everything was stopped at the same moment.
-        if (round !== context.stops) return undelivered.drop(lost);
-        const said = yes
-          ? `The question whether to ${goal} was answered with yes. Nothing is done yet: ${again} ${same}. It checks everything once more, and when something changed since, the user is asked again.`
-          : `The user said no to this: ${goal}. Nothing was done. Do not ask the same again by yourself; ask how to go on, or go on with other work.`;
-        const over = () => matter.bound === true && threads.find(matter.thread!)?.state !== "open";
-        context.untold.push({ call: matter.call, yes, said, over, drop: () => undelivered.drop(lost) });
-        tellAnswers(ctx);
-      },
-    });
-  };
-
-  /**
-   * Tells the model what the user answered, all of it at once, as soon as the model is at rest. In the queue of pi an answer would stay
-   * behind when the user interrupts the run: no turn would come of it, and it would stand after the next words of the user.
-   *
-   * @param ctx - whether the model works
-   * @returns whether a turn starts with it
-   */
-  // TEST:open-questions.test.ts[busy], git.test.ts[busy]
-  const tellAnswers = (ctx: ExtensionContext): boolean => {
-    if (!context.untold.length || !ctx.isIdle()) return false;
-    forgetAnswers(({ over }) => over());
-    const told = context.untold.splice(0);
-    if (!told.length) return false;
-    reminders.busy();
-    bring(ctx, true, `${NOTE}${told.map(({ said }) => said).join("\n\n")}`, () => {
-      for (const { drop } of told) drop();
-    });
-    return true;
-  };
-
   /** Opens the space and makes sure that the start command claimed it for this very pi. */
   const open = async (): Promise<Parts> => {
     const { home, token } = takeOver(process.env);
@@ -1263,55 +1115,6 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     if (said.length && wake) reminders.busy();
     return said.length ? `${NOTE}${said.join(" ")}` : "";
   };
-
-  /**
-   * Tells the model something and notes when it stands in the conversation. While the model works the message waits in the memory of pi.
-   *
-   * @param ctx - whether the model works
-   * @param wake - whether it starts a turn
-   * @param content - the text
-   * @param done - called once pi has written it
-   * @param details - facts for the window, and for others that read the conversation
-   */
-  // TEST:extension.test.ts[undelivered], delivery.test.ts[real pi]
-  const bring = (ctx: ExtensionContext, wake: boolean, content: string, done: () => void, details?: object): void => {
-    const message = { customType: NEWS_TYPE, content, display: true, ...(details ? { details } : {}) };
-    if (wake) {
-      context.woke++;
-      delivery.sent(content, done, details);
-      pi.sendMessage(message, { triggerTurn: true, deliverAs: "followUp" });
-      return;
-    }
-    // At rest pi writes it at once. While it shortens the conversation it does so, too, but a turn that runs has to end first. pi tells
-    // extensions of neither, so the conversation is looked at. Without `false` it would go into the running turn and cost a request.
-    const atRest = ctx.isIdle();
-    if (!atRest) delivery.shown(content, ctx.sessionManager?.getBranch?.() ?? [], done);
-    pi.sendMessage(message, { triggerTurn: false });
-    if (atRest) done();
-    else appeared(ctx);
-  };
-
-  /** Tells whether the conversation is in a file. One in which nobody spoke yet is not, so nothing counts there. */
-  const isKept = (ctx: ExtensionContext | undefined): boolean => {
-    const file = ctx?.sessionManager?.getSessionFile?.();
-    return file === undefined || existsSync(file);
-  };
-
-  /** Notes which messages that wake nobody stand in the conversation by now. */
-  const appeared = (ctx: ExtensionContext | undefined): void => {
-    if (delivery.waiting && isKept(ctx)) delivery.appeared(ctx?.sessionManager?.getBranch?.() ?? []);
-  };
-
-  /** Notes what pi has written by now. */
-  const written = (ctx: ExtensionContext | undefined): void => {
-    if (delivery.pending && isKept(ctx)) delivery.written();
-    appeared(ctx);
-  };
-  for (const name of ["message_start", "turn_end", "agent_end", "agent_settled"] as const) pi.on(name as "message_start", async (_event, ctx) => written(ctx));
-  pi.on("message_end", async ({ message }, ctx) => {
-    written(ctx);
-    if (message.role === "custom" && message.customType === NEWS_TYPE) delivery.arrived(message.content);
-  });
 
   /**
    * Finds what the commander before noted as told although it is not known to have reached the model.
