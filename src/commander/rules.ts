@@ -43,8 +43,9 @@ export function keepRules(context: Context, models: Models, messages: Messages) 
   const kept = new Set<string>();
 
   /**
-   * Finds the thread in which an agent found problems whose repair only it may check: that check belongs there, also when the thread is
-   * parked or over.
+   * Finds the thread of the work that an agent is to look at again: the one in which it found problems whose repair only it may check, or
+   * the one in which a change of the coder it was started for waits for a check. That check belongs there, also when the thread is parked
+   * or over.
    *
    * @param crew - the agents
    * @param agent - the agent
@@ -55,7 +56,9 @@ export function keepRules(context: Context, models: Models, messages: Messages) 
   const findingIn = (crew: Crew, { task, role, checks, thread }: AgentFacts, named: string | undefined): string | undefined => {
     const home = named ?? thread;
     const found = role === "debugger" && checks && home ? crew.finder(checks, home) : undefined;
-    return found?.agent.task === task && found.thread === home ? home : undefined;
+    if (found?.agent.task === task && found.thread === home) return home;
+    const author = role === "debugger" && home ? agentOf(crew, checks) : undefined;
+    return author && author.thread === home && crew.undecided(author.task) ? home : undefined;
   };
 
   /**
@@ -70,10 +73,14 @@ export function keepRules(context: Context, models: Models, messages: Messages) 
    */
   // TEST:extension.test.ts[finder]
   const onlyFinder = (crew: Crew, ctx: ExtensionContext, id: string, thread: string | undefined, by: { reason?: string } | AgentFacts): string | undefined => {
-    const found = crew.finder(id, thread);
     const other = "task" in by ? by : undefined;
+    const found = crew.finder(id, thread, other?.task);
+    /** Whether the check has no thread and would pass what was found in one where the other agent is not. */
+    const astray = thread === undefined && found?.thread !== undefined && found.thread !== other?.thread;
     // One at work is only told something, and what a debugger changed itself has to be put right by it.
-    const own = other && (other.task === found?.agent.task || other.state === "working" || crew.unchecked(other.folder).some((change) => change.task === other.task));
+    const own =
+      other &&
+      (other.task === found?.agent.task || other.state === "working" || (!astray && crew.unchecked(other.folder).some((change) => change.task === other.task)));
     if (!found || own) return undefined;
     const { agent } = found;
     const { task, state } = agent;
@@ -91,7 +98,8 @@ export function keepRules(context: Context, models: Models, messages: Messages) 
     const where = found.thread && found.thread !== agent.thread ? ` and thread "${found.thread}"` : "";
     const way = state === "gone" ? `Open ${task} again with agent_reopen${where}` : state === "working" ? `${task} is working: wait for its report, or tell it with agent_send` : `Ask ${task} with agent_send${where}`;
     const skip = agentOf(crew, id)?.role === "coder" ? " When the repair is small, leave the second check out (review_skip)." : "";
-    return `${rule} ${way}.${skip}${other ? "" : ` A reason in fresh changes nothing as long as ${task} can do it.`}`;
+    const none = astray ? " Without a thread this would count as that check: for other work open its goal and name it in thread." : "";
+    return `${rule} ${way}.${skip}${none}${other ? "" : ` A reason in fresh changes nothing as long as ${task} can do it.`}`;
   };
 
   /**
@@ -398,7 +406,7 @@ export function keepRules(context: Context, models: Models, messages: Messages) 
    * @param id - the id of its task
    * @param to - the thread of the instruction, if any
    * @param named - the parameter `thread` of the call. Without it an agent leaves its thread for none only when no thread is open, and
-   *   then there is nothing to keep apart
+   *   then there is nothing to keep apart but a check that waits
    * @throws Error while it works, while a change or a question of it waits in a thread that is not over, and when an instruction without
    *   a thread would count as a check of work that waits for one
    */
@@ -406,13 +414,13 @@ export function keepRules(context: Context, models: Models, messages: Messages) 
   const mayGoTo = ({ crew, threads }: Parts, id: string, to: string | undefined, named: string | undefined): void => {
     const { agent, undecided, unchecked, report, earlier } = crew.report(id);
     const from = agent.thread;
-    if (to === undefined && named === undefined) return;
     // Without a thread an instruction to a debugger counts as a check of the work it was started for, wherever the debugger itself is now.
     const author = to === undefined ? agentOf(crew, agent.checks) : undefined;
     const its = threads.find(author?.thread);
     if (author && its && !its.ended && crew.undecided(author.task)) {
       throw new Error(`A change of ${author.task} still waits for a check, and this would count as one. Name the thread, or take another agent.`);
     }
+    if (to === undefined && named === undefined) return;
     if (!from || from === to) return;
     // The instruction would become part of the run it is in.
     if (agent.state === "working") throw new Error(`${id} is working for ${from}. Wait for its report before you give it work of another thread, or take another agent.`);

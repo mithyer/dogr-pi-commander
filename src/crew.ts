@@ -916,20 +916,27 @@ export class Crew {
    * Finds the debugger that alone may look at some work again, because it found problems there and nobody passed the work since.
    *
    * @param id - the id of the task whose work is to be checked
-   * @param thread - the thread the check is for, if any. That of the author counts as well, so that naming another one changes nothing
+   * @param thread - the thread the check is for, if any. That of the author counts as well, so that naming another one changes nothing. A
+   *   check without one would pass the work in every thread, so then what was found in any that is not over counts
+   * @param by - who is to check, if that is known. For a check without a thread its own finding does not hide that of another debugger
    * @returns the debugger, in `thread` the thread in which it found them, if any, and in `cannot` why it cannot do it at all, if so;
    *   nothing when any debugger may check this work. That is always so for the change of a debugger, which is judged by somebody else,
    *   and for work whose files were removed
    */
   // TEST:crew.test.ts[finder]
-  finder(id: string, thread?: string): { agent: AgentFacts; thread?: string; cannot?: string } | undefined {
+  finder(id: string, thread?: string, by?: string): { agent: AgentFacts; thread?: string; cannot?: string } | undefined {
     const author = TaskFolder.find(this.#place, id);
     const task = author?.task();
     if (!author || !task || task.role === "debugger") return undefined;
     const orders = author.orders();
     const checks = this.#checksOf(id);
-    const threads = [thread, factsOfTask(author).thread].filter((each) => each !== undefined);
-    const found = findingOf(task, orders, checks, threads);
+    const own = factsOfTask(author).thread;
+    const found =
+      thread !== undefined
+        ? findingOf(task, orders, checks, own === undefined ? [thread] : [thread, own])
+        : [own, ...checks.map((each) => each.thread).filter((each) => each !== undefined && !this.#ended(each))]
+            .map((each) => findingOf(task, orders, checks, each === undefined ? [] : [each]))
+            .find((each) => each && each.by !== by);
     if (!found) return undefined;
     const folder = this.#find(found.by);
     const agent = factsOfTask(folder);
@@ -1455,7 +1462,8 @@ export class Crew {
    * the failures of its planner and those of the debuggers that looked at it. A coder's work that was handed in again and that the
    * commander then left unchecked has its earlier failures cleared as well: the commander judged the repair, and the user saw the reason.
    *
-   * What passes in one thread says nothing about another one that goes on, so it does not clear that one's failures.
+   * What passes in one thread says nothing about another one that goes on, so it does not clear that one's failures, and it is measured
+   * against what the work reported in that same thread. A check without a thread is about the thread of the last report.
    *
    * @param since - the time from which on they count, in milliseconds: when the user last said something
    * @param about - the task whose work is to go on; without it the work with the most failures counts
@@ -1482,17 +1490,18 @@ export class Crew {
         return [...said, ...(skipped === undefined ? [] : [{ ...from, thread: undefined, at: skipped, outcome: "skipped" as const }])];
       })
       .sort((a, b) => a.at - b.at);
-    /** The last report of each task so far, also from before `since`: work that was done then can be checked now. */
-    const last = new Map<string, (typeof reports)[number]>();
+    /** The reports so far, also from before `since`: work that was done then can be checked now. */
+    const before: typeof reports = [];
     /** The failures of each folder that are still open. */
     const open = new Map<string, typeof reports>();
     for (const report of reports) {
       const { id, checked, folder, at, outcome, reviewer } = report;
-      if (outcome !== "skipped") last.set(id, report);
+      if (outcome !== "skipped") before.push(report);
       if (at <= since) continue;
       const failures = open.get(folder) ?? [];
-      const work = outcome === "skipped" ? last.get(id) : checked === undefined ? undefined : last.get(checked);
-      const { thread } = (outcome === "skipped" && work) || report;
+      /** The last report of the work that this is about. One that was skipped has no thread of its own, so the last one of all counts. */
+      const work = before.findLast((each) => each.id === (outcome === "skipped" ? id : checked) && sharesThread(each, report.thread));
+      const thread = report.thread ?? work?.thread;
       /** Whether a failure belongs to another thread that goes on. */
       const apart = (each: (typeof reports)[number]) => !sharesThread(each, thread) && live.includes(each.thread!);
       if (outcome === "skipped") {
@@ -1606,7 +1615,7 @@ export class Crew {
     /** What a debugger said last about this work in the present thread. */
     let said: { by: string; at: number; outcome: Report["outcome"] } | undefined;
     /** The debugger that judged this work last in the present thread, among those that are still open. */
-    let open: { by: string; at: number } | undefined;
+    let open: { by: string; at: number; thread?: string } | undefined;
     for (const other of TaskFolder.all(this.#place)) {
       const { id, role, checks } = other.task();
       if (role !== "debugger" || checks !== task.id) continue;
@@ -1620,9 +1629,9 @@ export class Crew {
       });
       const report = reports.findLast(({ here }) => here);
       if (report && report.at > (said?.at ?? 0)) said = { by: id, at: report.at, outcome: report.report.outcome };
-      const { state } = factsOfTask(other);
+      const { state, thread: its } = factsOfTask(other);
       const judged = reports.findLast(({ here, report: { outcome } }) => here && (outcome === "done" || outcome === "rejected"));
-      if (state !== "gone" && judged && judged.at > (open?.at ?? 0)) open = { by: id, at: judged.at };
+      if (state !== "gone" && judged && judged.at > (open?.at ?? 0)) open = { by: id, at: judged.at, thread: its };
       // A debugger counts for what it reported on, as it was when it was asked. While it works, also when it waits for an answer or
       // changes its model, it counts as well for what it was asked since it last came to rest or was opened again. For a check that
       // was cut off before nobody looked, whatever it does now.
@@ -1645,7 +1654,7 @@ export class Crew {
     // After a decision to leave the check out the coder went on to something else.
     const repairs = said?.outcome === "rejected" && !skips.some((skip) => skip.at >= said!.at && sharesThread(skip, current));
     if (change && repairs) return { ...change, rejectedBy: said!.by };
-    return change && open ? { ...change, checkedBy: open.by } : change;
+    return change && open ? { ...change, checkedBy: open.by, ...(current && open.thread !== current ? { checkedIn: current } : {}) } : change;
   }
 
   /** Finds what plain code saw of the changes of a task that somebody has to act on. */

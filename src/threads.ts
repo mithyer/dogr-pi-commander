@@ -100,7 +100,7 @@ export interface Meant {
   present?: string;
   /** Whether that agent is at work, so that the instruction becomes part of its run. */
   working?: boolean;
-  /** The thread in which this agent found problems whose repair only it may check, see `Crew.finder`. */
+  /** The thread in which this agent found problems whose repair only it may check, or in which a change waits that it was started to check. */
   finding?: string;
 }
 
@@ -566,7 +566,8 @@ export class Threads {
     }
     // Work is checked in its own thread, also when that is over by now.
     if (checked) return open.length ? checked.thread : undefined;
-    // So is a repair by the one who found the problems. Only a thread that is named takes it elsewhere.
+    // So is a repair by the one who found the problems, and a further change by who was started for that work. Only a thread that is named
+    // takes it elsewhere.
     if (finding && (named === undefined ? present : named) === finding) return finding;
     if (named !== undefined) {
       const thread = this.#known(named);

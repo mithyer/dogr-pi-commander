@@ -225,7 +225,7 @@ export function elsewhereText(elsewhere: NonNullable<Undecided["elsewhere"]>): s
  */
 // TEST:extension.test.ts[tell]
 export function toDecideText(change: Undecided): string {
-  const { task, rejectedBy, checkedBy, elsewhere } = change;
+  const { task, rejectedBy, checkedBy, checkedIn, elsewhere } = change;
   const others = elsewhere
     ? ` It includes work for other threads: ${elsewhereText(elsewhere)}. A check or review_skip covers that as well, so name it in the instruction to the debugger.`
     : "";
@@ -241,8 +241,8 @@ export function toDecideText(change: Undecided): string {
   if (checkedBy) {
     return (
       `${changed} No debugger was asked to check this yet. ${checkedBy} checked earlier work of ${task} and is still open. Decide: ` +
-      `send ${checkedBy} what is new (agent_send) instead of starting another debugger, or leave the check out and say why (review_skip) when ` +
-      "the change is small and a mistake would cost little."
+      `send ${checkedBy} what is new (agent_send${checkedIn ? ` with thread "${checkedIn}"` : ""}) instead of ` +
+      "starting another debugger, or leave the check out and say why (review_skip) when the change is small and a mistake would cost little."
     );
   }
   return (

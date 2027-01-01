@@ -497,6 +497,33 @@ test("threads: a check that passes clears no failure of another thread that goes
   assert.equal(all(), 0);
 });
 
+test("threads: a debugger's pass is measured against the work of its own thread, not against what the coder did in another", async (t) => {
+  const r = crewRig(t);
+  const { scope, crew } = await crewOf(r);
+  const place = tasksPlace(r.env, scope.key);
+  const add = (role: Role, checks?: string) =>
+    TaskFolder.create(place, { role, title: "made-up", folder: r.dir, models: [{ model: "made-up/fake" }], since: 1, ...(checks ? { checks } : {}) });
+  let now = 0;
+  /** Has a task report on an instruction for a thread, and counts the failures after it. */
+  const says = (folder: TaskFolder, thread: string | undefined, outcome: Report["outcome"]) => {
+    folder.order({ kind: "instruction", text: "made up", at: ++now, ...(thread ? { thread } : {}) });
+    folder.note({ kind: "took", order: folder.orders().length - 1, at: now });
+    folder.note({ kind: "report", report: { outcome, summary: "made up" }, at: ++now });
+    return crew.failedRounds(0, undefined, ["t1", "t2"]).all;
+  };
+  const coder = add("coder");
+  const checker = add("debugger", "c1");
+  says(coder, "t1", "failed");
+  says(coder, "t2", "done");
+  assert.equal(says(checker, "t1", "done"), 1, "it found the cause, and nothing is mended in t1");
+  assert.equal(says(checker, undefined, "done"), 1, "without a thread it is about the last work, which was for t2");
+  says(coder, "t1", "done");
+  assert.equal(says(coder, "t2", "failed"), 2);
+  assert.equal(says(checker, "t1", "done"), 1, "t1 is mended, whatever failed in t2");
+  says(coder, "t2", "done");
+  assert.equal(says(checker, "t2", "done"), 0);
+});
+
 test("late: told once per instruction, and the end is still news", async (t) => {
   const r = crewRig(t);
   const { crew } = await crewOf(r);
@@ -1649,6 +1676,25 @@ test("outcome and unansweredAsks: facts expose report outcome and exclude answer
   // Sending a new instruction clears outcome while working.
   await crew.send("c1", "work");
   assert.deepEqual([crew.report("c1").agent.state, crew.report("c1").agent.outcome], ["working", undefined]);
+});
+
+test("finder: a check without a thread is held back by what somebody else found in any thread that goes on", async (t) => {
+  const r = crewRig(t);
+  const { crew, ended, reports, again } = await endings(r);
+  const coder = await reports("coder", "done", { thread: "t1" });
+  const first = await reports("debugger", "rejected", { thread: "t1", checks: coder });
+  await again(coder, "done", "t2");
+  const second = await reports("debugger", "rejected", { thread: "t2", checks: coder });
+  const finder = (thread?: string, by?: string) => crew.finder(coder, thread, by)?.agent.task;
+  assert.equal(finder("t2"), second);
+  assert.equal(finder("t1"), first);
+  assert.equal(finder(undefined, second), first, "its own finding does not hide that of the other one");
+  assert.equal(finder(undefined, first), second);
+  await again(second, "done", "t2");
+  assert.equal(finder("t2"), undefined);
+  assert.equal(finder(), first);
+  ended.add("t1");
+  assert.equal(finder(), undefined, "nobody repairs what is over");
 });
 
 test("finder: only the debugger that found problems may look again, also closed, until it cannot any more", async (t) => {
