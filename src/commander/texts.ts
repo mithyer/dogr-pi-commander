@@ -140,6 +140,7 @@ export function namedFiles(files: string[]): { plain: string[]; more: number } {
 // TEST:extension.test.ts[reuse]
 export const REUSE = [
   "Take one of them when this work goes on with the same matter as its goal: with agent_send, or with agent_reopen when it is closed.",
+  "When a thread stands beside it, name that: without it the instruction goes to another goal.",
   'While its cache is "probably there", work on the same code is reason enough.',
   "When the cache is gone, its whole conversation (contextTokens) is paid for at the full price once more: then take it for the same matter only, and not for a small piece of work when contextTokens is above 200000.",
   "Otherwise call agent_start again and say in fresh why.",
@@ -225,7 +226,8 @@ export function elsewhereText(elsewhere: NonNullable<Undecided["elsewhere"]>): s
  */
 // TEST:extension.test.ts[tell]
 export function toDecideText(change: Undecided): string {
-  const { task, rejectedBy, checkedBy, checkedIn, elsewhere } = change;
+  const { task, rejectedBy, checkedBy, askIn, elsewhere } = change;
+  const where = askIn ? ` with thread "${askIn}"` : "";
   const others = elsewhere
     ? ` It includes work for other threads: ${elsewhereText(elsewhere)}. A check or review_skip covers that as well, so name it in the instruction to the debugger.`
     : "";
@@ -235,13 +237,13 @@ export function toDecideText(change: Undecided): string {
     return (
       `${changed} It comes after ${rejectedBy} rejected the work. Decide: leave a second check out and say why (review_skip), ` +
       `which is the usual way; or, only when ${rejectedBy} found a big problem or this change is large or risky itself, have ` +
-      `${rejectedBy} look at this change alone (agent_send, or agent_reopen when it is closed). Nobody else may.`
+      `${rejectedBy} look at this change alone (agent_send${where}, or agent_reopen${where} when it is closed). Nobody else may.`
     );
   }
   if (checkedBy) {
     return (
       `${changed} No debugger was asked to check this yet. ${checkedBy} checked earlier work of ${task} and is still open. Decide: ` +
-      `send ${checkedBy} what is new (agent_send${checkedIn ? ` with thread "${checkedIn}"` : ""}) instead of ` +
+      `send ${checkedBy} what is new (agent_send${where}) instead of ` +
       "starting another debugger, or leave the check out and say why (review_skip) when the change is small and a mistake would cost little."
     );
   }

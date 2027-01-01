@@ -254,7 +254,17 @@ test("which: each line of the rule", (t) => {
   assert.equal(which({ role: "debugger", checked: c1 }), "t1", "work is checked in its own thread");
   assert.equal(which({ present: "t1" }), "t2");
   assert.equal(which({ present: "t1", working: true }), "t1", "a word to an agent at work stays in its run");
+  // What a debugger still has to look at there has to be named while another one is open.
+  const back = { role: "debugger", present: "t1", finding: "t1" } as const;
+  assert.equal(which(back), "t2");
+  assert.equal(which({ ...back, named: "t1" }), "t1");
+  assert.deepEqual([threads.isOnly("t1"), threads.isOnly("t2")], [false, true]);
+  threads.activate("three", "new");
+  assert.equal(threads.isOnly("t2"), false);
+  assert.throws(() => which(back), /2 threads are open.*still is in t1/);
+  threads.close("done", "t3");
   threads.close("parked", "t2");
+  assert.equal(which(back), "t1");
   assert.throws(() => which({ named: "t2" }), /t2 is parked. Open it first/);
   assert.equal(which({ present: "t2" }), undefined);
   assert.equal(which({ role: "debugger", checked: c1 }), undefined);

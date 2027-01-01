@@ -44,6 +44,7 @@ export function makeTooling(context: Context, messages: Messages, locking: Locki
       env: process.env,
       releases: () => context.releases,
       ended: (id) => threads.isOver(id),
+      only: (id) => threads.isOnly(id),
     });
     const followup = new FollowUp(process.env, scope.key);
     threads.takeOver(followup);

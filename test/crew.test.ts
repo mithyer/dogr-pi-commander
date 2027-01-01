@@ -1690,6 +1690,7 @@ test("finder: a check without a thread is held back by what somebody else found 
   assert.equal(finder("t1"), first);
   assert.equal(finder(undefined, second), first, "its own finding does not hide that of the other one");
   assert.equal(finder(undefined, first), second);
+  assert.deepEqual(crew.finders(coder).map(({ agent, thread }) => [agent.task, thread]), [[second, "t2"], [first, "t1"]]);
   await again(second, "done", "t2");
   assert.equal(finder("t2"), undefined);
   assert.equal(finder(), first);

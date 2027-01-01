@@ -53,7 +53,7 @@ export function startTool(context: Context, models: Models, messages: Messages, 
   const { lockLine, lockNames, orWait, gotLocks, locks, newLock } = locking;
   const { tool, placeOf, namedThread, thread, card } = tooling;
   const {
-    beside, onlyFinder, mayGoOn, unchecked, writersThere, mayShare, othersIn, planMode, modeLine, mayWrite, claimPlace, settle, usersAt,
+    beside, findingIn, onlyFinder, mayGoOn, unchecked, writersThere, mayShare, othersIn, planMode, modeLine, mayWrite, claimPlace, settle, usersAt,
     couldMove,
   } = rules;
 
@@ -124,7 +124,7 @@ export function startTool(context: Context, models: Models, messages: Messages, 
         throw new Error(`pi knows none of these models or has no login for them: ${wanted.map(({ model }) => model).join(", ") || "none set"}. Tell the user, who changes them with /setting in this window.`);
       }
       const meant = parts.threads.which({ named: namedThread(params.thread), role, ...(checked ? { checked } : {}) });
-      const bound = role === "debugger" && checked ? onlyFinder(crew, ctx, checked.task, meant, { reason: params.fresh }) : undefined;
+      const bound = role === "debugger" && checked ? onlyFinder(parts, ctx, checked.task, meant, { reason: params.fresh }) : undefined;
       if (bound) return `Not started: ${bound}`;
       const { folder, tree, around: project } = await placeOf(parts, params, ctx.cwd);
       const planCheck = checksPlan(role, checked);
@@ -138,9 +138,13 @@ export function startTool(context: Context, models: Models, messages: Messages, 
       // Said by plain code, because the model forgets who is there. Who judges a debugger's changes is always somebody new.
       const free = checked?.role === "debugger" || params.fresh?.trim() ? [] : crew.free(role, folder, limits, checks);
       if (free.length) {
+        const home = checked?.thread;
         const known = free.map((agent) => {
           const closed = agent.state === "gone" ? { closed: true } : {};
-          return JSON.stringify({ task: agent.task, goal: oneLine(agent.title), ...closed, ...experience(crew.experienced(agent)) });
+          // Only where naming it works: in one that is not open there has to be something left for this debugger.
+          const named = home && !parts.threads.isOnly(home) && (parts.threads.open.some(({ id }) => id === home) || findingIn(crew, agent, home));
+          const where = named ? { thread: home } : {};
+          return JSON.stringify({ task: agent.task, goal: oneLine(agent.title), ...closed, ...where, ...experience(crew.experienced(agent)) });
         });
         return [`Not started: ${free.length} earlier ${role}(s) of yours know ${folder}, as data:`, ...known, REUSE].join("\n");
       }
@@ -344,7 +348,7 @@ export function agentTools(context: Context, models: Models, messages: Messages,
       crew.canSend(params.task);
       const meant = parts.threads.which({ named: namedThread(params.thread), role: agent.role, present: agent.thread, working: agent.state === "working", finding: findingIn(crew, agent, namedThread(params.thread)) });
       mayGoTo(parts, params.task, meant, namedThread(params.thread));
-      const bound = agent.role === "debugger" && agent.checks ? onlyFinder(crew, ctx, agent.checks, meant, agent) : undefined;
+      const bound = agent.role === "debugger" && agent.checks ? onlyFinder(parts, ctx, agent.checks, meant, agent) : undefined;
       if (bound) return `Not sent: ${bound}`;
       const needed = await lockNames(parts, params, ctx.cwd, agent.folder);
       await orWait(parts, meant, needed, () => crew.unlocked(needed, params.task, meant), params.task);
@@ -423,7 +427,7 @@ export function agentTools(context: Context, models: Models, messages: Messages,
         const models = modelsNow(crew, ctx, agent);
         if (!models) throw new Error(`pi has no login any more for the models of ${agent.task}. Tell the user, or start a new agent.`);
 
-        const bound = role === "debugger" && agent.checks ? onlyFinder(crew, ctx, agent.checks, meant, agent) : undefined;
+        const bound = role === "debugger" && agent.checks ? onlyFinder(parts, ctx, agent.checks, meant, agent) : undefined;
         if (bound) return `Not opened: ${bound}`;
         const about = purpose(`open ${role} ${agent.task} (${title}) again with its conversation`, params.plan, params.saw);
         const ask = asking(ctx, about);

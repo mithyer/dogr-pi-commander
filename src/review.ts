@@ -88,8 +88,8 @@ export interface Undecided {
   unknown?: true;
   /** The id of a debugger that is still open and checked earlier work of the coder, so that it should get this change as well. */
   checkedBy?: string;
-  /** The thread of this change, set when that debugger went on to another one since: only an instruction for this one is a check of it. */
-  checkedIn?: string;
+  /** The thread to name in an instruction to either of the two about this change; missing when it is the only open one or there is none. */
+  askIn?: string;
   /** The id of the debugger that rejected the work of the coder before this change, which is then mostly the repair. */
   rejectedBy?: string;
   /** The part that was done for other threads, which a check or a skip settles as well. Without git the files are not known. */

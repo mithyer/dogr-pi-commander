@@ -189,6 +189,18 @@ export class Threads {
   }
 
   /**
+   * Tells whether an instruction that names no thread can only be for this one.
+   *
+   * @param id - its id
+   * @returns whether it is open and no other one is
+   */
+  // TEST:threads.test.ts[which]
+  isOnly(id: string): boolean {
+    const { open } = this;
+    return open.length === 1 && open[0]!.id === id;
+  }
+
+  /**
    * Tells whether a thread is over: done, dropped or landed. One that is not known any more ended long ago.
    *
    * @param id - its id
@@ -566,9 +578,9 @@ export class Threads {
     }
     // Work is checked in its own thread, also when that is over by now.
     if (checked) return open.length ? checked.thread : undefined;
-    // So is a repair by the one who found the problems, and a further change by who was started for that work. Only a thread that is named
-    // takes it elsewhere.
-    if (finding && (named === undefined ? present : named) === finding) return finding;
+    // So is a repair by the one who found the problems, and a further change by who was started for that work. While another thread is open
+    // that one has to be named: an instruction about something else would settle what waits there.
+    if (finding && (named ?? (open.length ? undefined : present)) === finding) return finding;
     if (named !== undefined) {
       const thread = this.#known(named);
       if (thread.state === "parked") throw new Error(`${named} is parked. Open it first: goal_status, state "active", thread "${named}".`);
@@ -578,7 +590,7 @@ export class Threads {
     // A word to an agent at work becomes part of its run, which stays where it began.
     if (working && present) return present;
     if (open.some(({ id }) => id === present)) return present;
-    if (open.length > 1) throw new Error(`${open.length} threads are open, so say which one this is for. ${this.#choice()}`);
+    if (open.length > 1) throw new Error(`${open.length} threads are open, so say which one this is for. ${this.#choice()}${finding ? ` What it has to look at still is in ${finding}.` : ""}`);
     return open[0]?.id;
   }
 

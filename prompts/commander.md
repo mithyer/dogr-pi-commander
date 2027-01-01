@@ -57,7 +57,8 @@ From a wish to a result:
    - When it reports `rejected`, send what it found to the coder with `agent_send`. The repair is not checked again: compare the coder's
      report with what was found, point by point, and use `review_skip`. Only when a big problem was found, or the repair is large or risky
      itself, let the same debugger look again, and at the repair alone: `agent_send`, or
-     `agent_reopen` when it is closed. Only the one who found the problems may look again; plain code refuses a new debugger with `checks` for
+     `agent_reopen` when it is closed, and with the `thread` of that work when it is parked or over: without it the
+     instruction goes to the open goal. Only the one who found the problems may look again; plain code refuses a new debugger with `checks` for
      that repair. Do not start one without `checks` for it either. A new one is possible only when the first cannot do it at all (it
      cannot be opened again, keeps failing, or the user keeps it): `agent_start` then asks for the reason in `fresh`. A big problem loses or leaks data, breaks the goal or something that
      worked, crashes, or is hard to undo once it is out. The debugger says which ones it takes for big; you decide.

@@ -85,6 +85,8 @@ export interface CrewParts {
   releases?: () => ReleaseNames | undefined;
   /** Tells whether a thread is over: done, dropped or landed. Left out, none counts as over. */
   ended?: (thread: string) => boolean;
+  /** Tells whether a thread is the only open one, so that an instruction about it need not name it. Left out, none is. */
+  only?: (thread: string) => boolean;
 }
 
 /**
@@ -913,36 +915,51 @@ export class Crew {
   }
 
   /**
-   * Finds the debugger that alone may look at some work again, because it found problems there and nobody passed the work since.
+   * Finds the debuggers that alone may look at some work again, because they found problems there and nobody passed the work since.
    *
    * @param id - the id of the task whose work is to be checked
    * @param thread - the thread the check is for, if any. That of the author counts as well, so that naming another one changes nothing. A
    *   check without one would pass the work in every thread, so then what was found in any that is not over counts
    * @param by - who is to check, if that is known. For a check without a thread its own finding does not hide that of another debugger
-   * @returns the debugger, in `thread` the thread in which it found them, if any, and in `cannot` why it cannot do it at all, if so;
-   *   nothing when any debugger may check this work. That is always so for the change of a debugger, which is judged by somebody else,
-   *   and for work whose files were removed
+   * @returns each finding with its debugger, in `thread` the thread in which it found them, if any, and in `cannot` why it cannot do it at
+   *   all, if so; several only for a check without a thread. None when any debugger may check this work. That is always so for the change
+   *   of a debugger, which is judged by somebody else, and for work whose files were removed
    */
   // TEST:crew.test.ts[finder]
-  finder(id: string, thread?: string, by?: string): { agent: AgentFacts; thread?: string; cannot?: string } | undefined {
+  finders(id: string, thread?: string, by?: string): { agent: AgentFacts; thread?: string; cannot?: string }[] {
     const author = TaskFolder.find(this.#place, id);
     const task = author?.task();
-    if (!author || !task || task.role === "debugger") return undefined;
+    if (!author || !task || task.role === "debugger") return [];
     const orders = author.orders();
     const checks = this.#checksOf(id);
     const own = factsOfTask(author).thread;
     const found =
       thread !== undefined
-        ? findingOf(task, orders, checks, own === undefined ? [thread] : [thread, own])
-        : [own, ...checks.map((each) => each.thread).filter((each) => each !== undefined && !this.#ended(each))]
+        ? [findingOf(task, orders, checks, own === undefined ? [thread] : [thread, own])]
+        : [...new Set([own, ...checks.map((each) => each.thread).filter((each) => each !== undefined && !this.#ended(each))])]
             .map((each) => findingOf(task, orders, checks, each === undefined ? [] : [each]))
-            .find((each) => each && each.by !== by);
-    if (!found) return undefined;
-    const folder = this.#find(found.by);
-    const agent = factsOfTask(folder);
-    const gone = agent.state === "gone";
-    const cannot = (gone ? lostOf(folder) : undefined) ?? (keepsFailing(folder.notes(), folder.orders(), gone) ? `${found.by} failed several times in a row.` : undefined);
-    return { agent, ...(found.thread ? { thread: found.thread } : {}), ...(cannot ? { cannot } : {}) };
+            .filter((each) => each?.by !== by);
+    return found.flatMap((each) => {
+      if (!each) return [];
+      const folder = this.#find(each.by);
+      const agent = factsOfTask(folder);
+      const gone = agent.state === "gone";
+      const cannot = (gone ? lostOf(folder) : undefined) ?? (keepsFailing(folder.notes(), folder.orders(), gone) ? `${each.by} failed several times in a row.` : undefined);
+      return [{ agent, ...(each.thread ? { thread: each.thread } : {}), ...(cannot ? { cannot } : {}) }];
+    });
+  }
+
+  /**
+   * Finds the first of the debuggers that alone may look at some work again, see {@link finders}.
+   *
+   * @param id - the id of the task whose work is to be checked
+   * @param thread - the thread the check is for, if any
+   * @param by - who is to check, if that is known
+   * @returns the debugger, or nothing when any may check this work
+   */
+  // TEST:crew.test.ts[finder]
+  finder(id: string, thread?: string, by?: string): ReturnType<Crew["finders"]>[number] | undefined {
+    return this.finders(id, thread, by)[0];
   }
 
   /**
@@ -1615,7 +1632,7 @@ export class Crew {
     /** What a debugger said last about this work in the present thread. */
     let said: { by: string; at: number; outcome: Report["outcome"] } | undefined;
     /** The debugger that judged this work last in the present thread, among those that are still open. */
-    let open: { by: string; at: number; thread?: string } | undefined;
+    let open: { by: string; at: number } | undefined;
     for (const other of TaskFolder.all(this.#place)) {
       const { id, role, checks } = other.task();
       if (role !== "debugger" || checks !== task.id) continue;
@@ -1629,9 +1646,9 @@ export class Crew {
       });
       const report = reports.findLast(({ here }) => here);
       if (report && report.at > (said?.at ?? 0)) said = { by: id, at: report.at, outcome: report.report.outcome };
-      const { state, thread: its } = factsOfTask(other);
+      const { state } = factsOfTask(other);
       const judged = reports.findLast(({ here, report: { outcome } }) => here && (outcome === "done" || outcome === "rejected"));
-      if (state !== "gone" && judged && judged.at > (open?.at ?? 0)) open = { by: id, at: judged.at, thread: its };
+      if (state !== "gone" && judged && judged.at > (open?.at ?? 0)) open = { by: id, at: judged.at };
       // A debugger counts for what it reported on, as it was when it was asked. While it works, also when it waits for an answer or
       // changes its model, it counts as well for what it was asked since it last came to rest or was opened again. For a check that
       // was cut off before nobody looked, whatever it does now.
@@ -1653,8 +1670,9 @@ export class Crew {
     const change = left && { ...left, ...(elsewhere.length ? { elsewhere } : {}) };
     // After a decision to leave the check out the coder went on to something else.
     const repairs = said?.outcome === "rejected" && !skips.some((skip) => skip.at >= said!.at && sharesThread(skip, current));
-    if (change && repairs) return { ...change, rejectedBy: said!.by };
-    return change && open ? { ...change, checkedBy: open.by, ...(current && open.thread !== current ? { checkedIn: current } : {}) } : change;
+    const askIn = current && !this.#parts.only?.(current) ? { askIn: current } : {};
+    if (change && repairs) return { ...change, rejectedBy: said!.by, ...askIn };
+    return change && open ? { ...change, checkedBy: open.by, ...askIn } : change;
   }
 
   /** Finds what plain code saw of the changes of a task that somebody has to act on. */
