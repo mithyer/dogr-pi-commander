@@ -1162,6 +1162,24 @@ is hidden behind a wrapper, a pipe, a here-document, a form of `sh -c` with othe
 question, and then reach what is refused otherwise. `~/.local/bin` is not protected: a program put there can take the place of another
 one. The rules are there for mistakes, so such forms are not chased one by one.
 
+**A sandbox of the system was tried and given up (checked, 2027-01-01).** The idea: run the `bash` tool of agents under `sandbox-exec`, off at
+first, with the guard still judging before it. Tried by hand with tiny throw-away packages and a fake key, on macOS 27.0.1 with Xcode 27.3 and
+Swift 6.4.4. The profile kept the key from being read, but ordinary Apple builds failed under it, so the trial ended at its first step and no code was kept.
+
+- **Why:** SwiftPM, Xcode and the Swift compiler start `sandbox-exec` themselves, and macOS refused that second sandbox (`sandbox_apply:
+  Operation not permitted`). `swift build` failed even under an outer profile that only says `(allow default)`, so looser rules do not help.
+- **What failed:** `swift build` of a package with one file, `xcodebuild` of a package and of a project with a sandboxed script phase, and
+  `swiftc` on a file with a macro (`@Observable`).
+
+| Way around it | Why not |
+|---|---|
+| Let `sandbox-exec` leave the sandbox (`with no-sandbox`) | `swift build` passed, but so did reading the fake key through an inner `sandbox-exec` that allows everything. |
+| Switch off the sandboxes of the tools (`swift build --disable-sandbox`; for `xcodebuild` other switches for packages, script phases and macros) | The builds passed, but every command, also one inside a script, needs the right switches, and a plain build fails. `SWIFTC_DISABLE_SANDBOX=1` did not help `swift build`. |
+| A wrapper that adds these switches (not tried) | A call by its full path or through `xcrun` would miss it. |
+| Run builds outside of the sandbox (not tried) | Package manifests and build scripts are free code, so they could do anything again. |
+
+Not tried either: other ways to break out, the time it costs for each command, and git, npm, cargo and `simctl` inside the sandbox.
+
 ### What is not asked about any more (asked, 2026-12-29)
 
 After the rows below there were still 80 questions of agents in 12 hours, and the commander had allowed nearly every one. Each costs it two
