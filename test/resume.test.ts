@@ -8,7 +8,7 @@ import {
   comesBack,
   conversationFile,
   crashed,
-  cutOff,
+  cutOff, onlyClosed,
   handoverFile,
   lastConversation,
   leaveHandover,
@@ -106,4 +106,11 @@ test("cutOff: a turn that was under way is told from a commander at rest", () =>
   for (const last of [undefined, said("assistant", { stopReason: "stop" }), said("assistant", { stopReason: "aborted" }), note("agent-news", { wake: false }), note("commander-stopped"), note("commander-went-back")]) {
     assert.equal(cutOff(last), false, JSON.stringify(last));
   }
+});
+
+test("closed: only news that woke nobody about an agent whose work was over is looked past", () => {
+  const entry = { type: "custom_message", customType: "agent-news", details: { state: "gone", finished: true, wake: false } };
+  assert.equal(onlyClosed(entry), true);
+  for (const details of [{ state: "gone", wake: false }, { state: "gone", finished: true, wake: true }, undefined]) assert.equal(onlyClosed({ ...entry, details }), false);
+  for (const other of [undefined, { type: "message" }, { ...entry, customType: "commander-focus" }]) assert.equal(onlyClosed(other), false);
 });

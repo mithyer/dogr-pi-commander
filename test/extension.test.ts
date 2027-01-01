@@ -358,6 +358,24 @@ test("closed panes: after the work was over they wake nobody, and one that leave
   assert.deepEqual([details[coder].finished, details[coder].wake, options[coder]?.triggerTurn], [undefined, true, true]);
   assert.match(sent[coder]!, /c1 is gone: its pi was closed\./);
 });
+test("closed panes: a non-waking close at the end of the conversation does not hide unanswered news or a cut-off turn on restart", async (t) => {
+  const space = await inSpace(t, {});
+  await space.handlers.get("session_shutdown")!({});
+  const closed = { type: "custom_message", customType: "agent-news", details: { task: "p1", role: "planner", title: "work", state: "gone", finished: true, wake: false } };
+  const waking = { type: "custom_message", customType: "agent-news", details: { task: "c1", role: "coder", title: "work", state: "report", outcome: "done", wake: true } };
+
+  const renewed = await openAgain(t, space, true, [{ type: "message" }, waking, closed]);
+  await renewed.close();
+
+  process.env[CRASHED_VAR] = "1";
+  const crashed = await openAgain(t, space, true, [{ type: "message", message: { role: "user" } }, closed]);
+  await crashed.close();
+  assert.deepEqual(
+    [renewed.messages.map(({ customType }) => customType), crashed.messages.map(({ customType }) => customType)],
+    [["commander-renewed"], ["commander-crashed", "commander-renewed"]],
+  );
+});
+
 
 test("found again: a commander that goes on is reminded of a question and a change that the one before left open", async (t) => {
   const space = await inSpace(t, {});

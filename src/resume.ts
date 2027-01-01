@@ -186,6 +186,19 @@ export function comesBack(before: number | undefined, now = Date.now()): boolean
 }
 
 /**
+ * Tells whether an entry of a conversation only says that an agent was closed after its work was over. Nobody was woken by it and nothing
+ * has to be done, so whoever looks for what came last, or for what the model was told, has to look past it.
+ *
+ * @param entry - the entry, as pi keeps it
+ * @returns true for such news
+ */
+// TEST:resume.test.ts[closed]
+export function onlyClosed(entry: unknown): boolean {
+  const { type, customType, details } = (entry ?? {}) as Record<string, any>;
+  return type === "custom_message" && customType === "agent-news" && details?.finished === true && details.wake === false;
+}
+
+/**
  * Tells from the end of a conversation whether the model still had something to do when its pi crashed.
  *
  * @param last - the last message of the conversation, as pi keeps it; undefined when there is none

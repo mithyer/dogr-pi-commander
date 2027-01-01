@@ -2,6 +2,8 @@
 // what the call is part of, so every question begins with that. The reasons are words of a model: they are marked as such and kept in
 // one line each, so that they cannot look like the text of the program.
 
+import { onlyClosed } from "./resume.ts";
+
 /** The most characters of one reason. The question itself has to stay in sight. */
 const LONGEST = 400;
 
@@ -48,8 +50,8 @@ export function purposeIn(branch: readonly unknown[], speaker: string): string {
   let said = "";
   let spokenTo = false;
   for (const entry of [...branch].reverse() as any[]) {
-    // News of an agent wakes the model like a message of the user does.
-    if (entry?.type === "custom_message") spokenTo = true;
+    // News of an agent wakes the model like a message of the user does, but not that one was closed after its work was over.
+    if (entry?.type === "custom_message" && !onlyClosed(entry)) spokenTo = true;
     if (entry?.type !== "message") continue;
     const { role, content } = entry.message ?? {};
     const text = short(textOf(content));

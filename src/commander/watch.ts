@@ -8,7 +8,7 @@ import { MAX_WAKE_STREAK } from "../followup.ts";
 import { CRASHED_VAR, RENEWED_VAR, STOP_ALL, STOP_RUN } from "../launch.ts";
 import { nameSpace } from "../neighbors.ts";
 import { failureOf } from "../recovery.ts";
-import { cutOff } from "../resume.ts";
+import { cutOff, onlyClosed } from "../resume.ts";
 import { ASK_USER } from "../questions.ts";
 import { isAlone } from "../unattended.ts";
 import { type Thread, type Threads, nameThreads } from "../threads.ts";
@@ -386,7 +386,7 @@ export function watchSpace(context: Context, messages: Messages, locking: Lockin
           if (!context.releases) await nameReleases(scope, ctx.cwd);
           for (const { text } of undecidedLocks(scope)) ctx.ui.notify(text, "warning");
           // News that came while the older version closed may stand in the conversation without an answer.
-          ending ??= { last: renewed ? ctx.sessionManager.getBranch().findLast(({ type }) => type === "message" || type === "custom_message") : undefined };
+          ending ??= { last: renewed ? ctx.sessionManager.getBranch().findLast((entry) => (entry.type === "message" || entry.type === "custom_message") && !onlyClosed(entry)) : undefined };
           const { last } = ending;
           // Only once: when the look fails and is repeated, what it already brought is on its way.
           if (!back) {

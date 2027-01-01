@@ -17,4 +17,8 @@ test("session: what the model said for this call, and what the user wrote last",
   assert.equal(purposeIn(said, "the agent"), "Why, says the agent: I search the docs.\nYou last wrote: Look it up");
   // What was said before some news is about something else.
   assert.equal(purposeIn([...said, { type: "custom_message" }], "the agent"), "You last wrote: Look it up");
+  // That an agent was closed after its work was over woke nobody, so the model still goes on with what it said.
+  const closed = { type: "custom_message", customType: "agent-news", details: { state: "gone", finished: true, wake: false } };
+  assert.equal(purposeIn([...said, closed], "the agent"), purposeIn(said, "the agent"));
+  assert.equal(purposeIn([...said, { ...closed, details: { state: "gone", wake: true } }], "the agent"), "You last wrote: Look it up");
 });
