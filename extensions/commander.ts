@@ -782,21 +782,46 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
   };
 
   /**
-   * Asks the user before the work goes on after too many failures. Plain code asks, so that the model cannot go round in circles.
+   * Asks the user before the work goes on after too many failures. Plain code asks, so that the model cannot go round in circles. An answer
+   * that comes after the call lets the work go on as if the user had said so when the question came up: failures since then count again.
    *
    * @param parts - the agents and the threads
-   * @param ask - asks the user
+   * @param ctx - the context of the call
+   * @param purpose - what the question is for, as the user reads it
+   * @param again - the call for the model, such as "agent_send for c1"
    * @param about - the task whose work goes on; without it nobody knows whether it is the one that failed, so any work counts
    * @returns undefined when the user wants to stop, else what to call once the work really went on: only then does a yes count as
    *   the user's last word on the failures, so that a start that fails is asked about again
+   * @throws StillOpen when there is no answer yet
    */
-  // TEST:extension.test.ts[failures, a yes counts]
-  const mayGoOn = async ({ crew, threads }: Parts, ask: Ask, about?: string): Promise<(() => void) | undefined> => {
-    const { work, task, all } = crew.failedRounds(userSpoke, about, [...threads.open, ...threads.parked].map(({ id }) => id));
+  // TEST:extension.test.ts[failures, a yes counts, failures later]
+  const mayGoOn = async (parts: Parts, ctx: ExtensionContext, purpose: string, again: string, about?: string): Promise<(() => void) | undefined> => {
+    const { crew, threads } = parts;
     const { rounds } = readSettings(file).limits;
-    if (work < rounds && all < rounds * ALL_ROUNDS) return () => {};
+    /** Counts the failures since a time, and tells whether these are too many. */
+    const since = (time: number) => {
+      const found = crew.failedRounds(time, about, [...threads.open, ...threads.parked].map(({ id }) => id));
+      return { ...found, many: found.work >= rounds || found.all >= rounds * ALL_ROUNDS };
+    };
+    const { work, task, all, many } = since(userSpoke);
+    if (!many) return () => {};
+    const call = `failures ${work < rounds ? "" : task}`;
+    const agreed = questions.agreedTo(call);
+    if (agreed !== undefined) {
+      if (agreed >= userSpoke && !since(agreed).many) {
+        return () => {
+          userSpoke = Math.max(userSpoke, agreed);
+          questions.done(call);
+        };
+      }
+      // The user has written since, or there were as many again. That yes was about others.
+      questions.done(call);
+    }
     const failed = work < rounds ? `${all} results about different work are failures` : `${work} results in a row about the work of ${task} are failures`;
-    if (!(await ask("failures", `${failed}. Let the agents go on?`))) return undefined;
+    const goal = `let the agents go on although ${failed}`;
+    if (!(await askBeside(parts, ctx, "failures", `${purpose}\n\n${failed}. Let the agents go on?`, { call, again, step: "failures", goal, facts: failed }))) return undefined;
+    // This call goes on with it at once. When it fails, the user is asked again.
+    questions.done(call);
     const at = Date.now();
     return () => void (userSpoke = Math.max(userSpoke, at));
   };
@@ -1156,13 +1181,13 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
    * @param parts - the space with its agents and threads
    * @param id - the thread, which is open
    * @param locks - the full names of all that it is to have
-   * @param ask - asks the user
+   * @param ctx - the context of the call
    * @param unsure - those of its locks that somebody may be taking over; they are not said to be held
    * @returns what the model is told
    * @throws Error when it would give back a lock while an agent of it works
    */
   // TEST:thread-locks.test.ts[a thread, taking over]
-  const holdLocks = async (parts: Parts, id: string, locks: string[], ask: Ask, unsure: string[]): Promise<string> => {
+  const holdLocks = async (parts: Parts, id: string, locks: string[], ctx: ExtensionContext, unsure: string[]): Promise<string> => {
     const { scope, crew, threads } = parts;
     /** Leaves out what may be lost already. */
     const sure = (all: string[]) => all.filter((lock) => !unsure.includes(lock));
@@ -1172,6 +1197,9 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     const missing = locks.filter((lock) => !has.includes(lock));
     const looker = { ...lookerFor(scope, id), whole: true };
     const holders = holdersOf(missing, looker);
+    const claimOf = ({ lock, task, claim }: Holder) => `${claim?.place}\0${task}\0${lock}\0${claim?.at}`;
+    /** The call for which the user may be asked. */
+    const call = `goal_status ${id}`;
     /** What it waits for when it is refused: not for what its own agents use, which does not keep it from anything. */
     const wanted = () => notItsOwn(missing, looker);
     const nothing = `${id} did not get ${lockText(missing)}${sure(has).length ? ` and still has ${lockText(sure(has))}` : ""}.`;
@@ -1182,16 +1210,35 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
         "",
         `Something may be half done there, such as a release. Let ${nameThreads([threads.find(id)!])} take over ${lockText(missing)}? The other thread loses it and is told.`,
       ];
-      const yes = await ask("takingOver", text.join("\n"));
-      if (threads.find(id)?.state !== "open") return `${nothing} ${id} is not open any more.`;
-      if (!yes) {
+      /** Has it wait for the locks all the same: the other thread may give them back first. */
+      const queue = () => {
         // Others have to find who waits, also when nothing is held here.
         noteRoot(process.env, looker.place);
         threads.wait(id, wanted(), ["left"]);
+      };
+      const goal = `let ${nameThreads([threads.find(id)!])} take over ${lockText(missing)}`;
+      const about = {
+        ...{ call, step: "takingOver", goal, thread: id, facts: [missing, holders.map((each) => [claimOf(each), each.claim?.left])] },
+        // The thread is there by now. With the parameters of the first call a second one could be opened.
+        ...{ again: `goal_status for ${id}`, same: `with state "active", thread "${id}" and the same locks, and nothing else` },
+      };
+      let yes: boolean;
+      try {
+        yes = await askBeside(parts, ctx, "takingOver", `${purpose(`give locks to ${nameThreads([threads.find(id)!])}`)}\n\n${text.join("\n")}`, about);
+      } catch (error) {
+        if (!(error instanceof StillOpen)) throw error;
+        if (threads.find(id)?.state === "open") queue();
+        return `${nothing} ${error.message} The thread is ${id}; it waits for the lock meanwhile, and you are told when that is free without an answer.`;
+      }
+      if (threads.find(id)?.state !== "open") {
+        questions.done(call);
+        return `${nothing} ${id} is not open any more.`;
+      }
+      if (!yes) {
+        queue();
         return `${nothing} The user does not want it taken over. Ask how to go on; you are told when it is free.`;
       }
     }
-    const claimOf = ({ lock, task, claim }: Holder) => `${claim?.place}\0${task}\0${lock}\0${claim?.at}`;
     const agreed = new Set(holders.map(claimOf));
     if (missing.length) {
       noteRoot(process.env, looker.place);
@@ -1205,8 +1252,10 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
           take: () => threads.claimLocks(id, missing, holders.map(({ lock, task, claim }) => ({ place: claim!.place, thread: task, lock, at: claim!.at }))),
           giveBack: () => threads.unclaimLocks(id),
         });
+        questions.done(call);
       } catch (error) {
         if (!(error instanceof Taken)) throw error;
+        questions.done(call);
         return `${nothing} ${error.message}${waitFor(parts, id, wanted())}`;
       }
     }
@@ -1460,7 +1509,8 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
    * @param kind - the kind of the question
    * @param question - the question, with what it is for
    * @param about - `call`, `step` and `facts` are as in `Matter`, `again` names the call for the model, such as "branch_land for t1", `goal`
-   *   says what happens after a yes, such as "bring x into y", and `thread` is the thread; without it that is the only open one
+   *   says what happens after a yes, such as "bring x into y", and `thread` is the thread; without it that is the only open one. `same` says
+   *   what the call has to be made with, when not everything may be as before
    * @returns whether the user said yes
    * @throws StillOpen when there is no answer yet
    */
@@ -1470,13 +1520,13 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     ctx: ExtensionContext,
     kind: Named,
     question: string,
-    { again: named, goal, ...matter }: Pick<Matter, "call" | "step" | "facts" | "thread"> & { again: string; goal: string },
+    { again: named, goal, same = "with the same parameters", ...matter }: Pick<Matter, "call" | "step" | "facts" | "thread"> & { again: string; goal: string; same?: string },
   ): Promise<boolean> => {
     const again = `call ${named} again`;
     const [only, ...more] = threads.open;
     const thread = matter.thread ?? (more.length ? undefined : only?.id);
     /** Stands in a file as long as an answer could still be lost together with this program. */
-    const lost = `A question to the user was closed together with dgrm, and with it an answer that may have come: ${goal}? When that is still wanted, ${again}, and the user is asked anew.`;
+    const lost = `A question to the user was closed together with dgrm, and with it an answer that may have come: ${goal}? When that is still wanted, ${again} ${same}, and the user is asked anew.`;
     return questions.ask(ctx, kind, question, {
       ...matter,
       ...(thread ? { thread } : {}),
@@ -1488,7 +1538,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       answered: (yes) => {
         reminders.busy();
         const said = yes
-          ? `The question whether to ${goal} was answered with yes. Nothing is done yet: ${again} with the same parameters. It checks everything once more, and when something changed since, the user is asked again.`
+          ? `The question whether to ${goal} was answered with yes. Nothing is done yet: ${again} ${same}. It checks everything once more, and when something changed since, the user is asked again.`
           : `The user said no to this: ${goal}. Nothing was done. Do not ask the same again by yourself; ask how to go on, or go on with other work.`;
         bring(ctx, true, `${NOTE}${said}`, () => undelivered.drop(lost));
       },
@@ -2464,7 +2514,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       }
 
       // Asked by plain code, so that the model cannot decide any of this for the user.
-      const wentOn = await mayGoOn(parts, ask, checks);
+      const wentOn = await mayGoOn(parts, ctx, about, "agent_start", checks);
       if (!wentOn) return "Not started: the user wants to stop after these failures. Ask how to go on.";
       if (params.model && !known.some(({ model }) => model === params.model)) {
         const go = await ask("model", `${params.model} is not among your models for a ${role}. Use it for this task?`);
@@ -3138,7 +3188,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       if (writes && !(await mayShare(scope, agent.folder, ask))) {
         return `Not sent: the user does not want ${agent.task} to change files beside the agents of another commander for now.`;
       }
-      const wentOn = await mayGoOn(parts, ask, agent.checks ?? agent.task);
+      const wentOn = await mayGoOn(parts, ctx, about, `agent_send for ${agent.task}`, agent.checks ?? agent.task);
       if (!wentOn) return "Not sent: the user wants to stop after these failures. Ask how to go on.";
       // A word to an agent at work stays in its run. Any other instruction could commit what was left for another thread.
       const held = !writes || agent.state === "working" ? undefined : await settle(parts, agent.folder, ctx, about, "send it", meant);
@@ -3199,7 +3249,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       if (bound) return `Not opened: ${bound}`;
       const about = purpose(`open ${role} ${agent.task} (${title}) again with its conversation`, params.plan, params.saw);
       const ask = asking(ctx, about);
-      const wentOn = await mayGoOn(parts, ask, agent.checks ?? agent.task);
+      const wentOn = await mayGoOn(parts, ctx, about, `agent_reopen for ${agent.task}`, agent.checks ?? agent.task);
       if (!wentOn) return "Not opened: the user wants to stop after these failures. Ask how to go on.";
       const refused = role === "coder" ? await unchecked(crew, folder, ctx, ask) : undefined;
       if (refused) return `Not opened: ${refused}`;
@@ -3534,7 +3584,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
         const lost = [...gone, ...still.map(({ text }) => text)].map((line) => ` ${line}`).join("");
         const open = still.filter(({ thread }) => thread === id).map(({ lock }) => lock);
         const kept = (threads.find(id)?.locks ?? []).filter(({ lock }) => !open.includes(lock));
-        const held = says ? ` ${await holdLocks(parts, id, locks, asking(ctx, purpose(`give locks to ${nameThreads([{ id, goal }])}`)), open)}` : parked && kept.length ? ` It holds ${heldText({ locks: kept })}.` : "";
+        const held = says ? ` ${await holdLocks(parts, id, locks, ctx, open)}` : parked && kept.length ? ` It holds ${heldText({ locks: kept })}.` : "";
         const before = threads.waitsFor(threads.find(id)!);
         const order = before.length ? ` It waits for ${nameThreads(before)}: no coder starts for it before.` : "";
         const more = `${lost}${held}${says ? waitText(parts) : ""}`;

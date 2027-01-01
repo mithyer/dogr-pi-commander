@@ -554,14 +554,17 @@ waited for one yes. Now such a question waits 30 seconds as before (`ASK_WAIT`),
 
 | Point | Rule |
 |---|---|
-| Which | A landing (`branch_land`), with the question before it about others who work in the folder of the base, a commit (`git_commit`) and a push (`git_push`). Every other question holds the commander still as before. |
+| Which | A landing (`branch_land`), with the question before it about others who work in the folder of the base, a commit (`git_commit`), a push (`git_push`), taking over a lock (`goal_status`), and whether the work goes on after too many failures. Every other question holds the commander still as before. |
 | A yes | Is a permission for the same call with the same facts, and the model is woken to make that call once more. The call does all of its checks again and finds the permission in place of asking. Nothing is ever done outside of a call. |
-| The facts | What the answer depends on, in full and not as it is shown: for a landing the repository, folder, both branches, both commits, where the base is checked out, what the last debugger said, and the kind of the question; for a commit the folder, the branch, the message, and for each file its content before and after; for a push the folder, the remote with its addresses, the name there, the object and the commits that go out. With anything else the user is asked anew, and the older yes is gone for good, also when everything becomes as it was. The reason that the model gives is no fact. |
+| The facts | What the answer depends on, in full and not as it is shown: for a landing the repository, folder, both branches, both commits, where the base is checked out, what the last debugger said, and the kind of the question; for a commit the folder, the branch, the message, and for each file its content before and after; for a push the folder, the remote with its addresses, the name there, the object and the commits that go out; for a lock its name, who holds it since when, and why that one does not go on. With anything else the user is asked anew, and the older yes is gone for good, also when everything becomes as it was. The reason that the model gives is no fact. |
 | Used up | When the call did what it was for, or found at the last moment that something changed. A call that asks twice keeps the first yes until then. |
+| Failures | One question for all calls about the same failures. A late yes counts as if the user had said "go on" when the question came up: what failed since was not seen and counts again, and a later word of the user takes its place. |
+| A lock | The thread is there when the question comes up, and waits for the lock as after a no. The model is told its id and to name it in the next call, because the first call could open a second thread. |
 | A no | The model is told. It also takes back the yes to another question of the same call. |
 | In the window | Escape, Ctrl+C, Ctrl+G and a click beside it put it aside; only the button refuses. A button below the box brings it back. Put aside it does not count as `blocked`, and no time runs. A question that holds up the work is shown before it. |
 | Taken back | By `/stop`, `/new`, `/resume` and a question with other facts. That is no answer. Stopping only the present run leaves it open. |
 | Restart, update, crash | Nothing waits for it, and neither question nor yes is kept. A note in `undelivered.json` tells the next commander to call again when it is still wanted. |
+| Still in the way | Changes that are not committed, another commander in the folder, a pane the user typed into, another model, a folder in which agents of the user work, calls of plugins, and reading a pane. Whether they follow is decided after a trial with real models, which only the user starts (`tools/trial.ts`). |
 | The phone | Such a question has `aside` in `ask.json`, true or false; the others do not have the field. |
 | Goals | The reminder of open goals leaves out a goal whose question is open. |
 
@@ -583,7 +586,7 @@ form (five minutes). Each has its own time. Once one is on, such a question is a
 | Afterwards | The conversation says "without you, after ..." for a question. The message of the form begins with `[note of dgrm`, so that the commander knows it too; it does not count as a word of the user, who alone clears the failures in a row and the panes that may not be read. |
 | Settings file | `"unattended": {"confirmations": {"on": true, "seconds": 60}, "form": {"on": true, "seconds": 300}}`, one for all commanders of the computer. A key of its own, because an older `dgrm` that runs beside this one refuses a limit it does not know. It would also refuse 0 seconds and start no agent, so "at once" is written as `"seconds": 1, "atOnce": true`; with any other time `atOnce` does not count. |
 
-While the question after failures waits, the commander stands still, as with any question of plain code: a call that another agent asks about
+While a question waits that holds up the work (above, "Still in the way"), the commander stands still: a call that another agent asks about
 meanwhile is refused after ten minutes. The parts are `src/ask.ts` (the questions, and what is declared about each), `src/unattended.ts` (which button, and the countdown) and `src/ui/screen.ts` (`#count`).
 
 ### The open question for the phone (asked, 2026-12-27; the details are proposed)

@@ -226,6 +226,10 @@ Rules:
 - The program asks the user about some steps, and shows your reason above the question (`saw`, `plan`, `why`, `reason`). Write what the
   step is good for, so that somebody who sees only the question can decide. Before you call a tool of a plugin, say in one sentence
   what you want to find out: it is shown there, too.
+- Landing, commits, pushes, taking over a lock and going on after failures do not hold you up when the user does not answer: after 30
+  seconds the call ends and says that the question stays open. Nothing is done then. Go on with other goals, do not make the call again
+  and do not ask about it yourself. You are woken with the answer. After a yes make the same call once more, as the message says: only
+  that does it, and when something changed since, the user is asked anew. Never say that it is done before the call says so.
 - Do not ask, neither in the form nor in the conversation, about what the program asks by itself, such as changes that are not committed.
 - Call `space_status` before you say anything about what runs in the space. States change, so ask again instead of remembering.
 - A pane with `space` is in the space of one of your worktrees.

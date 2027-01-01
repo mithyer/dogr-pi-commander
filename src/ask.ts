@@ -206,6 +206,8 @@ interface Waiting extends Matter {
   ctx: Asking;
   /** Its kind and facts as one text. */
   key: string;
+  /** When it was asked, in milliseconds since 1970. */
+  asked: number;
   /** Takes it back. */
   back: AbortController;
   /** Whether the call that asked is over. */
@@ -224,7 +226,7 @@ export class OpenQuestions {
   /** What waits for the user. */
   #waiting: Waiting[] = [];
   /** What the user agreed to and no call has used up yet. */
-  #agreed: Pick<Waiting, "call" | "step" | "key">[] = [];
+  #agreed: Pick<Waiting, "call" | "step" | "key" | "asked">[] = [];
   /** The number of the last question. */
   #last = 0;
 
@@ -259,7 +261,7 @@ export class OpenQuestions {
     if (before?.key === key) throw new StillOpen(matter.open);
     if (before) this.#takeBack(before, true);
 
-    const one: Waiting = { ...matter, number: ++this.#last, ctx, key, back: new AbortController(), alone: false };
+    const one: Waiting = { ...matter, number: ++this.#last, ctx, key, asked: Date.now(), back: new AbortController(), alone: false };
     this.#waiting.push(one);
     /** The answer, or nothing when the question was taken back: pi says no then, which nobody did. */
     const answer = askYesNo(ctx, subject, message, { number: one.number, signal: one.back.signal }).then(
@@ -276,6 +278,17 @@ export class OpenQuestions {
     // Taken back, it is not asked any more, and whoever did that says so.
     if (this.#waiting.includes(one)) one.left();
     throw new StillOpen(matter.open);
+  }
+
+  /**
+   * Tells whether the user agreed to something that no call has used up yet.
+   *
+   * @param call - the call, as in {@link Matter}
+   * @returns when they were asked, in milliseconds since 1970: what came after that they did not see; undefined without a yes
+   */
+  // TEST:ask.test.ts[when]
+  agreedTo(call: string): number | undefined {
+    return this.#agreed.find((each) => each.call === call)?.asked;
   }
 
   /**
@@ -324,8 +337,8 @@ export class OpenQuestions {
   #take(one: Waiting, yes: boolean): boolean | undefined {
     if (!this.#waiting.includes(one)) return undefined;
     this.#waiting = this.#waiting.filter((each) => each !== one);
-    const { call, step, key } = one;
-    if (yes) this.#agreed.push({ call, step, key });
+    const { call, step, key, asked } = one;
+    if (yes) this.#agreed.push({ call, step, key, asked });
     // Whoever refuses one part of it does not want the rest either.
     else this.#agreed = this.#agreed.filter((each) => each.call !== call);
     if (one.alone) one.answered(yes);

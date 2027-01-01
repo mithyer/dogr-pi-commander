@@ -16,7 +16,7 @@ import { aloneText } from "../src/unattended.ts";
 import { OURS, declaredBy } from "../src/ask.ts";
 import { readSettings, settingsFile, writeSettings } from "../src/roles.ts";
 import { repository, submodule, until } from "./fixture.ts";
-import { inSpace, load } from "./space.ts";
+import { answersLater, inSpace, load } from "./space.ts";
 import { agent as answered, lines, session, user } from "./sessions.ts";
 
 test("lock: only the tools of the commander may run", async () => {
@@ -570,6 +570,43 @@ test("failures: after the limit the user is asked, whatever the model wants", as
   assert.match(await start("debugger", "x"), /^Not started/);
   await handlers.get("input")!({ source: "interactive" });
   assert.match(await call("agent_send", { task: "c1", instruction: "again" }), /^Sent/);
+});
+
+test("failures later: a yes lets the work go on that failed until the user was asked, and not what failed since", async (t) => {
+  const space = await inSpace(t, { limits: { rounds: 1 } }, { askWait: 20 });
+  const { start, call, asked, sent, handlers, r, scope } = space;
+  const answer = answersLater(space);
+  await start("coder", "failed report");
+  await until(() => sent.length);
+  const again = () => call("agent_send", { task: "c1", instruction: "again" });
+  /** Notes one more failure, as the agent writes it. */
+  const fails = () => {
+    const task = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+    task.note({ kind: "report", report: { outcome: "failed", summary: "made up" }, at: Date.now() });
+  };
+  assert.match(await again(), /^The user is asked whether to let the agents go on although 1 results in a row about the work of c1 are failures/);
+  assert.match(await start("debugger", "x", { checks: "c1" }), /^The user is asked/);
+  assert.deepEqual(asked, ["Several failures"], "one question for all of them");
+  await new Promise((next) => setTimeout(next, 5));
+  fails();
+  await answer(true);
+  assert.match(await again(), /^The user is asked/, "it failed once more after the question");
+  await answer(false);
+  assert.match(await again(), /^The user is asked/, "a no is no permission");
+  await answer(true);
+  assert.match(await again(), /^Sent/);
+  assert.equal(asked.length, 3);
+
+  // A word of the user is newer than the yes.
+  await new Promise((next) => setTimeout(next, 5));
+  fails();
+  assert.match(await again(), /^The user is asked/);
+  await answer(true);
+  await handlers.get("input")!({ source: "interactive" });
+  await new Promise((next) => setTimeout(next, 5));
+  fails();
+  assert.match(await again(), /^The user is asked/);
+  assert.equal(asked.length, 5);
 });
 
 test("failures: work that did not fail goes on without a question", async (t) => {

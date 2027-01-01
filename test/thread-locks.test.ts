@@ -14,14 +14,14 @@ import { TaskFolder, tasksPlace } from "../src/tasks.ts";
 import { Threads } from "../src/threads.ts";
 import { QUESTIONS } from "../src/ask.ts";
 import { crewRig, repository, submodule, until } from "./fixture.ts";
-import { inSpace, load } from "./space.ts";
+import { answersLater, inSpace, load } from "./space.ts";
 
 /** The id of no process: higher than any that a system gives. */
 const NOBODY = 99_999_999;
 
 /** Opens the extension in a repository, beside the threads of another commander, whose process is that of the test. */
-async function beside(t: TestContext) {
-  const space = await inSpace(t, {});
+async function beside(t: TestContext, askWait?: number) {
+  const space = await inSpace(t, {}, { askWait });
   const project = repository(space.r.dir);
   space.ctx.cwd = project.folder;
   const { env } = space.r;
@@ -570,4 +570,53 @@ test("overtaken: a lock that comes free while the model works is told after its 
   user.idle = true;
   await until(() => sent.length);
   assert.match(sent[0]!, /staging is free now, and thread t1/);
+});
+
+test("taking over, later: the goal waits for the lock, no second one is opened, and a yes counts for this holder alone", async (t) => {
+  const space = await beside(t, 20);
+  const { goal, give, theirs, asked, call, handlers, sent } = space;
+  const answer = answersLater(space);
+  give("staging");
+  theirs.close("parked", "t1");
+  const said = await goal({ summary: "one", thread: "new", locks: ["staging"], newLock: "x" });
+  assert.match(said, /^Active goal recorded as t1: one\. t1 did not get staging\. The user is asked whether to let t1 \("one"\) take over staging/);
+  assert.match(said, /The thread is t1; it waits for the lock meanwhile/);
+  assert.match(await call("space_status"), /waits for staging/);
+  await handlers.get("agent_settled")!({});
+  assert.deepEqual(sent, [], "nobody is reminded of a goal that waits for the user");
+  // The other one takes it up and parks it again: the lock is the same, but something else may be half done.
+  theirs.activate("their goal", "t1");
+  theirs.keepLocks("t1", []);
+  await new Promise((next) => setTimeout(next, 5));
+  give("staging");
+  theirs.close("parked", "t1");
+  await answer(true);
+  assert.match(sent.find((line) => /answered with yes/.test(line))!, /call goal_status for t1 again with state "active", thread "t1" and the same locks, and nothing else\./);
+  assert.match(await goal({ thread: "t1", locks: ["staging"] }), /The user is asked/, "it is held since another time");
+  assert.equal(asked.length, 2);
+  await answer(true);
+  assert.equal(theirs.find("t1")?.locks?.length, 1);
+  assert.match(await goal({ thread: "t1", locks: ["staging"] }), /t1 holds staging until .* Taken over, after the program asked the user and the user said yes/);
+  assert.equal(asked.length, 2);
+  assert.doesNotMatch(await call("space_status"), /"thread":"t2"/);
+});
+
+test("taking over, later: a yes does nothing while the other one works again, and a no leaves the goal waiting", async (t) => {
+  const space = await beside(t, 20);
+  const { goal, give, theirs, runBy, call } = space;
+  const answer = answersLater(space);
+  give("staging");
+  runBy(NOBODY);
+  assert.match(await goal({ summary: "one", locks: ["staging"], newLock: "x" }), /The user is asked/);
+  runBy(process.pid);
+  await answer(true);
+  assert.match(await goal({ thread: "t1", locks: ["staging"] }), /t1 did not get staging\..*until that thread gives it back/);
+  assert.equal(theirs.find("t1")?.locks?.length, 1);
+  theirs.close("parked", "t1");
+  // What the user agreed to was asked about the same holder, which was closed then.
+  const again = await goal({ thread: "t1", locks: ["staging"] });
+  if (/The user is asked/.test(again)) await answer(false);
+  assert.match(again, /The user is asked/, "why nobody goes on with it is another reason now");
+  assert.match(await call("space_status"), /waits for staging/);
+  assert.equal(theirs.find("t1")?.locks?.length, 1);
 });

@@ -265,7 +265,13 @@ In the settings file it is `"plugins": {"npm:pi-web-access": {"commander": true,
 
 ### When you do not answer
 
-Every question waits until you answer it. If you want the work to go on while you are away, type `/setting` and go to the page
+Every question waits until you answer it. Some of them do not hold up the commander for longer than 30 seconds: bringing a finished branch
+into its base, a commit, a push, taking over a lock, and going on after several failures. Escape puts such a question aside, and a button
+below the box brings it back; only "No" refuses it. Meanwhile the commander goes on with other goals. After your "Yes" it checks everything
+once more, and when something changed since, it asks you again. `/stop`, a new conversation, a restart and an update close the question
+without an answer.
+
+If you want the work to go on while you are away, type `/setting` and go to the page
 **Permissions**. It has two switches for this, both off at first, each with a time of its own:
 
 | Switch | What happens after the time |
@@ -279,7 +285,7 @@ has a time, because it is how the commander asks what it cannot decide.
 The time that is left stands above the buttons, and any key or the mouse starts it anew. The conversation shows what was answered without
 you. What is refused without asking you stays refused. Some questions always wait for you: whether the work goes on after several failed
 reports, so that agents that fail again and again do not use up your models, whether finished work goes into its base branch when no
-debugger passed exactly these commits, whether a goal takes over a lock that another one left, what you begin yourself, such as `/new`, and a form that you put aside.
+debugger passed exactly these commits, whether a goal takes over a lock that another one left, what you begin yourself, such as `/new`, and a form or a question that you put aside.
 
 In the settings file it is `"unattended": {"confirmations": {"on": true, "seconds": 60}, "form": {"on": true, "seconds": 300}}`.
 "At once" is `"seconds": 1, "atOnce": true`, so that an older `dgrm` beside this one can still read the file.

@@ -9,7 +9,7 @@ import { OURS, declaredBy } from "../src/ask.ts";
 import { claimSpace } from "../src/claim.ts";
 import { handOver } from "../src/launch.ts";
 import { openScope } from "../src/scope.ts";
-import { crewRig } from "./fixture.ts";
+import { crewRig, until } from "./fixture.ts";
 
 /**
  * Loads the extension into a stand-in for pi and returns what it registered.
@@ -128,4 +128,21 @@ export async function inSpace(t: TestContext, settings: { roles?: Record<string,
   const call = async (name: string, params: object = {}): Promise<string> => (await pi.tools.get(name).execute("1", params, undefined, undefined, ctx)).content[0].text;
   const start = (role: string, instruction: string, more: object = {}) => call("agent_start", { role, title: "made-up", instruction, ...more });
   return { ...pi, r, scope, file, ctx, user, asked, texts, menus, notified, statuses, show, call, start };
+}
+
+/**
+ * Has the user of a space answer only when the test says so.
+ *
+ * @param space - the space, opened with a short `askWait`
+ * @returns what answers the newest question and waits until the model hears of it
+ */
+export function answersLater({ ctx, sent }: Pick<Awaited<ReturnType<typeof inSpace>>, "ctx" | "sent">): (yes: boolean) => Promise<void> {
+  const open: ((yes: boolean) => void)[] = [];
+  const { confirm } = ctx.ui;
+  ctx.ui.confirm = async (...words) => (await confirm(...words), new Promise<boolean>((resolve) => open.push(resolve)));
+  return async (yes) => {
+    const before = sent.length;
+    open.at(-1)!(yes);
+    await until(() => sent.slice(before).some((line) => (yes ? /was answered with yes/ : /The user said no to this/).test(line)));
+  };
 }

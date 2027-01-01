@@ -5,8 +5,8 @@ import { chmodSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { listed } from "../extensions/commander.ts";
-import { inSpace } from "./space.ts";
-import { repository, until } from "./fixture.ts";
+import { answersLater, inSpace } from "./space.ts";
+import { repository } from "./fixture.ts";
 
 /** Opens a space whose folder is a repository with a remote that has its first commit. */
 async function withRemote(t: TestContext, askWait?: number) {
@@ -186,16 +186,8 @@ test("tag: a new one stays here, and one that exists is not moved", async (t) =>
 /** The same with a user who answers later, when the test says so. */
 async function later(t: TestContext) {
   const space = await withRemote(t, 20);
-  const open: ((yes: boolean) => void)[] = [];
-  const { confirm } = space.ctx.ui;
-  space.ctx.ui.confirm = async (...words) => (await confirm(...words), new Promise<boolean>((resolve) => open.push(resolve)));
-  /** Answers the newest question with yes, and waits until the model hears of it. */
-  const yes = async () => {
-    space.sent.length = 0;
-    open.at(-1)!(true);
-    await until(() => space.sent.some((line) => /was answered with yes/.test(line)));
-  };
-  return { ...space, yes };
+  const answer = answersLater(space);
+  return { ...space, yes: () => answer(true) };
 }
 
 test("later: a commit takes what the user saw, and not what was written into the files while the question was open", async (t) => {

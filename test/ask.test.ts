@@ -161,3 +161,19 @@ test("interrupted: a run that the user stops leaves the question open", async ()
   await settle();
   assert.deepEqual(became, ["left a", "yes a"]);
 });
+
+test("when: a yes tells when it was asked for, until it is used up", async () => {
+  const { questions, open, ask, settle } = asking(30);
+  const from = Date.now();
+  assert.equal(questions.agreedTo("land t1"), undefined);
+  await ask("a");
+  const until = Date.now();
+  assert.equal(questions.agreedTo("land t1"), undefined, "nobody answered");
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  open[0]!(true);
+  await settle();
+  const asked = questions.agreedTo("land t1")!;
+  assert.ok(asked >= from && asked <= until - 20, "not when the answer came");
+  questions.done("land t1");
+  assert.equal(questions.agreedTo("land t1"), undefined);
+});
