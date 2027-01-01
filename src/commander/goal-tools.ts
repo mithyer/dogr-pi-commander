@@ -5,7 +5,7 @@ import { MAX_WAKE_MINUTES, MIN_WAKE_MINUTES, formatTime } from "../followup.ts";
 import { NO_LOCK } from "../locks.ts";
 import { ASK_PARAMETERS, ASK_USER, checkQuestions } from "../questions.ts";
 import { NEW, NONE, nameThreads } from "../threads.ts";
-import { nextUp } from "./texts.ts";
+import { nextUp, sentence } from "./texts.ts";
 import type { Context } from "./context.ts";
 import type { Locking } from "./locks.ts";
 import type { Tooling } from "./tooling.ts";
@@ -68,7 +68,7 @@ export function goalTools(context: Context, locking: Locking, tooling: Tooling):
       reminders.moved();
       const when = formatTime(res.wake.at);
       ctx.ui.notify(`Will resume automatically at ${when}: ${res.wake.reason}`, "info");
-      return `Scheduled a wake-up ${own ? `for ${own} ` : ""}at ${when} (in ${params.minutes} min): ${res.wake.reason}. End your turn now; you are woken when the time arrives.`;
+      return `Scheduled a wake-up ${own ? `for ${own} ` : ""}at ${when} (in ${params.minutes} min): ${sentence(res.wake.reason)} End your turn now; you are woken when the time arrives.`;
     },
     ["minutes", "reason", "cancel", "thread"],
   );
@@ -150,7 +150,7 @@ export function goalTools(context: Context, locking: Locking, tooling: Tooling):
         const before = threads.waitsFor(threads.find(id)!);
         const order = before.length ? ` It waits for ${nameThreads(before)}: no coder starts for it before.` : "";
         const more = `${lost}${held}${says ? waitText(parts) : ""}`;
-        const text = named === undefined && !after.length ? `Active goal recorded: ${goal}${more && `.${more}`}` : `Active goal recorded as ${id}: ${goal}.${order}${more}${others(id)}`;
+        const text = named === undefined && !after.length ? `Active goal recorded: ${more ? `${sentence(goal)}${more}` : goal}` : `Active goal recorded as ${id}: ${sentence(goal)}${order}${more}${others(id)}`;
         return { text, last: false, waits };
       }
       if (after.length || says) throw new Error(`${after.length ? "after" : "locks"} goes with state "active" only.`);

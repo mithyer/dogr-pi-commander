@@ -13,7 +13,7 @@ import type { SpaceScope } from "../scope.ts";
 import { nameThreads } from "../threads.ts";
 import { Uncommitted } from "../uncommitted.ts";
 import { oneLine } from "../world.ts";
-import { listed } from "./texts.ts";
+import { listed, sentence } from "./texts.ts";
 import { type Ask, type Context, FAILURES, type Parts } from "./context.ts";
 import type { Models } from "./models.ts";
 import type { Messages } from "./messages.ts";
@@ -286,7 +286,7 @@ export function keepRules(context: Context, models: Models, messages: Messages) 
 
   /** Tells the commander when the check of a plan only reads. */
   const modeLine = (plan: PlanMode | undefined): string[] =>
-    plan && "because" in plan ? [`It only reads this time and cannot run tests or builds there: ${plan.because}. When the plan needs them, let it check again once the folder is free.`] : [];
+    plan && "because" in plan ? [`It only reads this time and cannot run tests or builds there: ${sentence(plan.because)} When the plan needs them, let it check again once the folder is free.`] : [];
 
   /**
    * Makes sure that a thread may have an agent change files in a folder: in its turn, in a place of its own, on a branch that is not

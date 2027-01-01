@@ -1638,6 +1638,12 @@ test("threads: two goals and two wake-ups stay side by side, are told together, 
   assert.equal(details.find((each) => each?.task === "c1").thread, "t2");
   assert.match(await call("space_status"), /Open threads:\n\{"thread":"t1","goal":"Fix the login","standing":"idle"\}\n\{"thread":"t2","goal":"Write the guide","standing":"change to decide","agents":\["c1"\]\}/);
   await assert.rejects(start("debugger", "report", { checks: "c1", thread: "t1" }), /c1 belongs to t2/);
+  // A summary that is a sentence already gets no second full stop, whatever script it is in.
+  assert.equal(await call("goal_status", { state: "active", summary: "Write the guide.", thread: "t2" }), 'Active goal recorded as t2: Write the guide. Also open: t1 ("Fix the login").');
+  assert.match(await call("goal_status", { state: "active", summary: "\u5b8c\u6210\u3002", thread: "t2" }), /as t2: \u5b8c\u6210\u3002 Also open/);
+  assert.match(await call("wake_after", { minutes: 30, reason: "Look at the build." }), /Look at the build\. End your turn/);
+  await call("wake_after", { cancel: true });
+  await call("goal_status", { state: "active", summary: "Write the guide", thread: "t2" });
   assert.match(await start("debugger", "report", { checks: "c1" }), /^Started debugger d1/);
   assert.equal(taskOf(r.env, scope.key, "d1").orders()[0]!.thread, "t2");
   assert.match(await start("planner", "report", { thread: "none" }), /^Started planner p1/);

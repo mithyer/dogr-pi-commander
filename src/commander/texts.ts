@@ -25,6 +25,15 @@ export function listed(names: string[]): string[] {
   return names.length > lines.length ? [...lines, `- and ${names.length - lines.length} more`] : lines;
 }
 
+/**
+ * Ends a text that somebody else wrote as a sentence.
+ *
+ * @param text - the text
+ * @returns the text, with a full stop unless it ends like a sentence already, in whatever script and also within quotes or brackets
+ */
+// TEST:texts.test.ts[sentence]
+export const sentence = (text: string): string => (/[.!?\u2026\u3002\uff01\uff0e\uff1f\uff61][\p{Pe}\p{Pf}"'*_`]*\s*$/u.test(text) ? text.trimEnd() : `${text}.`);
+
 /** The most file names that a line about a change holds. */
 const NAMED_FILES = 8;
 
