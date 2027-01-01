@@ -1492,6 +1492,58 @@ test("bring back: refused in the middle of its work and at the limit, beside a w
   assert.equal((await crew.bringBack("c2", back)).closed, "p1");
 });
 
+test("bring back: at the limit one that did not work since is closed after all others", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  const limits = { agents: 3, rounds: 3, minutes: 30 };
+  const back = { models: [{ model: "made-up/fake" }], limits };
+  const start = async (instruction: string) => (await crew.start({ ...wanted(r, instruction, "planner"), limits })).closed;
+  for (const id of ["p1", "p2", "p3"]) {
+    await start("report");
+    converse(r, new TaskFolder(join(tasksPlace(r.env, scope.key), id)));
+    await next(crew);
+  }
+  await crew.end("p1");
+  await crew.bringBack("p1", back);
+  assert.deepEqual(crew.news(30), [], "the commander knows all of it");
+  assert.equal(await start("work"), "p2", "p1 rests longer, but the user wants it there");
+  assert.equal((await crew.bringBack("p2", back)).closed, "p3");
+  crew.news(30);
+  // Once it worked again it is like any other.
+  await crew.send("p1", "report");
+  await next(crew);
+  assert.equal(await start("work"), "p1");
+  // When nobody else is left it goes all the same.
+  assert.equal(await start("work"), "p2");
+});
+
+test("bring back: a change that waits stays in sight when its coder does not come up", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  const limits = { agents: 2, rounds: 3, minutes: 30 };
+  for (let at = 0; at < 2; at++) {
+    await crew.start({ ...wanted(r, "report"), limits });
+    await next(crew);
+  }
+  assert.equal((await crew.start({ ...wanted(r, "work", "debugger"), limits, checks: "c2" })).closed, "c1");
+  converse(r, new TaskFolder(join(tasksPlace(r.env, scope.key), "c1")));
+  const waiting = () => crew.closedUndecided().map(({ task }) => task);
+  assert.deepEqual(waiting(), ["c1"]);
+  const more = { limits: { ...limits, agents: 9 } };
+  for (const model of ["made-up/broken", "made-up/norun"]) {
+    await assert.rejects(crew.bringBack("c1", { ...more, models: [{ model }] }), /did not start|no terminal/);
+    assert.deepEqual(waiting(), ["c1"], `brought back with ${model}`);
+  }
+  await crew.end("d1");
+  for (const model of ["made-up/broken", "made-up/norun"]) {
+    await assert.rejects(crew.reopen("c1", { ...more, models: [{ model }], instruction: "report" }), /did not start|no terminal/);
+    assert.deepEqual(waiting(), ["c1"], `opened again with ${model}`);
+  }
+  // The instruction that it never took still waits, so it comes back with one.
+  await crew.reopen("c1", { ...more, models: [{ model: "made-up/fake" }], instruction: "report" });
+  assert.deepEqual(waiting(), [], "its pane shows it again");
+});
+
 test("bring back: a folder that was made again is told with the first instruction, also when it was closed in between", async (t) => {
   const r = crewRig(t);
   const { crew, scope } = await crewOf(r);

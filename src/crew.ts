@@ -661,7 +661,13 @@ export class Crew {
       kept.note({ kind: "reopened", orders: kept.orders().length, at: Date.now() });
       // Without an instruction what the commander has not heard of its last one is still news. Nothing is, once it knew that it was gone.
       this.#mark(kept, { notes: brief || seen.gone ? kept.notes().length : seen.notes, gone: false });
-      return { ...(await this.#bringUp(kept, { ...task, ...wanted }, brief, plugins, bridge, session)), ...(spare ? { closed: spare } : {}) };
+      try {
+        return { ...(await this.#bringUp(kept, { ...task, ...wanted }, brief, plugins, bridge, session)), ...(spare ? { closed: spare } : {}) };
+      } catch (error) {
+        // It is as closed as before, so its change that waits for a decision has to stay in sight.
+        if (closedAs.madeRoom) kept.save({ ...kept.task(), madeRoom: true });
+        throw error;
+      }
     } finally {
       unclaim(kept);
       this.#starting.delete(task.id);
@@ -752,18 +758,23 @@ export class Crew {
    * Finds the agent that can best be closed when room is needed: agents stay open after their work, so that they can be asked again.
    *
    * For a check one that is done may go as well although its change waits for a decision. Otherwise undecided coders could take every place,
-   * and nobody could check them. The decision is made from the files and needs no open agent.
+   * and nobody could check them. The decision is made from the files and needs no open agent. One that the user brought back and that did
+   * not work since goes only when there is no other: the user wants it there.
    *
    * @param checks - the id of a task whose agent has to stay, because a debugger is to check it
    * @returns the one that rests longest among those with nothing left to do, or nothing when there is none
    */
-  // TEST:crew.test.ts[limit, places]
+  // TEST:crew.test.ts[limit, places, bring back]
   #spare(checks?: string): AgentFacts | undefined {
-    return this.#done(checks) ?? (checks ? this.#done(checks, true) : undefined);
+    const able = [...this.#done(checks), ...(checks ? this.#done(checks, true) : [])];
+    return able.find(({ task }) => !onlyBack(this.#find(task).notes())) ?? able[0];
   }
 
-  /** Finds the one that rests longest among those that are done, except the task `checks`; `waiting` allows a change that nobody decided about. */
-  #done(checks: string | undefined, waiting = false): AgentFacts | undefined {
+  /**
+   * Lists those that are done, except the task `checks`, the one that rests longest first; `waiting` allows a change that nobody decided
+   * about.
+   */
+  #done(checks: string | undefined, waiting = false): AgentFacts[] {
     const all = TaskFolder.all(this.#place);
     /** The outcome of the last report of a task. */
     const outcome = (folder: TaskFolder) => folder.notes().findLast((note) => note.kind === "report")?.report.outcome;
@@ -781,7 +792,7 @@ export class Crew {
         return !wrong && (!undecided || waiting) && !unchecked;
       })
       .map(factsOfTask)
-      .sort((a, b) => (a.rested ?? 0) - (b.rested ?? 0))[0];
+      .sort((a, b) => (a.rested ?? 0) - (b.rested ?? 0));
   }
 
   /**
@@ -826,8 +837,7 @@ export class Crew {
     return this.#open().flatMap((folder) => {
       try {
         const [agent, task, seen, notes, orders] = [factsOfTask(folder), folder.task(), folder.seen(), folder.notes(), folder.orders()];
-        const last = (kind: Note["kind"]) => notes.findLastIndex((note) => note.kind === kind);
-        if (agent.state === "working" || agent.state === "gone" || agent.userTyped || last("reopened") > last("rest")) return [];
+        if (agent.state === "working" || agent.state === "gone" || agent.userTyped || onlyBack(notes)) return [];
         if (seen.untold || seen.notes < notes.length) return [];
         // After the end of its goal nobody passes the work on any more; only who checks it now can still find something.
         const needed = this.#ended(agent.thread)
@@ -1837,6 +1847,11 @@ function inWork(notes: Note[], orders: Order[]): boolean {
   // An instruction that was taken after the last rest means that the run is about to begin.
   return waits(notes, orders) || lastAt("rest") < 0 || Math.max(lastAt("busy"), lastInstruction(notes, orders)) > lastAt("rest");
 }
+
+/** Tells whether an agent was opened again and did not work since: the user brought it back, and it still waits there for what comes. */
+// TEST:crew.test.ts[bring back, finished]
+const onlyBack = (notes: Note[]): boolean =>
+  notes.findLastIndex(({ kind }) => kind === "reopened") > notes.findLastIndex(({ kind }) => kind === "rest");
 
 /** The mark of this process on a task for which it claims something. */
 const claimNow = (plan: { holds: true } | undefined): NonNullable<Task["claiming"]> => ({ pid: process.pid, at: Date.now(), ...plan });

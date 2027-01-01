@@ -932,7 +932,7 @@ related: an agent rests with 130,000 to 190,000 tokens, and every further call r
 - **A check finds room.** For a debugger with `checks` an agent that is done may be closed although its change still waits for a decision, because
   that is made from its files. Otherwise undecided coders could take every place and nobody could check them. The checked agent itself stays.
   `space_status` goes on naming the closed one until its change is checked or skipped (`madeRoom` in `src/tasks.ts`), and its thread stands
-  at "change to decide". With a dropped thread nothing has to be decided, so it is not named any more.
+  at "change to decide". That holds as well after an opening that failed. With a dropped thread nothing has to be decided, so it is not named any more.
 - **Who checks a plan may run tests when the folder is free** (asked, 2026-12-30). It has no tool to edit files (`planCheck` in `src/tasks.ts`).
   With each instruction plain code decides how it works (`planMode` in `src/commander/rules.ts`), also when it is sent on or opened again:
   - **The folder is free:** nobody writes there, no other open thread has it as its place, and fewer than the allowed number of threads
@@ -947,7 +947,8 @@ related: an agent rests with 130,000 to 190,000 tokens, and every further call r
     because of a plan. Who judges what it changed needs no place either. It is reused only for checks of the same task.
 - **Agents stay open after their work.** When the limit is reached, plain code closes the one that rests longest among those that are
   surely done: it reported `done`, the commander was told, nothing about it waits for a decision or a correction, and the user did not
-  type there. When there is none, the start is refused as before. A closed one comes back with `agent_reopen`.
+  type there. When there is none, the start is refused as before. A closed one comes back with `agent_reopen`. One that the user brought
+  back and that did not work since goes only when there is no other, for a check also after those whose change waits for a decision.
 - **The commander closes finished agents at the end of a goal** (owner's decision of 2027-01-01; before, they stayed open until the limit
   was reached or the user wanted it). It does so itself, without a question, and tells the user which ones; a wrong closing is undone with
   "Bring back" (sections 4 and 5).
