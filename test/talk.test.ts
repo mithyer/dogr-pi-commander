@@ -1,7 +1,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { Talk, clean } from "../src/ui/talk.ts";
-import { OURS } from "../src/ask.ts";
+import { OURS, TAKEN_BACK } from "../src/ask.ts";
 import { agreesAt } from "../src/unattended.ts";
 
 /** A finished message of the model. */
@@ -260,4 +260,23 @@ test("load: the history of a session is shown again, with what was said meanwhil
   ]);
   talk.clear();
   assert.deepEqual(talk.entries, []);
+});
+
+test("taken back: only a question that no work waits for goes that way, and the conversation says so", () => {
+  const talk = new Talk();
+  const back = (number: string) => talk.apply({ type: "extension_ui_request", id: "9", method: "setStatus", statusKey: TAKEN_BACK, statusText: number });
+  talk.apply(declares(JSON.stringify({ kind: "push", title: "Push", beside: 1 })));
+  talk.apply(PUSH);
+  talk.apply(declares(JSON.stringify({ kind: "push", title: "Push" })));
+  talk.apply({ ...PUSH, id: "2" });
+  assert.deepEqual(talk.questions.map(({ id, beside }) => [id, beside]), [["1", 1], ["2", undefined]]);
+  for (const number of ["2", "", "undefined"]) back(number);
+  assert.equal(talk.questions.length, 2);
+  back("1");
+  assert.deepEqual(talk.questions.map(({ id }) => id), ["2"]);
+  assert.deepEqual(talk.entries.map((entry) => "text" in entry && entry.text), ["Push: this question is over without an answer"]);
+  // A plugin cannot say that its question holds up nothing.
+  talk.apply(declares(JSON.stringify({ kind: "push", title: "Push", beside: 3 })));
+  talk.apply({ ...PUSH, id: "3", title: "Mine" });
+  assert.equal(talk.questions.at(-1)!.beside, undefined);
 });

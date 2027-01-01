@@ -1,7 +1,7 @@
 // What the user and the commander have said, built from the records of `pi --mode rpc`. No terminal is touched here.
 
 import { stripTerminalSequences } from "@earendil-works/pi-tui";
-import { type Declared, declaredBy } from "../ask.ts";
+import { type Declared, TAKEN_BACK, declaredBy } from "../ask.ts";
 import { ASK_USER, type Asked } from "../questions.ts";
 import { NEW, NONE } from "../threads.ts";
 import { NO, YES, duration } from "../unattended.ts";
@@ -135,7 +135,7 @@ function step(name: string, args: PiRecord): string | undefined {
 export class Talk {
   /** Everything said so far. */
   entries: Entry[] = [];
-  /** The questions that wait; the first one is shown. */
+  /** The questions that wait, the oldest first. The window shows those first for which the commander stands still. */
   questions: Question[] = [];
   /** The questions of the commander that are open. It does not wait for them: the answers are a message of the user. */
   asked: Asked[] = [];
@@ -271,6 +271,15 @@ export class Talk {
     this.#plans = [];
   }
 
+  /** Takes a question off the list that nobody waits for any more. Only one that the work does not wait for can go that way. */
+  // TEST:talk.test.ts[taken back]
+  #takenBack(number: number): void {
+    const question = this.questions.find(({ beside }) => beside === number);
+    if (!question) return;
+    this.questions = this.questions.filter((each) => each !== question);
+    this.#notice(`${question.title}: this question is over without an answer`, "info");
+  }
+
   /** Adds a line that the history of pi does not hold. */
   #notice(text: string, tone: Tone): void {
     this.entries.push({ kind: "line", text, tone, notice: true });
@@ -368,6 +377,7 @@ export class Talk {
     } else if (method === "setStatus") {
       // Plugins set lines of their own there, which must not take the place of ours.
       if ((record.statusKey ?? "commander") === "commander") this.status = clean(record.statusText);
+      else if (record.statusKey === TAKEN_BACK) this.#takenBack(Number(record.statusText));
     } else if (method === "input" || method === "editor") {
       // The commander asks for text in the conversation, never in a dialog.
       return cancel;

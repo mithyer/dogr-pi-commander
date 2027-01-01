@@ -1471,6 +1471,153 @@ test("buttons: a click presses the one under it, also when they stand below each
   assert.equal(click(30, 0), undefined);
 });
 
+/** The answers that pi got to its questions. */
+const answersOf = (told: () => any[]) => ofType(told, "extension_ui_response");
+
+/** Opens a window with a question of the program for which no work waits. */
+async function besides(t: TestContext, prompt = "ask beside", resume?: Resume) {
+  const window = open(t, resume);
+  const { terminal, told, write } = window;
+  await until(() => told().length > 1, "pi listens");
+  const last = () => terminal.statuses.at(-1);
+  write(prompt);
+  await until(() => terminal.text.includes("Bring it in?"), "the card is drawn");
+  return { ...window, last };
+}
+
+test("beside: put aside the question refuses nothing, the box is free, and a button brings it back", async (t) => {
+  const { terminal, told, write, last } = await besides(t);
+  assert.deepEqual(last(), waiting("Landing"));
+  assert.match(terminal.text, /Esc puts it aside/);
+  for (const [away, how] of [["\x1b", "Escape"], ["\x07", "Ctrl+G"], ["\x03", "Ctrl+C"]] as const) {
+    await sleep(600);
+    terminal.written = "";
+    terminal.press(away);
+    await until(() => terminal.text.includes("Decide: Landing (Ctrl+G)"), `${how} puts it aside`);
+    assert.notEqual(last()?.state, "blocked");
+    terminal.written = "";
+    terminal.press("\x07");
+    await until(() => terminal.text.includes("Bring it in?"), "it is back");
+    assert.deepEqual(last(), waiting("Landing"));
+  }
+  terminal.press("\x1b");
+  write("hello");
+  await until(() => terminal.text.includes("Heard hello."), "the commander can be talked to");
+  // A click beside it as well.
+  terminal.press("\x07");
+  await sleep(100);
+  terminal.written = "";
+  for (const end of ["M", "m"]) terminal.press(`\x1b[<0;2;2${end}`);
+  await until(() => terminal.text.includes("Decide: Landing (Ctrl+G)"), "a click puts it aside");
+  assert.deepEqual(answersOf(told), []);
+  terminal.press("\x07");
+  await sleep(600);
+  terminal.press("\x1b[D");
+  terminal.press("\r");
+  await until(() => answersOf(told).length > 0, "pi is answered");
+  assert.deepEqual(answersOf(told), [{ type: "extension_ui_response", id: "b1", confirmed: true }]);
+});
+
+test("beside: a question that holds up the work comes first, and a form is not hidden by one that is aside", async (t) => {
+  const { terminal, told, write, last } = await besides(t);
+  await sleep(600);
+  terminal.press("\x1b");
+  write("ask me later");
+  terminal.press("\x07");
+  await until(() => ofType(told, "later").length === 1, "the form is open below");
+  assert.deepEqual(last(), waiting("Landing"));
+  await sleep(600);
+  terminal.press("\x1b");
+  assert.deepEqual(last(), ASKED);
+  await sleep(600);
+  terminal.press("\x1b");
+  assert.equal(last()?.state, "working");
+  write("ask later");
+  terminal.press("\x07");
+  assert.deepEqual(last(), waiting("Landing"), "the question comes back before the form");
+  await until(() => ofType(told, "later").length === 2, "the other one is there");
+  await until(() => last()?.message === "New branch", "it is on top");
+  await sleep(600);
+  terminal.press("\x1b");
+  await until(() => answersOf(told).length > 0, "Escape refuses that one");
+  assert.deepEqual(answersOf(told), [{ type: "extension_ui_response", id: "q1", confirmed: false }]);
+  assert.deepEqual(last(), waiting("Landing"));
+});
+
+test("beside: stopping the run and beginning anew refuse nothing; our extension takes the question back", async (t) => {
+  const { terminal, told, write, phone } = await besides(t);
+  await sleep(600);
+  terminal.press("\x1b");
+  write("work");
+  await until(() => terminal.text.includes("Stop (Esc)"), "the commander works");
+  terminal.press("\x1b");
+  await until(() => ofType(told, "abort").length === 1, "the run is stopped");
+  assert.equal(phone().open?.kind, "card");
+  write("/new");
+  await sleep(600);
+  terminal.press("\x1b[D");
+  terminal.press("\r");
+  await until(() => ofType(told, "new_session").length === 1, "a new conversation");
+  write("take back");
+  await until(() => phone().open === undefined, "it is gone");
+  assert.deepEqual([answersOf(told), phone().closed.at(-1)?.how], [[], "gone"]);
+});
+
+test("beside: a newer version does not wait for it", async (t) => {
+  let renewed = 0;
+  const { terminal, told, ended, write } = await besides(t, "ask beside", { ...ALONE, newer: () => "99.0.0", renew: () => void renewed++ });
+  await sleep(600);
+  terminal.press("\x1b");
+  write("hello");
+  await until(() => terminal.text.includes("Heard hello."), "nothing is under way any more");
+  terminal.press("\x12");
+  await ended;
+  assert.deepEqual([renewed, answersOf(told)], [1, []]);
+});
+
+test("beside: without the user only what is declared is agreed to, and nothing while it is aside", async (t) => {
+  for (const [prompt, agrees] of [["ask beside passed", true], ["ask beside", false]] as const) {
+    const { terminal, told, settings } = await besides(t, prompt);
+    await sleep(600);
+    terminal.press("\x1b");
+    attend(settings, { confirmations: { on: true, seconds: 1 } });
+    await sleep(2_500);
+    assert.deepEqual(answersOf(told), [], "it is aside");
+    terminal.press("\x07");
+    if (agrees) {
+      await until(() => answersOf(told).length > 0, "it is answered");
+      assert.equal(answersOf(told)[0].confirmed, true);
+    } else {
+      await sleep(2_500);
+      assert.deepEqual(answersOf(told), []);
+      terminal.press("\x1b");
+    }
+  }
+});
+
+test("beside: the phone is told whether it is aside, and can answer it there", async (t) => {
+  const rig = await besides(t);
+  const { terminal, told, write, phone } = rig;
+  await until(() => phone().open !== undefined, "it is written");
+  const { id, ...card } = phone().open as any;
+  const buttons = [{ label: "Yes", phone: true }, { label: "No", phone: true }];
+  assert.deepEqual(card, { kind: "card", aside: false, title: "Landing", message: "Bring it in?", buttons });
+  await sleep(600);
+  terminal.press("\x1b");
+  await until(() => (phone().open as any).aside === true, "it is aside");
+  assert.equal(phone().open!.id, id);
+  // One that holds up the work is what the phone shows then, and has no such field.
+  write("ask");
+  await until(() => phone().open?.id !== id, "the other one is on top");
+  assert.ok(!("aside" in phone().open!));
+  await sleep(600);
+  terminal.press("\r");
+  await until(() => phone().open?.id === id, "it is what waits again");
+  assert.equal(await phoneOf(rig)({ button: 0 }), "taken");
+  await until(() => answersOf(told).length === 2, "pi is answered");
+  assert.deepEqual(answersOf(told)[1], { type: "extension_ui_response", id: "b1", confirmed: true });
+});
+
 test("card: a click counts a moment after it appeared", () => {
   const pressed: number[] = [];
   let now = 0;

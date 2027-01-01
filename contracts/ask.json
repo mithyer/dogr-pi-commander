@@ -25,6 +25,22 @@
       },
       "closed": []
     },
+    "buttons beside the work": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "open": {
+        "id": "00000000-0000-4000-a000-000000000012",
+        "kind": "card",
+        "aside": true,
+        "title": "Landing",
+        "message": "The commander goes on with other work, and the user has put this question aside.",
+        "buttons": [
+          { "label": "Yes", "phone": true },
+          { "label": "No", "phone": true }
+        ]
+      },
+      "closed": []
+    },
     "buttons of a plugin": {
       "schema": "dogr-pi-commander.ask/1",
       "token": "00000000-0000-4000-8000-000000000001",

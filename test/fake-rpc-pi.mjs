@@ -30,6 +30,11 @@ const card = (title = "New branch", plugin = false) => {
 };
 /** Opens the card itself. */
 const show = (title) => send({ type: "extension_ui_request", id: "q1", method: "confirm", title, message: "Switch anyway?" });
+/** Opens a card for which no work waits; its number is 7. */
+const beside = (title) => {
+  mark(JSON.stringify({ kind: KINDS[title], title, beside: 7 }));
+  send({ type: "extension_ui_request", id: "b1", method: "confirm", title, message: "Bring it in?" });
+};
 /** Ends the tool call with which the commander asks the user. */
 const askUser = () => {
   const option = (label) => ({ label, what: `It is ${label}.`, pros: ["good"], cons: ["bad"] });
@@ -111,6 +116,12 @@ process.stdin.on("data", (piece) => {
       card("Several failures");
     } else if (record.type === "prompt" && record.message === "ask to land") {
       card("Landing");
+    } else if (record.type === "prompt" && record.message === "ask beside") {
+      beside("Landing");
+    } else if (record.type === "prompt" && record.message === "ask beside passed") {
+      beside("Landing, passed by a debugger");
+    } else if (record.type === "prompt" && record.message === "take back") {
+      send({ type: "extension_ui_request", id: "s3", method: "setStatus", statusKey: "commander-asks-no-more", statusText: "7" });
     } else if (record.type === "prompt" && record.message === "ask to land passed") {
       card("Landing, passed by a debugger");
     } else if (record.type === "prompt" && record.message.startsWith("choose ")) {

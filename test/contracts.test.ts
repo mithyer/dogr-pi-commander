@@ -217,6 +217,7 @@ const request = (fields: object): string => JSON.stringify({ schema: reply.sampl
 const ASKED: Record<string, (at: Desk) => void> = {
   nothing: ({ show }) => show(),
   buttons: ({ show }) => show({ ...card("made-up: note", "The commander wants to use a tool of a plugin.", [ALWAYS, YES, NO]), answersAt: AT + 300_000, answersWith: 1 }),
+  "buttons beside the work": ({ show }) => show({ ...card("Landing", "The commander goes on with other work, and the user has put this question aside.", [YES, NO]), aside: true }),
   "buttons of a plugin": ({ show }) => show(card("Go on?", "A plugin asks this by itself.", [YES, NO], false)),
   form: ({ show }) => show({ ...form(FORM), answersAt: AT + 300_000 }),
   "form put aside": ({ show }) => show(form(FORM, true)),

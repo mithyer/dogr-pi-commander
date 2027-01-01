@@ -206,6 +206,9 @@ export class UpdateLine implements Component {
 /** What stands in the lower edge of a question. */
 const HINT = "Click, or ←→ and Enter · Esc takes the last";
 
+/** The same for a question that the work does not wait for. Only the button refuses it. */
+const HINT_BESIDE = "Click, or ←→ and Enter · Esc puts it aside";
+
 /** A question of the program with its buttons, in a floating window. A long one scrolls, and its buttons are always to be seen. */
 // TEST:ui.test.ts[card]
 export class Card implements Component {
@@ -216,6 +219,8 @@ export class Card implements Component {
   /** Before this time nothing is taken. */
   readonly #armedAt: number;
   readonly #answer: (choice: number) => void;
+  /** Puts the question aside. One for which the work stands still has none. */
+  readonly #later?: () => void;
   /** Tells how many lines the window may have. */
   readonly #height: () => number;
   readonly #now: () => number;
@@ -229,9 +234,11 @@ export class Card implements Component {
    * @param answer - called with the number of the pressed button
    * @param height - tells how many lines the window may have
    * @param now - the clock; only tests give another
+   * @param later - puts the question aside, when that is possible; Escape does it then, and refuses otherwise
    */
-  constructor(question: Question, answer: (choice: number) => void, height: () => number, now = Date.now) {
+  constructor(question: Question, answer: (choice: number) => void, height: () => number, now = Date.now, later?: () => void) {
     this.question = question;
+    this.#later = later;
     this.#answer = answer;
     this.#height = height;
     this.#now = now;
@@ -248,9 +255,14 @@ export class Card implements Component {
   width(most: number): number {
     const { title, message, choices } = this.question;
     const buttons = choices.reduce((sum, { label }) => sum + visibleWidth(label) + 5, 0);
-    const texts = [title, HINT, this.counts ?? "", ...message.split("\n")].map((line) => visibleWidth(line));
+    const texts = [title, this.#hint, this.counts ?? "", ...message.split("\n")].map((line) => visibleWidth(line));
     // The edge takes some columns more than the sides.
     return Math.max(1, Math.min(most, Math.max(buttons, ...texts) + FRAME + 2));
+  }
+
+  /** What stands in the lower edge. */
+  get #hint(): string {
+    return this.#later ? HINT_BESIDE : HINT;
   }
 
   render(width: number): string[] {
@@ -269,7 +281,7 @@ export class Card implements Component {
     this.#message = 1 + head.length;
     this.#below = this.#message + room + 1 + counts.length;
     return frame("yellow", [...head, ...lines.slice(top, top + room), "", ...counts, ...buttons], width, {
-      foot: grey(this.#scroll.long ? `↑↓ scroll · ${HINT}` : HINT),
+      foot: grey(this.#scroll.long ? `↑↓ scroll · ${this.#hint}` : this.#hint),
       footEnd: this.#scroll.long ? ink("yellow")(`${top + 1}-${top + room} of ${lines.length}`) : undefined,
       thumb: (line) => line >= head.length && line < head.length + room && this.#scroll.thumb(line - head.length),
     });
@@ -283,7 +295,7 @@ export class Card implements Component {
     else if (matchesKey(data, Key.right) || matchesKey(data, Key.down) || matchesKey(data, Key.tab)) {
       this.#buttons.chosen = (this.#buttons.chosen + 1) % count;
     } else if (matchesKey(data, Key.enter)) this.#choose(this.#buttons.chosen);
-    else if (matchesKey(data, Key.escape)) this.#choose(count - 1);
+    else if (matchesKey(data, Key.escape)) this.#later ? this.#later() : this.#choose(count - 1);
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
@@ -683,6 +695,8 @@ export class Screen {
   #own?: { question: Question; presses: (() => void)[] };
   /** The question that is shown. */
   #card?: Card;
+  /** The questions beside the work that the user put aside. */
+  readonly #cardsAside = new WeakSet<Question>();
   /** Hides its window. */
   #cardFloat?: OverlayHandle;
   /** The questions of the commander while they are open, and what hides them. */
@@ -731,7 +745,11 @@ export class Screen {
     this.#tui.touched = () => this.#used();
     this.#tui.outside = (event) => {
       // The wheel still scrolls the conversation behind a question. A click there is no answer, and nothing below may take it.
-      if (this.#card) return event.type !== "wheel";
+      if (this.#card) {
+        // Nothing is lost when it is put aside.
+        if (event.type === "click" && this.#besides) this.#putCardAside();
+        return event.type !== "wheel";
+      }
       if (this.#steps) {
         // The click and not the press, for the reason below.
         if (event.type === "click") {
@@ -893,10 +911,10 @@ export class Screen {
   /** Brings the window up to date with the conversation. */
   update(): void {
     this.#move();
-    const question = this.#talk.questions[0] ?? this.#own?.question;
+    const question = this.#onTop;
     if (this.#card?.question !== question) {
       this.#cardFloat?.hide();
-      this.#card = question && new Card(question, (choice) => this.#answer(question, choice), this.#highest);
+      this.#card = question && new Card(question, (choice) => this.#answer(question, choice), this.#highest, undefined, question.beside === undefined ? undefined : () => this.#putCardAside());
       this.#cardFloat = this.#card && this.#showFloat(this.#card, (most) => this.#card?.width(most) ?? most);
     }
     this.#updateForm();
@@ -904,8 +922,10 @@ export class Screen {
     const { renewal } = this;
     const open = this.#form && !this.#formShown ? this.#talk.asked.length : 0;
     const split = (this.#wasSplit = this.#split());
+    const aside = this.#aside;
     const buttons: { label: string; hue?: Hue; press: () => void }[] = [
-      ...(open ? [{ label: `${open > 1 ? `Answer ${open} questions` : "Answer the question"} (Ctrl+G)`, hue: "violet" as const, press: () => this.#openForm() }] : []),
+      ...(aside.length ? [{ label: `${aside.length > 1 ? `Decide ${aside.length} questions` : `Decide: ${aside[0]!.title}`} (Ctrl+G)`, hue: "yellow" as const, press: () => this.#openCards() }] : []),
+      ...(open ? [{ label: `${open > 1 ? `Answer ${open} questions` : "Answer the question"}${aside.length ? "" : " (Ctrl+G)"}`, hue: "violet" as const, press: () => this.#openForm() }] : []),
       ...(this.#talk.busy ? [{ label: "Stop (Esc)", hue: "red" as const, press: () => this.#actions.stop() }] : []),
       ...(this.#exchanges.length && !split ? [{ label: "Agents (Ctrl+T)", press: () => this.#goToAgents() }] : []),
     ];
@@ -951,13 +971,13 @@ export class Screen {
   /**
    * Shows how long the question on top still waits for the user, and tells how long that is. Only what is on top counts: below it nobody
    * could read what is about to happen. A question of the window itself does not, because the user has just begun something there, nor does
-   * a form that the user put aside.
+   * a form or a question that the user put aside.
    *
    * @returns the seconds that are left, how long it was to wait, and how it is answered then; undefined when it waits for good
    */
   // TEST:ui.test.ts[unattended]
   #count(): { left: number; whole: number; go: () => void } | undefined {
-    const card = this.#card?.question === this.#talk.questions[0] ? this.#card : undefined;
+    const card = this.#card?.question === this.#own?.question ? undefined : this.#card;
     const form = this.#formShown ? this.#form : undefined;
     // It is looked at also while nothing is counted: the user may switch it on in another window.
     if (card || form) this.#counter ??= setInterval(() => this.#countOn(), COUNT_EVERY).unref();
@@ -985,6 +1005,40 @@ export class Screen {
     if (count) this.#tui.requestRender();
     // A key may have started the time anew, or the user changed it in the settings.
     this.#actions.shown();
+  }
+
+  /**
+   * The question that is shown, if any: first one for which the commander stands still, then one of the window itself, which the user has
+   * just begun, and then one beside the work that the user did not put aside.
+   */
+  // TEST:ui.test.ts[beside]
+  get #onTop(): Question | undefined {
+    const { questions } = this.#talk;
+    return questions.find(({ beside }) => beside === undefined) ?? this.#own?.question ?? questions.find((each) => !this.#cardsAside.has(each));
+  }
+
+  /** The questions that the user put aside, the oldest first. */
+  get #aside(): Question[] {
+    return this.#talk.questions.filter((each) => this.#cardsAside.has(each));
+  }
+
+  /** Whether the question that is shown is one beside the work. */
+  get #besides(): boolean {
+    return this.#card?.question.beside !== undefined;
+  }
+
+  /** Puts the question that is shown aside. A button below the box brings it back. */
+  #putCardAside(): void {
+    if (this.#card) this.#cardsAside.add(this.#card.question);
+    this.update();
+    this.#actions.turned();
+  }
+
+  /** Shows the questions again that were put aside, one after the other. */
+  #openCards(): void {
+    for (const each of this.#aside) this.#cardsAside.delete(each);
+    this.update();
+    this.#actions.turned();
   }
 
   /** Whether the form is to be seen. The questions of the program and the settings cover it until they are gone. */
@@ -1019,15 +1073,20 @@ export class Screen {
 
   /**
    * Everything that waits for the user, in the order in which {@link update} shows it: what is on top comes first, and only that is
-   * counted down for. New questions open the form in {@link update}, so this is right only after it.
+   * counted down for. What the user put aside comes last. New questions open the form in {@link update}, so this is right only after it.
    */
   // TEST:ui.test.ts[phone]
   get asks(): Ask[] {
     const { questions, asked } = this.#talk;
+    const besides = questions.filter(({ beside }) => beside !== undefined).map((about) => ({ kind: "card" as const, about, aside: this.#cardsAside.has(about) }));
+    const form: Ask[] = asked.length ? [{ kind: "form", about: asked, aside: this.#formAside }] : [];
     const asks: Ask[] = [
-      ...questions.map((about) => ({ kind: "card" as const, about })),
+      ...questions.filter(({ beside }) => beside === undefined).map((about) => ({ kind: "card" as const, about })),
       ...(this.#own ? [{ kind: "local" as const, about: this.#own.question }] : []),
-      ...(asked.length ? [{ kind: "form" as const, about: asked, aside: this.#formAside }] : []),
+      ...besides.filter(({ aside }) => !aside),
+      ...(this.#formAside ? [] : form),
+      ...besides.filter(({ aside }) => aside),
+      ...(this.#formAside ? form : []),
     ];
     const [top] = asks;
     const { ends } = this.#countdown;
@@ -1040,13 +1099,13 @@ export class Screen {
 
   /**
    * The title of the question that the window waits with, if any, in the order of {@link asks}. One of pi or of the
-   * window itself always counts: its card has the keys, and a text that came now would answer it. Those of the commander do not while
-   * the user has put the form aside: the box is free then, and a text for it must not be held back. What only covers the form for a
+   * window itself always counts: its card has the keys, and a text that came now would answer it. What the user has put aside, a question
+   * beside the work or the form, does not: the box is free then, and a text for it must not be held back. What only covers the form for a
    * moment changes nothing. New questions open the form in {@link update}, so this is right only after it.
    */
   // TEST:ui.test.ts[form, confirmation]
   get waitsFor(): string | undefined {
-    return (this.#talk.questions[0] ?? this.#own?.question)?.title ?? (this.#formAside ? undefined : this.#talk.asked[0]?.question);
+    return this.#onTop?.title ?? (this.#formAside ? undefined : this.#talk.asked[0]?.question);
   }
 
   /**
@@ -1304,14 +1363,16 @@ export class Screen {
     if (performance.now() < this.#deafUntil) return { consume: true };
     const settings = matchesKey(data, Key.ctrl("o"));
     // Every other key belongs to what floats: Ctrl+D must not act on what is behind it.
-    if (this.#steps && !this.#card) {
+    if (this.#besides && (matchesKey(data, Key.ctrl("c")) || matchesKey(data, Key.ctrl("g")))) this.#putCardAside();
+    else if (this.#steps && !this.#card) {
       if (!matchesKey(data, Key.ctrl("c")) && !settings) return undefined;
       this.#closeSteps();
     } else if (settings && !this.#card) this.#showSettings();
     else if (this.#formShown) {
       if (!matchesKey(data, Key.ctrl("c")) && !matchesKey(data, Key.ctrl("g"))) return undefined;
       this.#putAside();
-    } else if (this.#form && !this.#card && matchesKey(data, Key.ctrl("g"))) this.#openForm();
+    } else if (!this.#card && this.#aside.length && matchesKey(data, Key.ctrl("g"))) this.#openCards();
+    else if (this.#form && !this.#card && matchesKey(data, Key.ctrl("g"))) this.#openForm();
     else if ((this.#atAgents || this.#whole) && !this.#card) {
       const line = this.#wasSplit && !this.#whole;
       // As on the pages: every other key belongs to what is shown.

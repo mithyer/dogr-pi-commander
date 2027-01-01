@@ -613,3 +613,18 @@ test("later: /stop takes the question back, and that is no answer", async (t) =>
   await assert.rejects(land("t1"), /t1 is parked/);
   assert.deepEqual([asked.length, at(folder, "main")], [1, first]);
 });
+
+test("later: a commander that closes leaves word of the open question, one that begins another conversation does not", async (t) => {
+  for (const reason of ["quit", "new"]) {
+    const { land, handlers, r, scope, open, sent } = await later(t);
+    const notes = () => new Undelivered(r.env, scope.key).notes;
+    await land();
+    assert.equal(notes().length, 1);
+    await handlers.get("session_shutdown")!({ type: "session_shutdown", reason });
+    open[0]!(true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    assert.equal(notes().length, reason === "quit" ? 1 : 0, reason);
+    assert.ok(notes().every(({ wake }) => wake), "only one that goes on is woken for it");
+    assert.ok(!sent.some((line) => /answered with yes/.test(line)));
+  }
+});

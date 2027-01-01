@@ -21,7 +21,7 @@ import { LARGEST_PICTURE, MOST_PICTURES, type Picture, picturesIn } from "./pict
 import { Screen } from "./screen.ts";
 import type { Renewal } from "./settings.ts";
 import { StatusReporter } from "./status.ts";
-import { type PiRecord, Talk, clean, oneLine } from "./talk.ts";
+import { type PiRecord, type Question, Talk, clean, oneLine } from "./talk.ts";
 import { shareStore } from "./view.ts";
 
 /** How long pi gets to end by itself before it is ended, in milliseconds. */
@@ -269,7 +269,7 @@ export function runUi(
      * Answers a question and takes it off the window. `alone` tells how long it waited in seconds when the user did not answer it, and
      * `request` which request of a phone did.
      */
-    const answer = (at: number, question = talk.questions[0], { alone, request }: { alone?: number; request?: string } = {}) => {
+    const answer = (at: number, question: Question | undefined, { alone, request }: { alone?: number; request?: string } = {}) => {
       const choice = question?.choices[at];
       if (!question || !choice) return;
       const how = request !== undefined ? "phone" : alone === undefined ? "computer" : "alone";
@@ -327,7 +327,7 @@ export function runUi(
     };
     /** Gives the place to the newer version as soon as nothing is under way. */
     const renewWhenIdle = () => {
-      if (renewal?.step !== "waiting" || talk.busy || talk.shortening || asked || talk.questions.length || ending) return;
+      if (renewal?.step !== "waiting" || talk.busy || talk.shortening || asked || talk.questions.some(({ beside }) => beside === undefined) || ending) return;
       try {
         resume!.renew(screen.draft);
       } catch (error) {
@@ -365,11 +365,17 @@ export function runUi(
       showRenewal({ version, step: problem ? "offered" : "waiting" });
       renewWhenIdle();
     };
-    /** Gives every question its harmless answer. A run that waits for one cannot end. */
+    /**
+     * Gives every question its harmless answer for which a run waits, because that could not end otherwise. One beside the work stays: when
+     * it has to go, our extension takes it back, and that is no answer.
+     */
+    // TEST:ui.test.ts[beside]
     const declineAll = () => {
-      // Nobody chose that button, so for a phone these questions are just gone.
-      for (const question of talk.questions) askFile?.ended(question, { how: "gone" });
-      while (talk.questions.length) answer(talk.questions[0]!.choices.length - 1);
+      for (const question of talk.questions.filter(({ beside }) => beside === undefined)) {
+        // Nobody chose that button, so for a phone these questions are just gone.
+        askFile?.ended(question, { how: "gone" });
+        answer(question.choices.length - 1, question);
+      }
     };
     /** Gives pi a text of the user. While the commander works it steers it; otherwise it starts a run. */
     const tell = ({ text, pictures }: Said) => {
@@ -398,7 +404,10 @@ export function runUi(
     const actFor = (move: Move, request: string) => {
       if (move.kind === "touch") return screen.touch();
       screen.restKeys();
-      if (move.kind === "card") return answer(move.button, undefined, { request });
+      if (move.kind === "card") {
+        const top = screen.asks[0]?.about;
+        return answer(move.button, talk.questions.find((each) => each === top), { request });
+      }
       const { asked: questions } = talk;
       askFile?.ended(questions, { how: "phone", request });
       talk.asked = [];

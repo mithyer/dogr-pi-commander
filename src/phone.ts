@@ -52,11 +52,12 @@ interface Card {
 /**
  * Something that waits for the user in the window. `about` tells it from every other: the same object is the same question.
  * `card` is a question of plain code or of a plugin, `local` one that the user has just begun in the window itself, and `form` holds
- * the questions of the commander. `answersAt` is when it is answered without the user, in milliseconds since 1970, and
+ * the questions of the commander. `aside` tells whether the user put it aside; a card for which the work stands still has none, because
+ * that one cannot be put aside. `answersAt` is when it is answered without the user, in milliseconds since 1970, and
  * `answersWith` the number of the button of a card that is pressed then.
  */
 export type Ask =
-  | { kind: "card"; about: Card; answersAt?: number; answersWith?: number }
+  | { kind: "card"; about: Card; aside?: boolean; answersAt?: number; answersWith?: number }
   | { kind: "local"; about: object }
   | { kind: "form"; about: Asked[]; aside: boolean; answersAt?: number };
 
@@ -72,7 +73,7 @@ interface OpenQuestion {
 
 /** The question that is open, as it stands in the file. The harmless button of a card is the last one. */
 type Open =
-  | { id: string; kind: "card"; answersAt?: number; answersWith?: number; title: string; message: string; buttons: { label: string; phone: boolean }[] }
+  | { id: string; kind: "card"; aside?: boolean; answersAt?: number; answersWith?: number; title: string; message: string; buttons: { label: string; phone: boolean }[] }
   | { id: string; kind: "local" }
   | { id: string; kind: "form"; aside: boolean; answersAt?: number; questions: OpenQuestion[] };
 
@@ -337,7 +338,7 @@ export class AskFile {
       const { title, message, choices } = ask.about;
       const may = this.#mayPress(ask.about);
       const presses = ask.answersWith === undefined ? {} : { answersWith: ask.answersWith };
-      return { id, kind: "card", ...ends, ...presses, title, message, buttons: choices.map(({ label }, at) => ({ label, phone: may[at]! })) };
+      return { id, kind: "card", ...(ask.aside === undefined ? {} : { aside: ask.aside }), ...ends, ...presses, title, message, buttons: choices.map(({ label }, at) => ({ label, phone: may[at]! })) };
     }
     const questions = ask.about.map((asked) => ({
       id: this.#questionId(asked),
