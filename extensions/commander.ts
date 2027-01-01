@@ -3,37 +3,32 @@
 
 import { homedir } from "node:os";
 import { existsSync } from "node:fs";
-import { basename, dirname, join } from "node:path";
+import { basename, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { ASK_WAIT, WAITS, type Matter, type Named, OpenQuestions, StillOpen, askChoice, askYesNo } from "../src/ask.ts";
+import { ASK_WAIT, WAITS, type Matter, type Named, StillOpen, askChoice, askYesNo } from "../src/ask.ts";
 import { keepCache, prepareRequests } from "../src/cache.ts";
 import { holdsSpace } from "../src/claim.ts";
 import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, usualAgentDir } from "../src/conversation.ts";
-import { Delivery, NEWS_TYPE, Undelivered } from "../src/delivery.ts";
+import { NEWS_TYPE, Undelivered } from "../src/delivery.ts";
 import { type AgentFacts, Crew, type PlanMode, checksPlan, onlyReads } from "../src/crew.ts";
 import { FollowUp, MAX_WAKE_MINUTES, MAX_WAKE_STREAK, MIN_WAKE_MINUTES, formatTime } from "../src/followup.ts";
-import { Reminders } from "../src/reminders.ts";
 import { overlap, within } from "../src/guard.ts";
 import { CRASHED_VAR, RENEWED_VAR, STOP_ALL, STOP_RUN, takeOver } from "../src/launch.ts";
 import {
-  type Holder, type KnownLock, type Looker, NO_LOCK, type ReleaseNames, Taken, addLock, circleOf, claim, describeHolder, holdersOf, isNamed,
-  knownLocks, noteRoot, ownLocks, projectLock, projectOf, readLocks, releaseLock, releaseNames, releaseOf, showLocks, takenFrom, waitersFor,
+  type Holder, type KnownLock, type Looker, NO_LOCK, Taken, addLock, circleOf, claim, describeHolder, holdersOf, isNamed, knownLocks,
+  noteRoot, ownLocks, projectLock, projectOf, readLocks, releaseLock, releaseNames, releaseOf, showLocks, takenFrom, waitersFor,
 } from "../src/locks.ts";
 import { type Near, around, nameSpace } from "../src/neighbors.ts";
-import { ANY, type Allowed, grantText } from "../src/grants.ts";
-import { HandedOn, installedPlugins, judgePlugin, listCall, pluginOf } from "../src/plugins.ts";
 import { findModel, failureOf, keepGoing } from "../src/recovery.ts";
-import { purpose, purposeIn } from "../src/purpose.ts";
+import { purpose } from "../src/purpose.ts";
 import { cutOff } from "../src/resume.ts";
 import { ASK_PARAMETERS, ASK_USER, checkQuestions } from "../src/questions.ts";
-import { ALWAYS, NO, NOT_READ, SESSION, type VERBS, YES, changeButtons, isAlone } from "../src/unattended.ts";
+import { NOT_READ, type VERBS, changeButtons, isAlone } from "../src/unattended.ts";
 import { isAntigravity } from "../src/antigravity.ts";
-import { PRESET_VAR, chosenPreset } from "../src/preset.ts";
 import {
-  ALL_ROUNDS, type Choice, ROLES, type Role, type Settings, isModelName, modelsSet, orderFor, readSettings, settingsFile, settingsText,
-  troubleOf, WRITING, writeSettings,
+  ALL_ROUNDS, type Choice, ROLES, type Role, isModelName, modelsSet, orderFor, readSettings, settingsText, troubleOf, WRITING,
 } from "../src/roles.ts";
 import { type Landing, compare, sameLanding } from "../src/land.ts";
 import { type SpaceScope, openScope } from "../src/scope.ts";
@@ -48,38 +43,14 @@ import {
   nextUp, NOTE, remind, remindGoal, remindQuestions, remindThreads, RENEWED, REUSE, type Shared, type Standing, STOPPED, tell, wakeText,
   WENT_BACK,
 } from "../src/commander/texts.ts";
+import { type Ask, FAILURES, makeContext, type Parts, type Untold } from "../src/commander/context.ts";
+import { guardTools } from "../src/commander/permissions.ts";
 
 // The tests read them here.
 export { FOCUS_REMINDER, describe, listed, remindGoal, remindQuestions, tell } from "../src/commander/texts.ts";
 
-/** Asks the user a yes-or-no question that begins with what it is for. */
-type Ask = (kind: Named, question: string) => Promise<boolean>;
-
 /** The message of a commit that the user chose in a question. Nobody read the changes, so it claims nothing about them. */
 const SAVE_MESSAGE = "chore: save uncommitted changes";
-
-/** What every tool works with. */
-interface Parts {
-  /** The space. */
-  scope: SpaceScope;
-  /** Its agents. */
-  crew: Crew;
-  /** The worktrees the commander made for it. */
-  trees: Worktrees;
-  /** The persisted one-shot wake-ups of this space. */
-  followup: FollowUp;
-  /** Its threads: the goals that stand side by side. */
-  threads: Threads;
-  /** The notes that did not reach the conversation yet. */
-  undelivered: Undelivered;
-}
-
-/** Every tool the commander has. Adding one that changes anything means updating the tool table in docs/design.md. */
-const TOOLS = new Set([
-  ...["space_status", "project_facts", "agent_start", "agent_send", "agent_reopen", "agent_answer", "agent_stop", "agent_read", "task_report"],
-  ...["worktree_add", "worktree_remove", "branch_add", "branch_switch", "review_skip", "pane_read"],
-  ...["git_commit", "git_push", "git_pull", "tag_add", "branch_land", ASK_USER, "wake_after", "goal_status"],
-]);
 
 /** The longest text about what a lock protects, in characters. Every commander of the project reads it. */
 const LONGEST_PROTECTS = 200;
@@ -103,9 +74,6 @@ function messageOf(message: string): string {
   return text;
 }
 
-/** The longest call of a plugin's tool that is put to the user; a longer one could hide its end. */
-const LONGEST_CALL = 4_000;
-
 /** How often the logs of the agents are looked at, in milliseconds. This reads small local files and calls no model. */
 const LOOK_EVERY = 1_000;
 
@@ -123,23 +91,6 @@ const ANSWER_LIMIT = 10_000;
 
 /** Marks the message that says that the user stopped all work. */
 const STOPPED_TYPE = "commander-stopped";
-
-/** An answer that came after its call had ended and that the model was not told of yet. */
-interface Untold {
-  /** The call that asked, as in `Matter`. */
-  call: string;
-  /** Whether it is a yes. */
-  yes: boolean;
-  /** What the model is to be told. */
-  said: string;
-  /** Tells whether its thread is over or parked, so that nobody needs it. */
-  over: () => boolean;
-  /** Takes away the note that it could be lost. */
-  drop: () => void;
-}
-
-/** How the calls begin that stand for the question after too many failures. All tools that set an agent to work share it. */
-const FAILURES = "failures ";
 
 /** The time limit that counts while the settings cannot be read. */
 const LATE_WITHOUT_SETTINGS = { minutes: 30 };
@@ -214,49 +165,29 @@ function wasStopped(branch: readonly unknown[]): boolean {
 export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
   prepareRequests(pi);
   keepCache(pi);
-  /** The space and its agents, once the claim was checked; every tool waits for it. */
-  let opened: Promise<Parts> | undefined;
-  /** What the releases are called in the calls of this commander; nothing before they were looked up. Never saved, see {@link ReleaseNames}. */
-  let releases: ReleaseNames | undefined;
-  /** How many calls wait until a taking over is decided. They say themselves what came of it, so the watch must not say it before them. */
-  let deciding = 0;
+
+  const context = makeContext(pi, askWait);
+  guardTools(context);
+  const { read, hidden, delivery, reminders, questions, file, settingsNow } = context;
   /** The circle that each thread was told of last. Only in memory: whether one was told at all stands with the thread. */
   const circles = new Map<string, string>();
   /** Looks for news while the session is open. */
   let timer: NodeJS.Timeout | undefined;
-  /** When the user last decided something, in milliseconds. Failures before that do not count towards the limit any more. */
-  let userSpoke = Date.now();
-  /** The questions of agents that the model was shown, as `task:number`. It can allow no other one. */
-  const read = new Set<string>();
   /** For each agent whose pane the user typed into, up to when the user agreed that the commander goes on, see `typedAt` of the crew. */
   const goesOn = new Map<string, number>();
   /** The sessions of the user that the backend named and that may be read, by file. Only in memory: a new commander asks again. */
   const shown = new Set<string>();
   /** The sessions the user picked for panes whose backend cannot name them, by terminal, with the times the files had at the last read. */
   const picked = new Map<string, { path: string; changed: number; newest: number }>();
-  /** The panes the user said no to. They are not asked about again until the user writes to the commander. */
-  const hidden = new Set<string>();
   /** The last mistake in the settings that was shown, so that it is not shown every second. */
   let mistake = "";
   /** The last thing that kept the watch from looking, so that it is shown once as well. */
   let trouble = "";
-  /** How many messages about agents started a turn or were to go along with one. */
-  let woke = 0;
-  /** The messages about agents that pi was given and did not write into the conversation yet. */
-  const delivery = new Delivery();
-  /** What the model was told and did not deal with yet. */
-  const reminders = new Reminders();
-  /** The questions that do not hold up the work, and what the user agreed to there. */
-  const questions = new OpenQuestions(askWait);
-  /** The answers that wait until the model is at rest, the oldest first. */
-  let untold: Untold[] = [];
-  /** How often the user stopped the work or left the conversation. An answer from before that is told to nobody. */
-  let stops = 0;
 
   /** Forgets answers that the model was not told of, with their notes; tells whether there were any. */
   const forgetAnswers = (fits: (each: Untold) => boolean): boolean => {
-    const gone = untold.filter(fits);
-    untold = untold.filter((each) => !gone.includes(each));
+    const gone = context.untold.filter(fits);
+    context.untold = context.untold.filter((each) => !gone.includes(each));
     for (const { drop } of gone) drop();
     return gone.length > 0;
   };
@@ -269,11 +200,6 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
   };
   /** The tasks of other commanders beside which the user let this one work, by `Neighbor.key`. Only in memory: a new one asks again. */
   const beside = new Set<string>();
-
-  /** The file with the settings of the user. */
-  const file = settingsFile(process.env);
-  /** Reads the settings with the preset that the user chose for this space. */
-  const settingsNow = (): Settings => readSettings(file, chosenPreset(process.env[PRESET_VAR]));
   /** Whether the user was told that the preset of this space is gone. */
   let toldLost = false;
   /** Whether the user was told that wake-ups wait for a message, so that it is said once. */
@@ -445,7 +371,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       const found = crew.failedRounds(time, about, [...threads.open, ...threads.parked].map(({ id }) => id));
       return { ...found, many: found.work >= rounds || found.all >= rounds * ALL_ROUNDS };
     };
-    const { work, task, all, many } = since(userSpoke);
+    const { work, task, all, many } = since(context.userSpoke);
     if (!many) {
       // Whatever was asked about this is settled.
       for (const which of ["", about ?? ""]) useUp(`${FAILURES}${which}`);
@@ -456,7 +382,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     if (agreed !== undefined) {
       // It is for this call, whatever comes of it, as a yes that comes at once.
       useUp(call);
-      if (agreed >= userSpoke && !since(agreed).many) return () => void (userSpoke = Math.max(userSpoke, agreed));
+      if (agreed >= context.userSpoke && !since(agreed).many) return () => void (context.userSpoke = Math.max(context.userSpoke, agreed));
       // The user has written since, or there were as many again. That yes was about others.
     }
     const failed = work < rounds ? `${all} results about different work are failures` : `${work} results in a row about the work of ${task} are failures`;
@@ -465,7 +391,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     // This call goes on with it at once. When it fails, the user is asked again.
     useUp(call);
     const at = Date.now();
-    return () => void (userSpoke = Math.max(userSpoke, at));
+    return () => void (context.userSpoke = Math.max(context.userSpoke, at));
   };
 
   /**
@@ -543,13 +469,13 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
   };
 
   /** Writes locks as a call of this commander names them. */
-  const lockText = (locks: string[]): string => showLocks(locks, releases);
+  const lockText = (locks: string[]): string => showLocks(locks, context.releases);
 
   /** Writes the locks of a thread as a call of this commander names them. */
-  const heldText = (thread: Pick<Thread, "locks">): string => locksOf(thread, releases);
+  const heldText = (thread: Pick<Thread, "locks">): string => locksOf(thread, context.releases);
 
   /** Says who holds a lock, with the name that a call of this commander uses. */
-  const holderText = (holder: Holder): string => describeHolder(holder, releases);
+  const holderText = (holder: Holder): string => describeHolder(holder, context.releases);
 
   /**
    * Looks up what the releases are called for this commander: its submodules can change at any time.
@@ -564,7 +490,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       const data = (await scope.repository(folder))?.data;
       if (data) inside.push({ path, data });
     }
-    releases = releaseNames((await scope.repository(home))?.data, inside);
+    context.releases = releaseNames((await scope.repository(home))?.data, inside);
   };
 
   /** Tells the commander what an agent has to itself now. */
@@ -664,7 +590,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       const left = holders.every(({ claim }) => claim?.left);
       // An open thread behind a parked one is not left behind, so nobody can take its lock over. But it does not go on by itself either.
       const stalled = !left && holders.every(({ claim }) => claim?.left || claim?.behind);
-      const circle = circleOf(looker, releases);
+      const circle = circleOf(looker, context.releases);
       const now = [...(left ? (["left"] as const) : []), ...(stalled ? (["stalled"] as const) : []), ...(circle ? (["circle"] as const) : [])];
       if (now.join() !== told.join()) threads.wait(thread.id, locks, now);
       // Once one circle is open another one can be left, and that is news.
@@ -806,14 +732,14 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
    */
   // TEST:thread-locks.test.ts[taking over, a taking over that stands still]
   const decided = async (scope: SpaceScope): Promise<BeingTaken[]> => {
-    deciding++;
+    context.deciding++;
     try {
       for (const end = Date.now() + DECIDED_WITHIN; ; await wait(DECIDED_LOOK)) {
         const left = undecidedLocks(scope);
         if (!left.length || Date.now() >= end) return left;
       }
     } finally {
-      deciding--;
+      context.deciding--;
     }
   };
 
@@ -1162,7 +1088,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     const again = `call ${named} again`;
     const [only, ...more] = threads.open;
     const thread = matter.thread ?? (more.length ? undefined : only?.id);
-    const round = stops;
+    const round = context.stops;
     /** Stands in a file as long as an answer could still be lost together with this program. */
     const lost = `A question to the user was closed together with dgrm, and with it an answer that may have come: ${goal}? When that is still wanted, ${again} ${same}, and the user is asked anew.`;
     return questions.ask(ctx, kind, question, {
@@ -1179,12 +1105,12 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       dropped: () => undelivered.drop(lost),
       answered: (yes) => {
         // Everything was stopped at the same moment.
-        if (round !== stops) return undelivered.drop(lost);
+        if (round !== context.stops) return undelivered.drop(lost);
         const said = yes
           ? `The question whether to ${goal} was answered with yes. Nothing is done yet: ${again} ${same}. It checks everything once more, and when something changed since, the user is asked again.`
           : `The user said no to this: ${goal}. Nothing was done. Do not ask the same again by yourself; ask how to go on, or go on with other work.`;
         const over = () => matter.bound === true && threads.find(matter.thread!)?.state !== "open";
-        untold.push({ call: matter.call, yes, said, over, drop: () => undelivered.drop(lost) });
+        context.untold.push({ call: matter.call, yes, said, over, drop: () => undelivered.drop(lost) });
         tellAnswers(ctx);
       },
     });
@@ -1199,9 +1125,9 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
    */
   // TEST:open-questions.test.ts[busy], git.test.ts[busy]
   const tellAnswers = (ctx: ExtensionContext): boolean => {
-    if (!untold.length || !ctx.isIdle()) return false;
+    if (!context.untold.length || !ctx.isIdle()) return false;
     forgetAnswers(({ over }) => over());
-    const told = untold.splice(0);
+    const told = context.untold.splice(0);
     if (!told.length) return false;
     reminders.busy();
     bring(ctx, true, `${NOTE}${told.map(({ said }) => said).join("\n\n")}`, () => {
@@ -1221,7 +1147,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       extension: at("./worker.ts"),
       prompts: at("../prompts"),
       env: process.env,
-      releases: () => releases,
+      releases: () => context.releases,
     });
     const followup = new FollowUp(process.env, scope.key);
     const threads = new Threads(process.env, scope.key);
@@ -1235,10 +1161,10 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
   /** Gives the space and its agents. A try that failed is forgotten, so that the next call tries again. */
   // TEST:extension.test.ts[opened later]
   const parts = (): Promise<Parts> => {
-    if (opened) return opened;
-    const opening = (opened = open());
+    if (context.opened) return context.opened;
+    const opening = (context.opened = open());
     opening.catch(() => {
-      if (opened === opening) opened = undefined;
+      if (context.opened === opening) context.opened = undefined;
     });
     return opening;
   };
@@ -1323,7 +1249,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
   const lockNews = (parts: Parts, ctx: ExtensionContext, wake: boolean): string => {
     const busy = wake && !ctx.isIdle();
     const catchUp = waitsAside && !busy;
-    if (deciding || (!catchUp && Date.now() - locksLooked < LOCKS_EVERY)) return "";
+    if (context.deciding || (!catchUp && Date.now() - locksLooked < LOCKS_EVERY)) return "";
     locksLooked = Date.now();
     waitsAside = busy;
     parts.threads.forgetOver();
@@ -1351,7 +1277,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
   const bring = (ctx: ExtensionContext, wake: boolean, content: string, done: () => void, details?: object): void => {
     const message = { customType: NEWS_TYPE, content, display: true, ...(details ? { details } : {}) };
     if (wake) {
-      woke++;
+      context.woke++;
       delivery.sent(content, done, details);
       pi.sendMessage(message, { triggerTurn: true, deliverAs: "followUp" });
       return;
@@ -1524,7 +1450,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
 
   pi.on("session_start", async (event, ctx) => {
     clearInterval(timer);
-    passing = { commands: [], folders: [], programs: [] };
+    context.passing = { commands: [], folders: [], programs: [] };
     const branch = ctx.sessionManager?.getBranch?.() ?? [];
     reminders.begin(hasOpenForm(branch), wasStopped(branch));
     /** The name of the space, once it was looked at for the first time. */
@@ -1563,7 +1489,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
           if (event.reason === "new" || event.reason === "resume") parkAll(all, ctx);
           if (threads.lost && !toldBroken) ctx.ui.notify(`Some goals could not be read and are missing. Tell the commander what is still to do. The file: ${threads.lost}`, "warning");
           toldBroken = true;
-          if (!releases) await nameReleases(scope, ctx.cwd);
+          if (!context.releases) await nameReleases(scope, ctx.cwd);
           for (const { text } of undecidedLocks(scope)) ctx.ui.notify(text, "warning");
           // News that came while the older version closed may stand in the conversation without an answer.
           ending ??= { last: renewed ? ctx.sessionManager.getBranch().findLast(({ type }) => type === "message" || type === "custom_message") : undefined };
@@ -1579,7 +1505,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
           look(found, all, ctx, renewed);
           if (last?.type === "custom_message" && (last.details as { wake?: boolean } | undefined)?.wake) {
             pi.sendMessage({ customType: "commander-renewed", content: RENEWED, display: false }, { triggerTurn: true, deliverAs: "followUp" });
-          } else if (crashed && renewed && !woke && !reminders.formOpen && (cutOff(last) || reminders.any || goalsLeft(all).length)) {
+          } else if (crashed && renewed && !context.woke && !reminders.formOpen && (cutOff(last) || reminders.any || goalsLeft(all).length)) {
             // TEST:extension.test.ts[crashed]
             pi.sendMessage({ customType: "commander-renewed", content: GO_ON, display: false }, { triggerTurn: true, deliverAs: "followUp" });
           }
@@ -1592,7 +1518,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
         }
         trouble = "";
       } catch (error) {
-        if (!opened) notBefore = Date.now() + OPEN_AGAIN_AFTER;
+        if (!context.opened) notBefore = Date.now() + OPEN_AGAIN_AFTER;
         const { message } = error as Error;
         if (trouble !== message) ctx.ui.notify(`Commander: ${(trouble = message)}`, "error");
       } finally {
@@ -1612,7 +1538,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     description: "Interrupts the commander and all of its agents",
     handler: async (args, ctx) => {
       // Before the run ends, or its end would tell the model of them and start it again.
-      stops++;
+      context.stops++;
       forgetAnswers(() => true);
       const unused = questions.clear();
       if (args.trim() === STOP_RUN) {
@@ -1643,10 +1569,10 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     // Another conversation knows nothing of them. When the program closes, its next start tells that they are gone.
     const closes = event.reason === "quit" || event.reason === "reload";
     if (!closes) {
-      stops++;
+      context.stops++;
       forgetAnswers(() => true);
     }
-    untold = [];
+    context.untold = [];
     questions.clear(closes);
   });
 
@@ -1655,14 +1581,14 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     reminders.wrote();
     // Answers that the window sent without the user do not say that the user looked at anything.
     if (isAlone(event.text)) return;
-    userSpoke = Date.now();
+    context.userSpoke = Date.now();
     hidden.clear();
     // The failures before this do not count any more, so nobody has to decide about them.
     const untoldYes = forgetAnswers(({ call, yes }) => yes && call.startsWith(FAILURES));
     if (questions.doneAll(FAILURES) || untoldYes) pi.sendMessage({ customType: "commander-question-over", content: GOES_ON, display: false }, { triggerTurn: false });
-    if (opened) {
+    if (context.opened) {
       try {
-        const { followup } = await opened;
+        const { followup } = await context.opened;
         if (followup.held().length) answering = Date.now();
         followup.resetStreak();
       } catch {
@@ -1705,10 +1631,10 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
     }
 
     // One-shot check for an active multi-step goal left idle with no working agent, open form, or scheduled wake-up.
-    if (!reminders.goalDue || !opened) return;
+    if (!reminders.goalDue || !context.opened) return;
     let current: Parts;
     try {
-      current = await opened;
+      current = await context.opened;
     } catch {
       return;
     }
@@ -1726,85 +1652,6 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       // The mistake is shown by `look`; the present model can still be tried again.
       return [];
     }
-  });
-
-  // The second lock behind the flags -nbt and --no-mcp: whatever tool finds its way into this pi, only ours may run, and those of the
-  // plugins that the user switched on for the commander. Of these the user allows every call that was not tried with our rules.
-  // TEST:extension.test.ts[plugins]
-  const plugins = installedPlugins(process.env);
-  /** What the user allowed for this session only. It is kept nowhere else, so it ends with this pi. */
-  let passing: { commands: string[]; folders: string[]; programs: string[] } = { commands: [], folders: [], programs: [] };
-  /** What the user allowed, for good and for now. The settings are read every time, so that taking it back counts at once. */
-  const allowedNow = (): Allowed => {
-    let lasting: Allowed = { tools: {}, commands: [], folders: [] };
-    try {
-      lasting = readSettings(file).allowed;
-    } catch {
-      // With a mistake in the settings the user is asked; `look` shows the mistake.
-    }
-    const { commands, folders, programs } = passing;
-    return { tools: lasting.tools, commands: [...lasting.commands, ...commands], folders: [...lasting.folders, ...folders], programs };
-  };
-  /** The calls of the gateway to MCP servers that were allowed. */
-  const handedOn = new HandedOn();
-  pi.on("tool_execution_end", async (event) => handedOn.over(event.toolCallId));
-  pi.on("tool_call", async (event, ctx) => {
-    const { toolName: name } = event;
-    const plugin = pluginOf(plugins, pi.getAllTools().find((each) => each.name === name)?.sourceInfo.path);
-    const block = (reason: string) => ({ block: true, reason });
-    if (!plugin) return TOOLS.has(name) ? undefined : block("The commander has no such tool. It directs agents only.");
-    const input = event.input as Record<string, unknown>;
-    // The commander has no files of its own to write, like a planner without a plan.
-    const state = dirname(tasksPlace(process.env, "any"));
-    const work = { role: "planner", folder: ctx.cwd, state, pi: process.env.PI_CODING_AGENT_DIR, allowed: allowedNow() } as const;
-    const verdict = judgePlugin(plugin, name, input, work);
-    /** Lets the call run, whoever allowed it. */
-    const run = () => handedOn.allow(plugin, event.toolCallId, name, input);
-    if (!verdict) return run();
-    if ("refuse" in verdict) return block(`Refused: ${verdict.refuse} Do not work around this.`);
-    if (handedOn.covers(plugin, event.parentToolCallId, name, input)) return undefined;
-    const { always, session } = verdict;
-    const grants = always ?? session;
-    if (JSON.stringify(input).length > LONGEST_CALL) return block("Refused: the call is too long to be judged by the user. Make it shorter.");
-    const subject = { kind: "plugin", title: `${plugin.name}: ${name}` } as const;
-    const all = [verdict.ask, ...(verdict.also ?? [])];
-    // The call itself stands below, so a long list of reasons would only push it out of sight.
-    const reasons = all.length > 6 ? [...all.slice(0, 5), `And ${all.length - 5} more like these.`] : all;
-    const about = purposeIn(ctx.sessionManager?.getBranch() ?? [], "the commander");
-    const question = `${about && `${about}\n\n`}${reasons.join("\n")}${reasons.length > 1 ? "\n" : " "}May the commander call it with this?`;
-    const no = block("The user did not allow this call. Do not try it another way.");
-    // Without this line the user would look for the button that other questions have.
-    const each = `There is no "${ALWAYS}" here: a call like this can do something else the next time.`;
-    if (!grants) {
-      const onceText = `${question}\n${each}\n\n${listCall(input)}`;
-      return (await askYesNo(ctx, subject, onceText)) ? run() : no;
-    }
-    const list = grants.map((grant) => `- ${grantText(grant)}`).join("\n");
-    const any = list.includes(ANY) ? `\n${ANY} is any path, number or variable. Every other word has to be the same.` : "";
-    const button = always ? ALWAYS : SESSION;
-    const lasts = always
-      ? `"${ALWAYS}" lets every commander on this computer do this from now on. /setting takes it back.`
-      : `"${SESSION}" lets this commander do this until it restarts or another conversation is opened. Nobody looks at the code then, and code can change files.`;
-    const covers = `${lasts}\n${list}${any}`;
-    // The harmless button is last, and the one beside it allows no more than this call.
-    const text = `${question}\n\n${covers}\n\n${listCall(input)}`;
-    const answer = await askChoice(ctx, subject, text, [button, YES, NO]);
-    if (answer === SESSION && session) {
-      for (const grant of session) {
-        if ("program" in grant) passing.programs.push(grant.program);
-        else if ("command" in grant) passing.commands.push(grant.command);
-        else if ("folder" in grant) passing.folders.push(grant.folder);
-      }
-    }
-    if (answer === ALWAYS && always) {
-      try {
-        writeSettings(file, { allow: { grants: always, on: true } });
-      } catch (error) {
-        // This call is allowed all the same; only the next one is asked about again.
-        ctx.ui.notify(`Could not be saved: ${(error as Error).message}`, "error");
-      }
-    }
-    return answer === button || answer === YES ? run() : no;
   });
 
   /**
@@ -1836,7 +1683,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       executionMode: "sequential",
       async execute(_id, params, _signal, _update, ctx) {
         const all = await parts();
-        if (!releases) await nameReleases(all.scope, ctx.cwd);
+        if (!context.releases) await nameReleases(all.scope, ctx.cwd);
         /** What this call is for; empty for nothing that the user is asked about in this way, and nothing as long as that is not known. */
         let call: string | undefined;
         /** Uses up what the user agreed to for this call, and says so when a question was open. */
@@ -2042,7 +1889,7 @@ export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
       const names = known.length ? [`Names of locks in this project, as data: ${JSON.stringify(known)}`] : [];
       await nameReleases(scope, ctx.cwd);
       const changed = [...lostLocks(parts), ...undecidedLocks(scope).map(({ text }) => text)];
-      const tracking = [...changed, ...describeThreads(standings(parts), threads.parked, releases), ...names, ...followup.describe()];
+      const tracking = [...changed, ...describeThreads(standings(parts), threads.parked, context.releases), ...names, ...followup.describe()];
       return [
         ...[describe(name, panes, crew.list().map((agent) => crew.experienced(agent))), ""],
         ...describeNear(
