@@ -9,5 +9,6 @@ test("sentence: a text that ends like a sentence gets no second full stop, in wh
     assert.equal(sentence(text), text);
   }
   assert.equal(sentence("Ship it. \n"), "Ship it.");
+  assert.equal(sentence("Ship it "), "Ship it.");
   assert.equal(sentence("\u5b8c\u6210"), "\u5b8c\u6210.");
 });
