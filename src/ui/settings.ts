@@ -124,12 +124,13 @@ const WAITING_TEXTS: Record<Waiting, { name: string; about: string }> = {
     name: "Confirmations: agree",
     about:
       'The answer is the one that lets the work go on: "Yes", but never "Always allow" or "Allow this session". It counts for every question of the program: a push, which ' +
-      "nobody can take back, a commit, a call of a plugin, or going on with an agent after you typed into its pane, and also whether the work goes on after failed reports, " +
-      "a landing that no debugger passed exactly as it is, taking over a lock, and what you begin yourself, such as /new. Changes that are not " +
+      "nobody can take back, a commit, a call of a plugin, or going on with an agent after you typed into its pane, and also " +
+      "a landing that no debugger passed exactly as it is, and taking over a lock. Whether the work goes on after failed reports is agreed to only once: the next time " +
+      "it waits for you, until you have answered, written or stopped something yourself. What you begin yourself, such as /new, always waits for you. Changes that are not " +
       "committed are left as they are. When you are asked which conversation may be read, it is the newest. A question " +
       "that you put aside waits for you, and what is refused without asking you stays refused. " +
       'With "at once" a question is not shown at all, so nobody can stop a push any more; the conversation still says what was agreed to. Only ' +
-      "failed reports, a landing that no debugger passed, taking over a lock and what you begin yourself are shown then, for a minute.",
+      "failed reports, a landing that no debugger passed and taking over a lock are shown then, for a minute.",
   },
   form: {
     name: "Questions in the form: take the advice",

@@ -1,6 +1,8 @@
 // The buttons of the questions, and what happens to a question when the user is not there: which button lets the work go on, and how long
 // the window waits before it takes it. The user switches this on in the settings; without that every question waits for as long as it takes.
 
+import { existsSync, mkdirSync, rmSync, writeFileSync } from "node:fs";
+import { dirname, join } from "node:path";
 import type { Declared } from "./ask.ts";
 
 /** The button that agrees to a question. */
@@ -53,7 +55,7 @@ export interface Wait {
  * Tells how long a confirmation waits before it is agreed to. Only "at once" is changed, and only for what nobody may agree to unseen.
  *
  * @param wait - what the user set for the confirmations
- * @param shown - whether the question has to be shown: one of `alwaysShown`, and what the user began in the window itself
+ * @param shown - whether the question has to be shown: one of `alwaysShown`
  * @returns the same, with a minute in place of "at once" for such a question
  */
 // TEST:unattended.test.ts[shown]
@@ -114,6 +116,60 @@ export const aloneText = (seconds: number): string =>
  */
 // TEST:extension.test.ts[failures]
 export const isAlone = (text: unknown): boolean => typeof text === "string" && text.startsWith(ALONE);
+
+/**
+ * Keeps in mind that the work went on after failures without the user, so that this happens only once until they have done something
+ * (owner's decision of 2027-01-01). It is kept in a file as well: a commander that crashed and came back has not heard from the user.
+ */
+// TEST:unattended.test.ts[once]
+export class Once {
+  readonly #file?: string;
+  /** Whether it was used up. */
+  #used: boolean;
+  /** The questions that came while it was used up. They wait until they are answered, also when the user does something else meanwhile. */
+  readonly #waiting = new WeakSet<object>();
+
+  /** @param tasks - the folder with the tasks of the space; without one it is kept only as long as the window runs */
+  constructor(tasks?: string) {
+    this.#file = tasks === undefined ? undefined : join(tasks, "went-on-alone");
+    this.#used = this.#file !== undefined && existsSync(this.#file);
+  }
+
+  /**
+   * Tells whether a question has to wait for the user. Once it had to, it does so for good.
+   *
+   * @param question - a question that is agreed to only once
+   */
+  waits(question: object): boolean {
+    if (this.#used) this.#waiting.add(question);
+    return this.#waiting.has(question);
+  }
+
+  /** Such a question was agreed to without the user. */
+  use(): void {
+    this.#used = true;
+    this.#keep((file) => {
+      mkdirSync(dirname(file), { recursive: true, mode: 0o700 });
+      writeFileSync(file, "", { mode: 0o600 });
+    });
+  }
+
+  /** The user did something themselves, so it counts anew. */
+  renew(): void {
+    if (!this.#used) return;
+    this.#used = false;
+    this.#keep((file) => rmSync(file, { force: true }));
+  }
+
+  /** Changes the file. When that fails, the window still knows it for as long as it runs. */
+  #keep(change: (file: string) => void): void {
+    try {
+      if (this.#file !== undefined) change(this.#file);
+    } catch {
+      // The folder cannot be written. The commander needs it, too, and says so.
+    }
+  }
+}
 
 /** Counts down for one question at a time. */
 // TEST:unattended.test.ts[countdown]

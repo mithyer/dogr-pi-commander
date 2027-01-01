@@ -325,10 +325,16 @@ export function landingTool(context: Context, messages: Messages, locking: Locki
       try {
         const now = (await survey(parts, mine(thread.id), named, ctx.cwd)).find((piece) => piece.folder === folder);
         if (now?.reason) throw new Error(now.reason);
-        // Somebody who is done there by now is in nobody's way.
-        const there = (await others()).who;
-        const more = there.length > who.length || there.some((each) => !who.includes(each));
-        if (!now?.landing || !sameLanding(found, now.landing) || more || (passed && !isPassed(parts, thread.id, found))) {
+        // Somebody who is done there by now is in nobody's way. Agents of other spaces are known only by their folder, so each one that the
+        // question showed stands for one of them.
+        const shown = [...who];
+        const more = (await others()).who.some((each) => {
+          const at = shown.indexOf(each);
+          if (at >= 0) shown.splice(at, 1);
+          return at < 0;
+        });
+        // The words about the check are what the user decided by, also when nobody had passed it.
+        if (!now?.landing || !sameLanding(found, now.landing) || more || (await checkText(parts, thread.id, found)) !== check) {
           return "Not landed: a branch, or who works there, changed while the user was asked, or its check did. Call this again, so that the user sees how it is now.";
         }
         // Once more: looking at the branches took a while, and after the base has moved it is too late to refuse.

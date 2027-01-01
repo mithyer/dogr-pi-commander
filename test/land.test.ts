@@ -9,7 +9,7 @@ import { Undelivered } from "../src/delivery.ts";
 import { snapshot } from "../src/snapshot.ts";
 import type { Report } from "../src/tasks.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
-import { repository, submodule, until } from "./fixture.ts";
+import { pane, repository, submodule, until } from "./fixture.ts";
 import { inSpace } from "./space.ts";
 
 /** The reason that goes with each call. */
@@ -692,4 +692,53 @@ test("later, gone: with its thread the question goes, and a call that names none
   assert.equal(at(folder, "main"), first);
   assert.match(await land("t1"), /^Landed: main/);
   assert.deepEqual([asked.length, at(folder, "main")], [2, tip]);
+});
+
+test("while the question stands: a rejection that arrives while the question is open stops a landing that had not passed either", async (t) => {
+  const { folder, goal, land, inTree, ran, start, rests, ctx } = await landing(t);
+  await goal("one");
+  const tree = await inTree("t1", "feat/one", "c1");
+  commit(tree, "one.txt");
+  await start("debugger", "report", { checks: "c1" });
+  await rests("d1");
+  ran("d1", tree, [], "done");
+  // Another commit arrives after the check, so the question shows an earlier pass and not a current one.
+  commit(tree, "two.txt");
+  const first = at(folder, "main");
+  const { confirm } = ctx.ui;
+  ctx.ui.confirm = async (...words) => (ran("d1", tree, [], "rejected"), confirm(...words));
+  try {
+    assert.match(await land(), /^Not landed: a branch[^]*or its check did/);
+  } finally {
+    ctx.ui.confirm = confirm;
+  }
+  assert.equal(at(folder, "main"), first);
+});
+
+test("while the question stands: a second user agent in another space is not hidden by one that left this space", async (t) => {
+  const { folder, goal, land, inTree, ctx, r } = await landing(t);
+  await goal("one");
+  const tree = await inTree("t1", "feat/one", "c1");
+  commit(tree, "one.txt");
+  const first = at(folder, "main");
+  const file = join(r.dir, "world.json");
+  /** Puts one working user pane of this space and `other` working user panes of another space into the target folder. */
+  const setPanes = (here: boolean, other: number) => {
+    const picture = JSON.parse(readFileSync(file, "utf8"));
+    picture.machines[1].workspaces[0].tabs[0].panes[1].foreground.cwd = here ? folder : "/work/app";
+    picture.machines[1].workspaces[1].tabs[0].panes = Array.from({ length: other }, (_, i) =>
+      pane(`t${4 + i}`, { cwd: folder, foreground: { name: "zsh", cwd: folder }, activity: { state: "working", failed: false } }),
+    );
+    writeFileSync(file, JSON.stringify(picture));
+  };
+  setPanes(true, 1);
+  const { confirm } = ctx.ui;
+  // The pane in this space leaves while a second pane in another space starts working in the target folder.
+  ctx.ui.confirm = async (...words) => (setPanes(false, 2), confirm(...words));
+  try {
+    assert.match(await land(), /^Not landed: a branch, or who works there, changed/);
+  } finally {
+    ctx.ui.confirm = confirm;
+  }
+  assert.equal(at(folder, "main"), first);
 });

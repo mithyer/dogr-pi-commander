@@ -349,24 +349,62 @@ for (const seconds of [0, 1]) {
   });
 }
 
-test("unattended: what the user begins in the window is done after the time, and with at once it is shown for a minute", async (t) => {
+for (const seconds of [0, 1]) {
+  test(`unattended: what the user begins in the window waits for the user, after ${seconds} s`, async (t) => {
+    const { terminal, told, write, settings, phone } = open(t);
+    attend(settings, { confirmations: { on: true, seconds } });
+    await until(() => told().length > 1, "pi listens");
+    write("work");
+    await until(() => terminal.text.includes("Stop (Esc)"), "it works");
+    write("/new");
+    await until(() => terminal.text.includes("Start a new conversation?"), "the window asks");
+    await sleep(2_500);
+    assert.equal(ofType(told, "new_session").length, 0);
+    assert.ok(!/without you/i.test(terminal.text), "no time is shown, and nothing was done alone");
+    terminal.press("\x1b");
+    await until(() => phone().open === undefined, "nothing waits any more");
+    assert.deepEqual(ends(phone), ["computer"]);
+  });
+}
+
+test("once: after failures the work goes on alone one time, and again only after the user answered", async (t) => {
   const { terminal, told, write, settings, phone } = open(t);
-  const begun = () => ofType(told, "new_session").length;
-  await until(() => told().length > 1, "pi listens");
-  write("work");
-  await until(() => terminal.text.includes("Stop (Esc)"), "it works");
-  write("/new");
-  await until(() => terminal.text.includes("Start a new conversation?"), "the window asks");
-  await sleep(1_500);
-  assert.ok(!terminal.text.includes("Without you"), "it is off at first");
-  attend(settings, { confirmations: { on: true, seconds: 0 } });
-  await until(() => FOR_A_MINUTE.exec(terminal.text)?.[1] === "Start", "the time is shown");
-  await sleep(1_500);
-  assert.equal(begun(), 0);
+  const answers = () => ofType(told, "extension_ui_response").map(({ confirmed }) => confirmed);
+  /** Makes sure that the question that is open now is not answered without the user. */
+  const waits = async (so: boolean[]) => {
+    await sleep(2_500);
+    assert.deepEqual(answers(), so);
+    const { open: asked } = phone();
+    assert.ok(asked !== undefined && !("answersAt" in asked), "it is open, without a time");
+  };
   attend(settings, { confirmations: { on: true, seconds: 1 } });
-  await until(() => begun() === 1, "the new conversation begins");
-  await until(() => phone().open === undefined, "nothing waits any more");
-  assert.deepEqual(ends(phone), ["alone"]);
+  await until(() => told().length > 1, "pi listens");
+  write("keep failing");
+  await until(() => answers().length === 1, "the first is agreed to");
+  await waits([true]);
+  // The harmless button is the chosen one, so the user goes to the other.
+  terminal.press("\x1b[D");
+  terminal.press("\r");
+  await until(() => answers().length === 3, "the third is agreed to alone once more");
+  await waits([true, true, true]);
+  assert.deepEqual(ends(phone).sort(), ["alone 0", "alone 0", "computer 0"]);
+});
+
+test("once: what else is answered without the user does not count, and their own words do", async (t) => {
+  const { terminal, told, write, settings } = open(t);
+  const answers = () => ofType(told, "extension_ui_response").length;
+  attend(settings, { confirmations: { on: true, seconds: 1 }, form: { on: true, seconds: 1 } });
+  await until(() => told().length > 1, "pi listens");
+  write("fail around other questions");
+  await until(() => told().some(({ message }) => message?.startsWith("[note of dgrm")), "a question and the form are answered alone");
+  await sleep(2_500);
+  assert.equal(answers(), 2, "the second one about failures waits");
+  terminal.press("\x1b");
+  await until(() => answers() === 3, "the user answers");
+  write("ask after failures");
+  await until(() => answers() === 4, "it is agreed to alone");
+  write("ask after failures");
+  await until(() => answers() === 5, "and after a text of the user again");
 });
 
 test("form: put aside while everything rests it no longer blocks, and brought back it does", async (t) => {

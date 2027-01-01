@@ -1,9 +1,12 @@
 // What happens to a question when the user is not there.
 
 import assert from "node:assert/strict";
+import { existsSync, mkdtempSync, rmSync } from "node:fs";
+import { tmpdir } from "node:os";
+import { join } from "node:path";
 import { test } from "node:test";
-import { QUESTIONS, alwaysShown } from "../src/ask.ts";
-import { Countdown, LEAVE, NOT_READ, YES, agreesAt, clock, duration, shownFor } from "../src/unattended.ts";
+import { QUESTIONS, alwaysShown, onlyOnce } from "../src/ask.ts";
+import { Countdown, LEAVE, NOT_READ, Once, YES, agreesAt, clock, duration, shownFor } from "../src/unattended.ts";
 
 test("agreesAt: the button that goes on, and never one that allows more than this once", () => {
   const choices = (labels: string[]) => labels.map((label) => ({ label }));
@@ -42,6 +45,33 @@ test("shown: with at once, what used to wait for the user stands there for a min
   assert.deepEqual([shownFor(atOnce, true), shownFor(atOnce, false)], [{ on: true, seconds: 60 }, atOnce]);
   for (const seconds of [10, 300]) assert.deepEqual(shownFor({ on: true, seconds }, true), { on: true, seconds });
   assert.equal(shownFor({ on: false, seconds: 0 }, true).on, false, "switched off it stays off");
+});
+
+test("once: it is used up until the user does something, also for the next window, and a question that had to wait goes on waiting", (t) => {
+  const titles = Object.values(QUESTIONS).flatMap((each) => ("title" in each && onlyOnce(each.title) ? [each.title] : []));
+  assert.deepEqual(titles, ["Several failures"]);
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-once-"));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  // The folder of a space that has no task yet is not there.
+  const tasks = join(dir, "tasks");
+  const [first, second, third] = [{}, {}, {}];
+  const once = new Once(tasks);
+  assert.equal(once.waits(first), false);
+  once.use();
+  assert.equal(once.waits(second), true);
+  const later = new Once(tasks);
+  assert.equal(later.waits(second), true, "a commander that came back has not heard from the user");
+  later.renew();
+  assert.deepEqual([later.waits(second), later.waits(third)], [true, false]);
+  assert.ok(!existsSync(join(tasks, "went-on-alone")));
+  // Where nothing can be written it holds as long as the window runs.
+  for (const place of [undefined, "/dev/null/made-up"]) {
+    const kept = new Once(place);
+    kept.use();
+    assert.equal(kept.waits(first), true);
+    kept.renew();
+    assert.equal(kept.waits(third), false);
+  }
 });
 
 test("times: seconds and minutes as they are read", () => {

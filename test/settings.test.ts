@@ -361,8 +361,8 @@ test("unattended: both switches are off at first, and the time is set beside the
   click("?", first);
   const about = text().replace(/[│\s]+/g, " ");
   assert.match(about, /a push, which nobody can take back/);
-  assert.match(about, /whether the work goes on after failed reports/);
-  assert.doesNotMatch(about, /always waits?/);
+  assert.match(about, /Whether the work goes on after failed reports is agreed to only once/);
+  assert.match(about, /What you begin yourself, such as \/new, always waits for you/);
   // The keys are on the question mark still; the switch is the first button of the row.
   press("\x1b[D", ENTER);
   assert.equal(saved().unattended.confirmations.on, true);

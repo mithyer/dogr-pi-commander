@@ -22,6 +22,8 @@ interface Listed {
    * never without having been shown ("shown"). Until 2027-01-01 the second ones waited for the user however long it took.
    */
   alone: "agrees" | "shown";
+  /** Whether it is agreed to without the user only once, until they have done something themselves. */
+  once?: true;
 }
 
 /**
@@ -33,7 +35,7 @@ export const QUESTIONS = {
   /** Whether the commander goes on with an agent in whose pane the user typed. */
   typed: { title: "The user typed there", alone: "agrees" },
   /** Whether the work goes on after too many failures: nothing else stops agents that fail again and again. */
-  failures: { title: "Several failures", alone: "shown" },
+  failures: { title: "Several failures", alone: "shown", once: true },
   /** Whether a change counts that no other debugger checked. */
   unchecked: { title: "Unchecked changes", alone: "agrees" },
   /** Whether an agent works where another commander has some. */
@@ -92,6 +94,17 @@ const SHOWN: ReadonlySet<string> = new Set(Object.values(QUESTIONS).flatMap((eac
  */
 // TEST:unattended.test.ts[shown]
 export const alwaysShown = (title: string): boolean => SHOWN.has(title);
+
+/** The titles of what is agreed to only once without the user. */
+const ONCE: ReadonlySet<string> = new Set(Object.values(QUESTIONS).flatMap((each) => ("once" in each ? [each.title] : [])));
+
+/**
+ * Tells whether a question with this title is agreed to without the user only once until they have done something, whoever asks it.
+ *
+ * @param title - the title as the window shows it
+ */
+// TEST:unattended.test.ts[once]
+export const onlyOnce = (title: string): boolean => ONCE.has(title);
 
 /** Finds the kind and the title of a question. */
 const named = (subject: Subject) => (typeof subject === "string" ? { kind: subject, title: QUESTIONS[subject].title } : subject);
