@@ -1295,9 +1295,11 @@ parts it needs, and returns what others need of it or registers its tools.
   told about at its rest; so the news covers its whole run, also what a look in between has seen already. Before, such a look used the
   outcome up, and with a question the reminder to answer it as well (seen in the trial of 2026-12-30).
 - **A closed agent whose work was over wakes nobody** (2027-01-01, seen in a trial with real models: every pane the user closed after the
-  landing cost a request and looked like a failure). Over means: its last report says `done` and was told, nothing was given to it or asked
-  by it since, and no change or finding of it waits for a check, a repair or a decision (`Crew.#isOver`). It is then shown as a plain line
-  (`finished` in the details of the news). Every other agent that disappears wakes the model and is shown as a failure, as before.
+  landing cost a request and looked like a failure). Over means: its last report was told and says `done`, or is the rejection of a debugger
+  that checked the work of a coder or planner; nothing was given to it or asked by it since; and no change or finding of it waits for a
+  check, a repair or a decision (`Crew.#isOver`). A finding waits until the work passed, or was mended and the repair of a coder decided
+  about, all in the thread of the finding. The closing is then shown as a plain line (`finished` in the details of the news), and whoever
+  looks for the end of the conversation looks past it (`onlyClosed` in `src/resume.ts`). Every other agent that disappears wakes the model and is shown as a failure, as before.
 - **Plain code asks the user**, not the model: before a coder or a debugger starts next to uncommitted changes, or next to a working
   agent of the user where a worktree is no way (section 7), before a model the user did not set is used, before the work goes on after several failures, and before the commander goes on after
   the user typed. It asks only about a start or an instruction that can happen, and a yes to going on counts once that worked.

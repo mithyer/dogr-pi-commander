@@ -661,6 +661,49 @@ test("closed: an agent whose work was over and told leaves nothing to do, and ev
   await reports(broken, "done");
   await reports(await begin("debugger", { checks: broken }), "rejected");
   assert.equal(closes(broken), false, "nobody mended it");
+
+  // A passed check in another thread does not clear an unmended rejection in the first thread.
+  const reused = await begin("coder", { thread: "t1" });
+  await reports(reused, "done");
+  const first = await begin("debugger", { checks: reused, thread: "t1" });
+  await reports(first, "rejected");
+  const runs = task(reused).notes().filter((note) => note.kind === "busy").length;
+  await crew.send(reused, "work", { thread: "t2" });
+  await until(() => task(reused).notes().filter((note) => note.kind === "busy").length > runs);
+  await reports(reused, "done");
+  const second = await begin("debugger", { checks: reused, thread: "t2" });
+  await reports(second, "done");
+  assert.equal(crew.finder(reused, "t1")?.agent.task, first);
+  assert.equal(closes(first), false, "its finding in t1 still stands");
+  assert.equal(closes(second), true, "it found nothing");
+
+  // A repair and a decision in another thread leave the finding as well, and so does a pass by the same debugger there.
+  const moveOn = async (id: string, thread: string) => {
+    const before = task(id).notes().filter((note) => note.kind === "busy").length;
+    await crew.send(id, "work", { thread });
+    await until(() => task(id).notes().filter((note) => note.kind === "busy").length > before);
+    await reports(id, "done");
+  };
+  const moved = await begin("coder", { thread: "t1" });
+  await reports(moved, "done");
+  const both = [await begin("debugger", { checks: moved, thread: "t1" })];
+  await reports(both[0]!, "rejected");
+  both.push(await begin("debugger", { checks: moved, thread: "t1" }));
+  await reports(both[1]!, "rejected");
+  await moveOn(moved, "t2");
+  crew.skip(moved);
+  assert.equal(closes(both[0]!), false, "mended in t2 only");
+  await moveOn(moved, "t1");
+  crew.skip(moved);
+  await moveOn(moved, "t2");
+  assert.equal(closes(both[1]!), true, "mended and decided in t1; what waits in t2 is another matter");
+  const turns = await begin("coder", { thread: "t1" });
+  await reports(turns, "done");
+  const same = await begin("debugger", { checks: turns, thread: "t1" });
+  await reports(same, "rejected");
+  await moveOn(turns, "t2");
+  await moveOn(same, "t2");
+  assert.equal(closes(same), false, "it passed t2 and not t1");
 });
 
 test("untold: news is found again until it reached the model, also of an agent that is closed or gone by now", async (t) => {
@@ -984,6 +1027,35 @@ test("decide: a debugger that checked earlier work of the coder and is still ope
   assert.equal(crew.undecided("c1")!.checkedBy, "d1");
   await crew.end("d1");
   assert.equal(crew.undecided("c1")!.checkedBy, undefined, "it is closed");
+
+  // A debugger that only checked an earlier thread of a reused coder is not named for a new thread.
+  await begin("coder", { thread: "t1" });
+  await reports("c2", "done");
+  await begin("debugger", { checks: "c2", thread: "t1" });
+  await reports("d3", "done");
+  const runs = task("c2").notes().filter((note) => note.kind === "busy").length;
+  await crew.send("c2", "work", { thread: "t2" });
+  await until(() => task("c2").notes().filter((note) => note.kind === "busy").length > runs);
+  await reports("c2", "done");
+  assert.equal(crew.undecided("c2")!.checkedBy, undefined, "d3 checked t1, not t2");
+
+  // A rejection goes by thread as well: it is not about work in another one, and a pass there does not hide it.
+  const goOn = async (id: string, thread: string, outcome: Report["outcome"]) => {
+    const before = task(id).notes().filter((note) => note.kind === "busy").length;
+    await crew.send(id, "work", { thread });
+    await until(() => task(id).notes().filter((note) => note.kind === "busy").length > before);
+    await reports(id, outcome);
+  };
+  await begin("coder", { thread: "t1" });
+  await reports("c3", "done");
+  await begin("debugger", { checks: "c3", thread: "t1" });
+  await reports("d4", "rejected");
+  await goOn("c3", "t2", "done");
+  assert.deepEqual([crew.undecided("c3")!.rejectedBy, crew.undecided("c3")!.checkedBy], [undefined, undefined]);
+  await begin("debugger", { checks: "c3", thread: "t2" });
+  await reports("d5", "done");
+  await goOn("c3", "t1", "done");
+  assert.deepEqual([crew.undecided("c3")!.rejectedBy, crew.undecided("c3")!.checkedBy], ["d4", undefined]);
 });
 
 /** Gives an agent of the stand-in a conversation, as the real worker extension notes it. */

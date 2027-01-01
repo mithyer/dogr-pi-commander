@@ -1211,25 +1211,41 @@ export class Crew {
     if (claimRuns(task) || waits(notes, orders) || !rest || rest.error || (rest.why !== "report" && rest.why !== "user")) return false;
     if (Math.max(lastInstruction(notes, orders), last("busy"), last("ask")) > last("rest") || last("report") < lastInstruction(notes, orders)) return false;
     const outcome = (notes[last("report")] as Extract<Note, { kind: "report" }> | undefined)?.report.outcome;
-    /** The one whose work has to be mended, when that is what is left. */
-    const author = task.role !== "debugger" ? task.id : outcome === "rejected" && !task.reviewer ? task.checks : undefined;
-    if (outcome !== "done" && (outcome !== "rejected" || !author || task.role !== "debugger")) return false;
+    const debugs = task.role === "debugger";
+    /** The one whose work may still have to be mended. What a reviewer finds is about a check of a debugger. */
+    const author = debugs ? (task.reviewer ? undefined : task.checks) : task.id;
+    if (outcome !== "done" && (outcome !== "rejected" || !author || !debugs)) return false;
     try {
       const { unchecked, discarded, undecided } = this.#changes(task);
-      return !unchecked && !discarded && !undecided && !(author && this.#toMend(author));
+      return !unchecked && !discarded && !undecided && !(author && this.#toMend(author, debugs ? task.id : undefined));
     } catch {
       return false;
     }
   }
 
-  /** Tells whether a debugger rejected the work of a task last, and that was not mended since or nobody decided about a check of the repair. */
-  #toMend(id: string): boolean {
-    const author = TaskFolder.find(this.#place, id);
-    if (!author) return true;
-    const found = this.#checksOf(id).filter(({ outcome }) => outcome === "done" || outcome === "rejected").sort((a, b) => a.at - b.at).at(-1);
-    if (found?.outcome !== "rejected") return false;
-    const mended = saidBy(id, author.notes(), author.orders()).some(({ outcome, asked }) => outcome === "done" && asked > found.at);
-    return !mended || this.undecided(id) !== undefined;
+  /**
+   * Tells whether a rejection of some work still stands: the last judgement in its thread is one, and the work was not mended there since or
+   * nobody decided about a check of the repair. What was passed, mended or decided in one thread says nothing about another.
+   *
+   * @param id - the id of the task whose work was checked
+   * @param by - the debugger whose rejections count; those of all when it is missing
+   * @returns whether one stands
+   */
+  // TEST:crew.test.ts[closed]
+  #toMend(id: string, by?: string): boolean {
+    const judged = this.#checksOf(id).filter(({ outcome }) => outcome === "done" || outcome === "rejected").sort((a, b) => a.at - b.at);
+    return judged.some((each) => {
+      if (each.outcome !== "rejected" || (by && each.by !== by)) return false;
+      const found = judged.findLast((other) => sharesThread(other, each.thread))!;
+      if (found.outcome !== "rejected") return false;
+      const author = TaskFolder.find(this.#place, id);
+      if (!author) return true;
+      const { thread } = found;
+      const mended = saidBy(id, author.notes(), author.orders()).some((said) => said.outcome === "done" && said.asked > found.at && sharesThread(said, thread));
+      if (!mended) return true;
+      const task = author.task();
+      return task.role === "coder" && this.#undecided(task, this.#worksIn(task.folder), thread) !== undefined;
+    });
   }
 
   /** Lists what all debuggers said that were to check a task. */
@@ -1372,20 +1388,38 @@ export class Crew {
     }
   }
 
-  /** Finds what a coder changed that waits for the commander's decision, among what was done in its folder. */
-  #undecided(task: Task, all: Work[]): Undecided | undefined {
-    const author = all.find((each) => each.task.id === task.id);
-    if (!author) return undefined;
-    const finished = this.#find(task.id)
-      .notes()
-      .flatMap((note) => (note.kind === "rest" && (note.why === "report" || note.why === "silent") ? [note.at ?? 0] : []));
-    let decided = task.skipped ?? 0;
-    const given = this.#find(task.id).orders().filter((order) => order.kind === "instruction");
+  /**
+   * Finds what a coder changed that waits for the commander's decision, among what was done in its folder.
+   *
+   * @param task - the task of the coder
+   * @param all - what was done in its folder
+   * @param only - a thread, when only what was changed and decided in that one counts
+   * @returns the change, or nothing when nothing waits
+   */
+  #undecided(task: Task, all: Work[], only?: string): Undecided | undefined {
+    const work = all.find((each) => each.task.id === task.id);
+    if (!work) return undefined;
+    const author = only ? { ...work, runs: work.runs.filter((run) => sharesThread(run, only)) } : work;
+    const kept = this.#find(task.id);
+    const orders = kept.orders();
+    const given = orders.filter((order) => order.kind === "instruction");
+    /** The thread of the instruction it works on, while its notes are gone through. */
+    let thread: string | undefined;
+    const finished = kept.notes().flatMap((note) => {
+      const order = note.kind === "took" ? orders[note.order] : undefined;
+      if (order?.kind === "instruction") thread = order.thread;
+      return note.kind === "rest" && (note.why === "report" || note.why === "silent") && sharesThread({ thread }, only) ? [note.at ?? 0] : [];
+    });
+    const skips = skipsOf(task, given);
+    let decided = Math.max(0, ...skips.filter((skip) => sharesThread(skip, only)).map(({ at }) => at));
+    /** The thread the coder is in. What a debugger found in another one is no judgement about the work in this one. */
+    const current = given.at(-1)?.thread;
     /** Whether an instruction to a debugger was about this work: it may have been sent on to another thread than the coder was in then. */
-    const about = ({ at = 0, thread }: Order) => sharesThread({ thread }, given.findLast((order) => (order.at ?? 0) <= at)?.thread);
-    /** What a debugger said last about this work. */
+    const about = ({ at = 0, thread }: Order) =>
+      sharesThread({ thread }, only) && sharesThread({ thread }, given.findLast((order) => (order.at ?? 0) <= at)?.thread);
+    /** What a debugger said last about this work in the present thread. */
     let said: { by: string; at: number; outcome: Report["outcome"] } | undefined;
-    /** The debugger that judged this work last among those that are still open. */
+    /** The debugger that judged this work last in the present thread, among those that are still open. */
     let open: { by: string; at: number } | undefined;
     for (const other of TaskFolder.all(this.#place)) {
       const { id, role, checks } = other.task();
@@ -1395,12 +1429,12 @@ export class Crew {
       let on: Order | undefined;
       const reports = other.notes().flatMap((note) => {
         if (note.kind === "took" && orders[note.order]?.kind === "instruction") on = orders[note.order];
-        return note.kind === "report" && (!on || about(on)) ? [note] : [];
+        return note.kind === "report" && (!on || about(on)) ? [{ ...note, here: sharesThread({ thread: on?.thread }, current) }] : [];
       });
-      const report = reports.at(-1);
+      const report = reports.findLast(({ here }) => here);
       if (report && report.at > (said?.at ?? 0)) said = { by: id, at: report.at, outcome: report.report.outcome };
       const gone = factsOfTask(other).state === "gone";
-      const judged = reports.findLast(({ report: { outcome } }) => outcome === "done" || outcome === "rejected");
+      const judged = reports.findLast(({ here, report: { outcome } }) => here && (outcome === "done" || outcome === "rejected"));
       if (!gone && judged && judged.at > (open?.at ?? 0)) open = { by: id, at: judged.at };
       // A debugger that is there counts from when it was asked. One that is gone counts only for what it reported on: else nobody
       // looked, and the change waits again.
@@ -1412,7 +1446,7 @@ export class Crew {
     }
     const change = undecidedOf(author, finished, decided);
     // After a decision to leave the check out the coder went on to something else.
-    const repairs = said?.outcome === "rejected" && !skipsOf(task, given).some((skip) => skip.at >= said!.at && sharesThread(skip, given.at(-1)?.thread));
+    const repairs = said?.outcome === "rejected" && !skips.some((skip) => skip.at >= said!.at && sharesThread(skip, current));
     if (change && repairs) return { ...change, rejectedBy: said!.by };
     return change && open ? { ...change, checkedBy: open.by } : change;
   }
