@@ -15,6 +15,48 @@ async function crewOf(r: Rig) {
   return { scope, crew: new Crew(scope, { pi: r.env.DOGR_PI!, extension: "/made-up/worker.ts", prompts: "/made-up", env: r.env }) };
 }
 
+/** Opens the space of a rig with a crew that knows which goals ended, and what makes agents report in it. */
+async function endings(r: Rig) {
+  const scope = await openScope(r.env);
+  const ended = new Set<string>();
+  const crew = new Crew(scope, { pi: r.env.DOGR_PI!, extension: "/made-up/worker.ts", prompts: "/made-up", env: r.env, ended: (thread) => ended.has(thread) });
+  const limits = { agents: 40, rounds: 3, minutes: 30 };
+  const task = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+  /** Has the commander hear of everything. */
+  const hear = () => crew.news(30).map((news) => (crew.delivered(news), news));
+  /** Waits until a run has begun after something was done, and keeps the times of two steps apart. */
+  const busy = async (id: string, act: () => Promise<unknown>) => {
+    const runs = () => task(id).notes().filter((note) => note.kind === "busy").length;
+    const before = existsSync(task(id).path) ? runs() : 0;
+    await act();
+    await until(() => runs() > before);
+    await new Promise((done) => setTimeout(done, 5));
+  };
+  const says = async (id: string, outcome: Report["outcome"]) => {
+    task(id).note({ kind: "report", report: { outcome, summary: "made up" }, at: Date.now() });
+    task(id).note({ kind: "rest", why: "report", at: Date.now() });
+    await new Promise((done) => setTimeout(done, 5));
+    hear();
+  };
+  const begin = async (role: Role, more: object = {}) => {
+    const { task: id } = await crew.start({ ...wanted(r, "work", role), limits, ...more });
+    await until(() => task(id).notes().some((note) => note.kind === "busy"));
+    return id;
+  };
+  /** Starts an agent that reports this. */
+  const reports = async (role: Role, outcome: Report["outcome"], more: object = {}) => {
+    const id = await begin(role, more);
+    await says(id, outcome);
+    return id;
+  };
+  /** Gives an agent more to do, on which it reports this. */
+  const again = async (id: string, outcome: Report["outcome"], thread = "t1") => {
+    await busy(id, () => crew.send(id, "work", { thread }));
+    await says(id, outcome);
+  };
+  return { crew, scope, ended, limits, task, hear, begin, says, reports, again, names: () => crew.finished().map((agent) => agent.task) };
+}
+
 /** What `start` needs, with a given instruction. */
 const wanted = (r: Rig, instruction: string, role: Role = "coder") => ({
   ...{ role, title: "made-up", instruction, folder: r.dir, models: [{ model: "made-up/fake" }] },
@@ -717,6 +759,136 @@ test("closed: an agent whose work was over and told leaves nothing to do, and ev
   await moveOn(turns, "t2");
   await moveOn(same, "t2");
   assert.equal(closes(same), false, "it passed t2 and not t1");
+});
+
+test("finished: only who rests, was heard, and has nothing left to do; closing one of them is no news", async (t) => {
+  const r = crewRig(t);
+  const { crew, ended, limits, task, hear, begin, reports, names } = await endings(r);
+  const on = { thread: "t1" };
+  const coder = await reports("coder", "done", on);
+  assert.deepEqual(names(), [], "its change waits for a decision");
+  const checker = await reports("debugger", "done", { ...on, checks: coder });
+  const planner = await reports("planner", "done", on);
+  await reports("planner", "question", on);
+  await reports("planner", "failed", on);
+  await begin("planner", on);
+  const typed = await reports("planner", "done", on);
+  task(typed).note({ kind: "user" });
+  hear();
+  const unheard = await begin("planner", on);
+  task(unheard).note({ kind: "report", report: { outcome: "done", summary: "made up" }, at: Date.now() });
+  task(unheard).note({ kind: "rest", why: "report", at: Date.now() });
+  assert.ok(!names().includes(unheard));
+  const [news] = crew.news(30);
+  assert.ok(!names().includes(unheard), "the news is on its way");
+  crew.delivered(news!);
+  ended.add("t1");
+  assert.deepEqual(names(), [coder, checker, planner, unheard]);
+
+  // One that the user brought back stays until it worked again.
+  converse(r, task(planner));
+  await crew.end(planner);
+  await crew.bringBack(planner, { models: [{ model: "made-up/fake" }], limits });
+  hear();
+  assert.deepEqual(names(), [coder, checker, unheard]);
+
+  for (const id of names()) {
+    task(id).note({ kind: "ended" });
+    assert.deepEqual(hear().map(({ agent, finished }) => [agent.task, finished]), [[id, true]]);
+  }
+  assert.deepEqual(names(), []);
+});
+
+test("finished: a debugger whose finding nobody goes on with once its goal is over, and not while something waits for it", async (t) => {
+  const r = crewRig(t);
+  const { crew, ended, task, hear, begin, reports, again, says, names } = await endings(r);
+  const on = { thread: "t1" };
+  /** Starts a coder whose work is rejected. */
+  const rejected = async () => {
+    const coder = await reports("coder", "done", on);
+    return [coder, await reports("debugger", "rejected", { ...on, checks: coder })] as const;
+  };
+  const [, left] = await rejected();
+  const [repaired, looks] = await rejected();
+  await again(repaired, "done");
+  const [tried, waits] = await rejected();
+  await again(tried, "failed");
+  const [skipped, found] = await rejected();
+  await again(skipped, "done");
+  crew.skip(skipped);
+  // A finding for a goal that goes on.
+  const other = await reports("coder", "done", { thread: "t2" });
+  const open = await reports("debugger", "rejected", { thread: "t2", checks: other });
+  const plan = await reports("planner", "done", on);
+  const reader = await reports("debugger", "rejected", { ...on, checks: plan });
+  const [working, next] = await rejected();
+  const begun = task(working).notes().length;
+  await crew.send(working, "work", on);
+  await until(() => task(working).notes().slice(begun).some((note) => note.kind === "busy"));
+  hear();
+  assert.ok(![left, looks, waits, next, open, reader].some((id) => names().includes(id)), "while the goal goes on each finding stands");
+  ended.add("t1");
+  assert.deepEqual(names(), [left, skipped, found, reader]);
+  // A repair waits for a second look, or is under way; once that is settled, they are done as well.
+  crew.skip(repaired);
+  assert.ok(names().includes(looks));
+  await says(working, "failed");
+  hear();
+  assert.ok(!names().includes(working));
+  assert.ok(!names().includes(open));
+
+  // The user closes one: it is no news either.
+  task(left).note({ kind: "ended" });
+  assert.deepEqual(hear().map(({ agent, finished }) => [agent.task, finished]), [[left, true]]);
+  task(open).note({ kind: "ended" });
+  assert.deepEqual(hear().map(({ agent, finished }) => [agent.task, finished]), [[open, undefined]]);
+  // A coder is not done while somebody still checks it, also when the goal is over.
+  const late = await reports("coder", "done", on);
+  await begin("debugger", { ...on, checks: late });
+  assert.ok(!names().includes(late));
+});
+
+test("finished: a debugger with a test that nobody passed, and the one that rejected it, stay until that is settled", async (t) => {
+  const r = crewRig(t);
+  const { folder } = repository(r.dir);
+  const { crew, ended, task, hear, begin, says, reports, names } = await endings(r);
+  ended.add("t1");
+  const on = { thread: "t1", folder, git: { commit: "abc", changed: 0 } };
+  const first = await begin("debugger", on);
+  const before = snapshot(folder)!.tree!;
+  writeFileSync(join(folder, "test.txt"), "made up\n");
+  const after = snapshot(folder)!.tree!;
+  task(first).note({ kind: "before", tree: before, at: Date.now() });
+  task(first).note({ kind: "after", tree: after, files: ["test.txt"], at: Date.now() });
+  await says(first, "done");
+  const second = await reports("debugger", "rejected", { ...on, checks: first });
+  assert.equal(task(second).task().reviewer, true);
+  hear();
+  assert.deepEqual(names(), []);
+  crew.accept(crew.unchecked(folder));
+  assert.deepEqual(names(), [first, second]);
+});
+
+test("closed lately: the last ones that can come back, by when they were closed", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  const task = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+  const names = () => crew.closedLately().map((agent) => agent.task);
+  for (let at = 1; at <= 7; at++) {
+    await crew.start({ ...wanted(r, "report", "planner"), limits: { agents: 9, rounds: 3, minutes: 30 } });
+    // The stand-in keeps no conversation: without one it cannot come back.
+    if (at !== 7) converse(r, task(`p${at}`));
+    // It rested for days before it was closed.
+    task(`p${at}`).note({ kind: "rest", why: "report", at: Date.now() - 5 * 24 * 60 * 60_000 });
+  }
+  assert.deepEqual(names(), []);
+  for (const at of [7, 1, 2, 3, 4, 5, 6]) {
+    await crew.end(`p${at}`);
+    await new Promise((done) => setTimeout(done, 5));
+  }
+  assert.deepEqual(names(), ["p6", "p5", "p4", "p3", "p2"]);
+  task("p6").markSeen({ ...task("p6").seen(), goneAt: Date.now() - 3 * 24 * 60 * 60_000 });
+  assert.deepEqual(names(), ["p5", "p4", "p3", "p2", "p1"]);
 });
 
 test("untold: news is found again until it reached the model, also of an agent that is closed or gone by now", async (t) => {

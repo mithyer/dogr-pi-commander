@@ -5,7 +5,7 @@ import { MAX_WAKE_MINUTES, MIN_WAKE_MINUTES, formatTime } from "../followup.ts";
 import { NO_LOCK } from "../locks.ts";
 import { ASK_PARAMETERS, ASK_USER, checkQuestions } from "../questions.ts";
 import { NEW, NONE, nameThreads } from "../threads.ts";
-import { nextUp, sentence } from "./texts.ts";
+import { cleanUp, nextUp, sentence } from "./texts.ts";
 import type { Context } from "./context.ts";
 import type { Locking } from "./locks.ts";
 import type { Tooling } from "./tooling.ts";
@@ -161,11 +161,12 @@ export function goalTools(context: Context, locking: Locking, tooling: Tooling):
       if (!over) return "No active goal was set.";
       const { id, state } = over;
       const woken = `${followup.cancelWake(id) ? " Its scheduled wake-up was cleared." : ""}${questions.over(id) ? " Its question to the user is closed without an answer." : ""}`;
-      if (state === "done" && named === undefined) return `Marked the goal finished.${woken}${waitText(parts)}`;
+      const finished = state === "parked" ? "" : cleanUp(parts);
+      if (state === "done" && named === undefined) return `Marked the goal finished.${woken}${waitText(parts)}${finished}`;
       const working = crew.list().filter((agent) => agent.thread === id && agent.state === "working").map(({ task }) => task);
       const still = working.length ? ` Still working for it: ${working.join(", ")}.` : "";
       const keeps = over.locks ? ` It keeps ${heldText(over)}: end it, or open it and give that back, when nobody needs it. Another goal can take it over only with a yes of the user, for which the program asks.` : "";
-      return `${nameThreads([over])} is ${state} now.${woken}${still}${keeps}${nextUp(threads, over)}${waitText(parts)}${others(id)}`;
+      return `${nameThreads([over])} is ${state} now.${woken}${still}${keeps}${nextUp(threads, over)}${waitText(parts)}${others(id)}${finished}`;
     },
     ["summary", "thread", "after", "locks", "newLock"],
   );

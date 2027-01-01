@@ -1429,6 +1429,52 @@ test("bring back: one that was at work is left to the commander, and its worktre
   assert.deepEqual([existsSync(place), sent], [false, []]);
 });
 
+test("clean-up: the end of a goal names its finished agents, and space_status those and the closed ones, without another message", async (t) => {
+  const { r, scope, call, start, ctx, sent, messages, handlers } = await inSpace(t, { limits: { agents: 9 } });
+  const { folder: project } = repository(ctx.cwd);
+  ctx.cwd = project;
+  const task = (id: string) => taskOf(r.env, scope.key, id);
+  /** Waits until the model was told of an agent, and lets pi write that into the conversation. */
+  const heard = async (id: string) => {
+    await until(() => sent.some((line) => line.includes(` ${id} handed in`)));
+    for (const message of messages.splice(0)) await handlers.get("message_end")!({ message: { role: "custom", ...message } }, ctx);
+    await handlers.get("message_start")!({ message: {} }, ctx);
+    await until(() => !task(id).seen().untold && task(id).seen().notes === task(id).notes().length);
+  };
+  await call("goal_status", { state: "active", summary: "one" });
+  await call("goal_status", { state: "active", summary: "two", thread: "new" });
+  await call("worktree_add", { branch: "side" });
+  await start("planner", "report", { title: "plan it", thread: "t1" });
+  await start("coder", "report", { title: "build it", thread: "t1", worktree: "side" });
+  await rests(task("c1"), 1);
+  await start("debugger", "report", { title: "check it", checks: "c1" });
+  await start("planner", "report", { title: "another", thread: "t2", fresh: "another goal" });
+  for (const id of ["p1", "c1", "d1", "p2"]) await heard(id);
+  assert.doesNotMatch(await call("space_status"), /Finished/, "their goal goes on");
+  const before = sent.length;
+  assert.doesNotMatch(await call("goal_status", { state: "parked", thread: "t1" }), /Finished/);
+  await call("goal_status", { state: "active", thread: "t1", summary: "one" });
+
+  const done = await call("goal_status", { state: "done", thread: "t1" });
+  assert.match(done, /Finished and still open: p1 \("plan it"\), c1 \("build it", in the worktree side\), d1 \("check it", in the worktree side\)\./);
+  assert.match(done, /Close them now with agent_stop[^]*without asking the user[^]*tell the user which[^]*Bring back/);
+  assert.doesNotMatch(done, /p2 \(/);
+  assert.match(await call("space_status"), /^Finished agents that are still open: p1 .*c1 .*d1 /m);
+
+  writeFileSync(join(r.dir, "one.jsonl"), "made-up");
+  const c1 = task("c1");
+  c1.note({ ...c1.notes().find((note) => note.kind === "started")!, session: join(r.dir, "one.jsonl") });
+  for (const id of ["p1", "c1", "d1"]) assert.match(await call("agent_stop", { task: id, how: "end", why: "x" }), /is closed/);
+  const status = await call("space_status");
+  assert.doesNotMatch(status, /Finished agents/);
+  assert.match(status, /^Closed in the last two days[^\n]*: c1 \("build it"\)$/m);
+  assert.match(await call("worktree_remove", { branch: "side" }), /still there/);
+  await new Promise((next) => setTimeout(next, 1_500));
+  assert.equal(sent.length, before, "nothing was sent for any of this");
+  // With one goal and nothing named it is the same.
+  assert.match(await call("goal_status", { state: "dropped" }), /Finished and still open: p2 \("another"\)\./);
+});
+
 test("reuse: a resting agent of the same role is offered before a new one starts, with what it knows", async (t) => {
   const { r, scope, call, start } = await inSpace(t, {});
   await start("coder", "report");

@@ -9,6 +9,7 @@ import type { Near } from "../neighbors.ts";
 import { PLAIN_NAME } from "../review.ts";
 import { type Thread, type Threads, nameThreads } from "../threads.ts";
 import { type PaneFacts, oneLine } from "../world.ts";
+import type { Parts } from "./context.ts";
 
 /** The most files a question names. */
 const MOST_NAMED = 40;
@@ -343,6 +344,42 @@ export function nextUp(threads: Threads, { id, state }: Thread): string {
     ...(free.length ? [` Waited for it and can go on now: ${nameThreads(free)}; ${how}.`] : []),
     ...others.map((each) => ` ${nameThreads([each])} came after it and still waits for ${threads.waitsFor(each).map((one) => one.id).join(", ")}.`),
   ].join("");
+}
+
+/**
+ * Names the finished agents that are still open. Those of a goal that goes on or is parked are left out: they may be asked again.
+ *
+ * @param parts - the agents, the threads and the worktrees of the space
+ * @returns each with its title and its worktree, in one line; empty when there is none
+ */
+// TEST:extension.test.ts[clean-up]
+export function finishedText({ crew, threads, trees }: Pick<Parts, "crew" | "threads" | "trees">): string {
+  const made = trees.list();
+  return crew
+    .finished()
+    .filter(({ thread }) => !thread || threads.isOver(thread))
+    .map(({ task, title, folder }) => {
+      const tree = made.find((each) => folder === each.folder || folder.startsWith(`${each.folder}/`));
+      return `${task} ("${oneLine(title)}"${tree ? `, in the worktree ${tree.branch}` : ""})`;
+    })
+    .join(", ");
+}
+
+/**
+ * Says at the end of a goal which agents are finished and what to do with them.
+ *
+ * @param parts - the agents, the threads and the worktrees of the space
+ * @returns the sentences with a space in front; empty when no finished agent is open
+ */
+// TEST:extension.test.ts[clean-up], land.test.ts[clean-up]
+export function cleanUp(parts: Pick<Parts, "crew" | "threads" | "trees">): string {
+  const names = finishedText(parts);
+  if (!names) return "";
+  return (
+    ` Finished and still open: ${names}. Close them now with agent_stop ("end"), without asking the user, except one that a likely next step` +
+    ` needs; then remove a worktree of yours that nobody needs any more. Afterwards tell the user which ones you closed, and that each can be` +
+    ` opened again with "Bring back" in its window.`
+  );
 }
 
 /** Writes the locks of a thread as a call of this commander names them. */

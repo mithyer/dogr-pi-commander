@@ -127,7 +127,8 @@ that you added in `models.json`, set `promptCache` (and `cost`, to see what it c
 you start `dgrm`, the commander leaves both to pi; `cacheWarming` set to `off` in the settings of pi stops every refresh.
 
 Agents stay open after their work, so that they can go on with what they know. When the limit of agents is reached, the commander closes
-the one that has been done for longest; it can open it again. For a check it may also close one whose change nobody checked yet. Three coders at
+the one that has been done for longest; it can open it again. When a goal ends, the commander closes its finished agents and tells you
+which ones; "Bring back" undoes that for each. For a check it may also close one whose change nobody checked yet. Three coders at
 once take all three places, so their checks wait until one of them is done; with a limit of four or more they need not.
 
 The coder commits on the branch that is checked out, or on a new one the commander agreed on with you. Tasks that change files at the

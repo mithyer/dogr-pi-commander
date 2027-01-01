@@ -62,7 +62,10 @@ const LONGEST_PLAN = 30_000;
 /** The most closed agents that are named when a new one is wanted: the commander reads all of them. */
 const CLOSED_NAMED = 3;
 
-/** How long ago the last work of a closed agent may be for that, in milliseconds: two days. After that hardly anything goes on with it. */
+/** How many closed agents are listed beside the panes of the space, for the same reason. */
+const CLOSED_LISTED = 5;
+
+/** How long ago the last work of a closed agent may be for both, in milliseconds: two days. After that hardly anything goes on with it. */
 const CLOSED_WITHIN = 2 * 24 * 60 * 60_000;
 
 /** How long the files of an agent that is gone are kept after it last came to rest, in milliseconds: 30 days. */
@@ -80,6 +83,8 @@ export interface CrewParts {
   env: Env;
   /** Tells what the releases are called for the commander, once that is known. */
   releases?: () => ReleaseNames | undefined;
+  /** Tells whether a thread is over: done, dropped or landed. Left out, none counts as over. */
+  ended?: (thread: string) => boolean;
 }
 
 /**
@@ -810,6 +815,58 @@ export class Crew {
   }
 
   /**
+   * Finds the open agents that can be closed because nothing is left to do with them: their work is over by the rule that also decides whether
+   * closing one is news, the commander heard of it, nobody who works now may come back to them, and the user neither typed there nor
+   * brought them back since they worked last.
+   *
+   * @returns the agents, the oldest first
+   */
+  // TEST:crew.test.ts[finished], extension.test.ts[clean-up]
+  finished(): AgentFacts[] {
+    return this.#open().flatMap((folder) => {
+      try {
+        const [agent, task, seen, notes, orders] = [factsOfTask(folder), folder.task(), folder.seen(), folder.notes(), folder.orders()];
+        const last = (kind: Note["kind"]) => notes.findLastIndex((note) => note.kind === kind);
+        if (agent.state === "working" || agent.state === "gone" || agent.userTyped || last("reopened") > last("rest")) return [];
+        if (seen.untold || seen.notes < notes.length) return [];
+        // After the end of its goal nobody passes the work on any more; only who checks it now can still find something.
+        const needed = this.#ended(agent.thread)
+          ? TaskFolder.all(this.#place).some((other) => other.task().checks === task.id && factsOfTask(other).state === "working")
+          : neededSoon(folder);
+        return !needed && this.#isOver(folder, notes, orders) ? [agent] : [];
+      } catch {
+        // In doubt it stays open.
+        return [];
+      }
+    });
+  }
+
+  /**
+   * Lists the agents that were closed last and can come back, so that they are found in a new conversation as well.
+   *
+   * @returns at most five from the last two days, the one that was closed last first
+   */
+  // TEST:crew.test.ts[closed lately], extension.test.ts[clean-up]
+  closedLately(): AgentFacts[] {
+    return TaskFolder.all(this.#place)
+      .flatMap((folder) => {
+        const { gone, goneAt } = folder.seen();
+        if (!gone) return [];
+        const agent = factsOfTask(folder);
+        const at = goneAt ?? agent.rested ?? 0;
+        return Date.now() - at < CLOSED_WITHIN && folder.lastSession() ? [{ agent, at }] : [];
+      })
+      .sort((a, b) => b.at - a.at)
+      .slice(0, CLOSED_LISTED)
+      .map(({ agent }) => agent);
+  }
+
+  /** Tells whether a thread is over. Work without one has no such end. */
+  #ended(thread: string | undefined): boolean {
+    return thread !== undefined && this.#parts.ended?.(thread) === true;
+  }
+
+  /**
    * Finds the agents that could take further work of a kind because they know the folder: those that rest, and the last ones that were
    * closed and can be opened again.
    *
@@ -1230,13 +1287,14 @@ export class Crew {
    */
   #mark(folder: TaskFolder, seen: Seen, before?: Seen): void {
     const id = basename(folder.path);
-    const { untold: _, ...now } = seen;
+    const { untold: _, goneAt: __, ...now } = seen;
     if (before) {
-      const { untold: _, ...from } = before;
+      const { untold: _, goneAt: __, ...from } = before;
       this.#untold.set(id, [...(this.#untold.get(id) ?? []), { from }]);
     }
     const untold = this.#untold.get(id)?.[0]?.from;
-    folder.markSeen({ ...now, ...(untold ? { untold } : {}) });
+    const goneAt = now.gone ? { goneAt: folder.seen().goneAt ?? Date.now() } : {};
+    folder.markSeen({ ...now, ...goneAt, ...(untold ? { untold } : {}) });
   }
 
   /** Collects what happened in one task since the last call, see `news`. */
@@ -1305,14 +1363,15 @@ export class Crew {
 
   /**
    * Tells whether the closing of an agent leaves nothing to do: it had come to rest with a report that is no failure and no question, and
-   * nothing that it changed, found or has to mend waits for anybody. In doubt it does.
+   * nothing that it changed, found or has to mend waits for anybody. In doubt it does. Once the thread of a finding is over, nobody mends it any
+   * more: then it waits only for a repair that was begun, and that of a reviewer as long as the change it rejected is not settled.
    *
    * @param folder - the files of its task
    * @param notes - its notes
    * @param orders - its orders
    * @returns whether nothing is left
    */
-  // TEST:crew.test.ts[closed]
+  // TEST:crew.test.ts[closed, finished]
   #isOver(folder: TaskFolder, notes: Note[], orders: Order[]): boolean {
     const task = folder.task();
     const last = (kind: Note["kind"]) => notes.findLastIndex((note) => note.kind === kind);
@@ -1323,8 +1382,12 @@ export class Crew {
     const debugs = task.role === "debugger";
     /** The one whose work may still have to be mended. What a reviewer finds is about a check of a debugger. */
     const author = debugs ? (task.reviewer ? undefined : task.checks) : task.id;
-    if (outcome !== "done" && (outcome !== "rejected" || !author || !debugs)) return false;
+    if (outcome !== "done" && (outcome !== "rejected" || !debugs)) return false;
     try {
+      if (outcome === "rejected" && !author) {
+        const { thread } = factsOfTask(folder);
+        if (!task.checks || !this.#ended(thread) || this.unchecked(task.folder).some((change) => change.task === task.checks)) return false;
+      }
       const { unchecked, discarded, undecided } = this.#changes(task);
       return !unchecked && !discarded && !undecided && !(author && this.#toMend(author, debugs ? task.id : undefined));
     } catch {
@@ -1334,13 +1397,15 @@ export class Crew {
 
   /**
    * Tells whether a rejection of some work still stands: the last judgement in its thread is one, and the work was not mended there since or
-   * nobody decided about a check of the repair. What was passed, mended or decided in one thread says nothing about another.
+   * nobody decided about a check of the repair. What was passed, mended or decided in one thread says nothing about another. For the debugger
+   * that found it, it stands no more once the thread is over, unless the work was changed since and nobody decided about that, or its author
+   * is at work.
    *
    * @param id - the id of the task whose work was checked
    * @param by - the debugger whose rejections count; those of all when it is missing
    * @returns whether one stands
    */
-  // TEST:crew.test.ts[closed]
+  // TEST:crew.test.ts[closed, finished]
   #toMend(id: string, by?: string): boolean {
     const judged = this.#checksOf(id).filter(({ outcome }) => outcome === "done" || outcome === "rejected").sort((a, b) => a.at - b.at);
     return judged.some((each) => {
@@ -1351,7 +1416,7 @@ export class Crew {
       if (!author) return true;
       const { thread } = found;
       const mended = saidBy(id, author.notes(), author.orders()).some((said) => said.outcome === "done" && said.asked > found.at && sharesThread(said, thread));
-      if (!mended) return true;
+      if (!mended && !(by && this.#ended(thread) && factsOfTask(author).state !== "working")) return true;
       const task = author.task();
       return task.role === "coder" && this.#undecided(task, this.#worksIn(task.folder), thread) !== undefined;
     });

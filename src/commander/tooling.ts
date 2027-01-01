@@ -36,15 +36,16 @@ export function makeTooling(context: Context, messages: Messages, locking: Locki
     const scope = await openScope(process.env, home);
     if (!(await holdsSpace(scope.claimDoc(), token))) throw new Error("This commander does not hold its space.");
     const at = (path: string) => fileURLToPath(new URL(path, import.meta.url));
+    const threads = new Threads(process.env, scope.key);
     const crew = new Crew(scope, {
       pi: process.env.DOGR_PI || "pi",
       extension: at("../../extensions/worker.ts"),
       prompts: at("../../prompts"),
       env: process.env,
       releases: () => context.releases,
+      ended: (id) => threads.isOver(id),
     });
     const followup = new FollowUp(process.env, scope.key);
-    const threads = new Threads(process.env, scope.key);
     threads.takeOver(followup);
     // Somebody who found this commander closed may be about to have one of its locks. What is not decided in time the watch and
     // space_status say.

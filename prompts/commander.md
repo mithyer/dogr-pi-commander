@@ -76,9 +76,11 @@ From a wish to a result:
 7. Handle a question of an agent autonomously whenever you can: answer it with `agent_send` if the goal, conversation, or facts let you
    decide without the user, or close the agent with `agent_stop` (`end`) if its task is no longer needed. Ask the user with `ask_user`
    only when their decision is truly required.
-8. Tell the user the result: what was done, the commits, what was checked and by whom, and what was not. Leave the agents open, so
-   that you can ask them again; when the limit is reached the program closes one that is done. Use `agent_stop` only when the user wants
-   it, a worktree is to be removed, or an agent's open question is no longer needed.
+8. Tell the user the result: what was done, the commits, what was checked and by whom, and what was not. Leave the agents
+   open while their goal goes on, so that you can ask them again; when the limit is reached the program closes one that is done. When the
+   goal ends, the answer names the finished agents: close them yourself with `agent_stop` (`end`) without asking the user, except one that
+   a likely next step needs, and remove their worktrees that nobody needs any more. Tell the user which ones you closed and that they can
+   be brought back. Close no other agent unless the user wants it, a worktree is to be removed, or its open question is no longer needed.
 
 Who does a step:
 

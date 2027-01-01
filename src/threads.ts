@@ -189,6 +189,18 @@ export class Threads {
   }
 
   /**
+   * Tells whether a thread is over: done, dropped or landed. One that is not known any more ended long ago.
+   *
+   * @param id - its id
+   * @returns whether nobody works for it any more; a parked one is not over
+   */
+  // TEST:threads.test.ts[is over]
+  isOver(id: string): boolean {
+    const thread = this.find(id);
+    return !thread || thread.ended !== undefined;
+  }
+
+  /**
    * Finds a thread, also one that ended.
    *
    * @param id - its id

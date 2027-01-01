@@ -8,7 +8,7 @@ import { type Landing, compare, sameLanding } from "../land.ts";
 import { headTree } from "../snapshot.ts";
 import { type Thread, nameThreads } from "../threads.ts";
 import { oneLine } from "../world.ts";
-import { listed, namedFiles, nextUp } from "./texts.ts";
+import { cleanUp, listed, namedFiles, nextUp } from "./texts.ts";
 import type { Context, Parts } from "./context.ts";
 import type { Messages } from "./messages.ts";
 import type { Locking } from "./locks.ts";
@@ -289,7 +289,7 @@ export function landingTool(context: Context, messages: Messages, locking: Locki
         if (left.length === 1) throw new Error(left[0]!.reason);
         if (left.length) throw new Error(["Nothing can land now:", ...piecesText(left)].join("\n"));
         // What was left after the last landing is in order by now.
-        if (threads.branchesOf(thread.id).some(({ landedBy }) => landedBy === thread.id)) return `Nothing is left to land. ${finish(thread.id)}`;
+        if (threads.branchesOf(thread.id).some(({ landedBy }) => landedBy === thread.id)) return `Nothing is left to land. ${finish(thread.id)}${cleanUp(parts)}`;
         throw new Error(pieces[0]?.over ?? `${thread.id} has no folder of its own by now. A branch lands from the folder in which its agents worked, before that is removed.`);
       }
       const { branch, base, tip, old, target, ahead, files, folder, data } = found;
@@ -359,7 +359,7 @@ export function landingTool(context: Context, messages: Messages, locking: Locki
         const rest = `${thread.id} is not over, because this is left of it. Call this again once it can land, or set goal_status, state "done", when the rest is not to land:`;
         return [...told, rest, ...piecesText(left)].join("\n");
       }
-      return [...told, `${finish(thread.id)} The branch ${branch} and its folder are still there.`].join("\n");
+      return [...told, `${finish(thread.id)} The branch ${branch} and its folder are still there.${cleanUp(parts)}`].join("\n");
     },
     ["thread", "base"],
   );

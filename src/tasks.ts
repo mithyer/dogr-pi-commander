@@ -279,6 +279,8 @@ export interface Seen {
   notes: number;
   /** Whether it already knows that the agent is gone. */
   gone: boolean;
+  /** When it learned that, in milliseconds; missing in those from before version 0.9.59. */
+  goneAt?: number;
   /** The number of the instruction for which it already heard that the agent takes long. */
   late?: number;
   /**

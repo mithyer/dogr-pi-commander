@@ -137,6 +137,31 @@ test("two threads: the first lands while the base is checked out nowhere, the se
   assert.match(await call("space_status"), /Active goal: three \(thread t3\)/);
 });
 
+test("clean-up: the landing names the finished agents and where they are", async (t) => {
+  const { call, goal, land, inTree, start, rests, ran, task, sent, messages, handlers, ctx } = await landing(t);
+  await goal("one");
+  const tree = await inTree("t1", "feat/one", "c1");
+  commit(tree, "one.txt");
+  ran("c1", tree, ["one.txt"], "done");
+  await start("debugger", "report", { checks: "c1" });
+  await rests("d1");
+  ran("d1", tree, [], "done");
+  await goal("two", "new");
+  await start("planner", "report", { thread: "t2" });
+  await rests("p1");
+  for (const id of ["c1", "d1", "p1"]) await until(() => sent.some((line) => line.includes(` ${id} handed in`)));
+  // pi takes the news into the conversation, also what came of the runs noted here.
+  await until(async () => {
+    for (const message of messages.splice(0)) await handlers.get("message_end")!({ message: { role: "custom", ...message } }, ctx);
+    await handlers.get("message_start")!({ message: {} }, ctx);
+    return ["c1", "d1", "p1"].every((id) => !task(id).seen().untold && task(id).seen().notes === task(id).notes().length);
+  });
+  const landed = await land("t1");
+  assert.match(landed, /t1 is landed\.[^]* are still there\. Finished and still open: c1 \("made-up", in the worktree feat\/one\), d1 \("made-up", in the worktree feat\/one\)\. Close them now/);
+  for (const id of ["c1", "d1"]) assert.match(await call("agent_stop", { task: id, how: "end", why }), /is closed/);
+  assert.doesNotMatch(await call("space_status"), /Finished agents/);
+});
+
 test("refused: each reason is told before the user is asked, and nothing moves", async (t) => {
   const { call, folder, goal, land, inTree, start, rests, ran, asked, task } = await landing(t);
   await assert.rejects(land(), /No thread is open/);

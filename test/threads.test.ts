@@ -103,6 +103,14 @@ test("states: calls without a thread mean the only open one, and what is over st
   assert.equal(threads.close("done", "t2", 9)?.ended, 9);
 });
 
+test("is over: what ended or is not known any more, and not what is open or parked", (t) => {
+  const threads = scratch(t).open();
+  for (const goal of ["one", "two", "three"]) threads.activate(goal, NEW);
+  threads.close("done", "t1");
+  threads.close("parked", "t2");
+  assert.deepEqual(["t1", "t2", "t3", "t9"].map((id) => threads.isOver(id)), [true, false, false, true]);
+});
+
 test("landed: only a thread that is open or done can land, and that is its end", (t) => {
   const { open } = scratch(t);
   const threads = open();

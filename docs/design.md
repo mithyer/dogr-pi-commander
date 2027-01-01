@@ -510,7 +510,7 @@ kept outside the repository.
 
 | Tool | Does | Through | Built |
 |---|---|---|---|
-| `space_status` | Lists the panes, agents, roles, states and tasks in scope, and the tasks of other commanders in the repository (section 4) | `shell world`, the workers' logs | yes |
+| `space_status` | Lists the panes, agents, roles, states and tasks in scope, the finished agents and those closed lately (section 7), and the tasks of other commanders in the repository (section 4) | `shell world`, the workers' logs | yes |
 | `agent_read` | Reads an agent's screen | `shell read` | yes |
 | `pane_read` | Reads the last questions and answers of a pi in a pane of the user, after the user agreed | `shell resume-args`, pi's session file | yes |
 | `task_report` | Reads the last report of a task, the plan of a planner, what it changed with permission, the refused tool calls, and those that ran without a question because the user switched that on (`passed`, section 8). While a call waits for an answer it reads only that call, unless `whole` asks for everything | the worker's log and the plan file | yes |
@@ -948,6 +948,18 @@ related: an agent rests with 130,000 to 190,000 tokens, and every further call r
 - **Agents stay open after their work.** When the limit is reached, plain code closes the one that rests longest among those that are
   surely done: it reported `done`, the commander was told, nothing about it waits for a decision or a correction, and the user did not
   type there. When there is none, the start is refused as before. A closed one comes back with `agent_reopen`.
+- **The commander closes finished agents at the end of a goal** (owner's decision of 2027-01-01; before, they stayed open until the limit
+  was reached or the user wanted it). It does so itself, without a question, and tells the user which ones; a wrong closing is undone with
+  "Bring back" (sections 4 and 5).
+  - **When it is told:** only in the answers of `goal_status` (`done`, `dropped`) and of `branch_land` when that ends the thread, with the
+    worktree of each agent. There is no message, no reminder and no turn of its own for it. `space_status` lists them at any time, and the
+    last five that were closed within two days and can come back, so that they are found in a new conversation as well.
+  - **Which ones** (`Crew.finished`): they rest, the commander heard of everything, and their work is over by the same rule by which their
+    closing wakes nobody (`Crew.#isOver`, section 9). Left out is one in whose pane the user typed since, one that was brought back and did
+    not work since, one that is likely needed soon, one whose work somebody checks now, and every one of a goal that is open or parked.
+  - **Findings of a goal that is over:** a debugger that rejected the work counts as finished too, because nobody mends it any more. Not
+    while the author is at work, a repair waits for a second look or a decision, a change of its own is not judged, or, for who judged
+    what a debugger changed, that change is still open. The coder whose work was rejected is not named: its work never came to an end.
 
 ### Fewer questions (asked, 2026-12-26)
 
@@ -1306,7 +1318,7 @@ parts it needs, and returns what others need of it or registers its tools.
   landing cost a request and looked like a failure). Over means: its last report was told and says `done`, or is the rejection of a debugger
   that checked the work of a coder or planner; nothing was given to it or asked by it since; and no change or finding of it waits for a
   check, a repair or a decision (`Crew.#isOver`). A finding waits until the work passed, or was mended and the repair of a coder decided
-  about, all in the thread of the finding. The closing is then shown as a plain line (`finished` in the details of the news), and whoever
+  about, all in the thread of the finding; once that thread is over it waits only for a repair that was begun (section 7). The closing is then shown as a plain line (`finished` in the details of the news), and whoever
   looks for the end of the conversation looks past it (`onlyClosed` in `src/resume.ts`). Every other agent that disappears wakes the model and is shown as a failure, as before.
 - **Plain code asks the user**, not the model: before a coder or a debugger starts next to uncommitted changes, or next to a working
   agent of the user where a worktree is no way (section 7), before a model the user did not set is used, before the work goes on after several failures, and before the commander goes on after
