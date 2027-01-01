@@ -10,7 +10,7 @@ const APP = "dgrm";
 /**
  * How long the commander has to rest before that is reported, in milliseconds. It rests for a moment again and again: between the report
  * of an agent and the turn that reads it, and between a model that failed and the next one. None of that is news for the user. It is
- * longer than the commander takes to notice a report (`LOOK_EVERY` in extensions/commander.ts) and this window to read it.
+ * longer than the commander takes to notice a report (`LOOK_EVERY` in src/commander/watch.ts) and this window to read it.
  */
 const HOLD = 5_000;
 

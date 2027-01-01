@@ -550,7 +550,7 @@ built is the extension `rpiv-ask-user-question`; what differs:
 
 A question of plain code stood in a tool call, and the commander stood still until the answer: with several goals side by side all of them
 waited for one yes. Now such a question waits 30 seconds as before (`ASK_WAIT`), and then the call ends and the question stays open
-(`OpenQuestions` in `src/ask.ts`, `askBeside` in `extensions/commander.ts`).
+(`OpenQuestions` in `src/ask.ts`, `askBeside` in `src/commander/messages.ts`).
 
 | Point | Rule |
 |---|---|
@@ -558,7 +558,7 @@ waited for one yes. Now such a question waits 30 seconds as before (`ASK_WAIT`),
 | A yes | Is a permission for the same call with the same facts, and the model is woken to make that call once more. The call does all of its checks again and finds the permission in place of asking. Nothing is ever done outside of a call. |
 | When it is told | As soon as the model is at rest, and all answers together. While it works an answer waits in the commander and not in the queue of pi: an interrupted run leaves that queue alone, so the answer would stand after the next words of the user. So Escape stops the run, and the answer starts the next one. Until then it is dropped when the same call was made meanwhile, when its thread is over or parked, and by `/stop`, `/new` and `/resume`, each with its note in `undelivered.json`. After a failure of the model the next model goes on first. |
 | The facts | What the answer depends on, in full and not as it is shown: for a landing the repository, folder, both branches, both commits, where the base is checked out, what the last debugger said, and the kind of the question; for a commit the folder, the branch, the message, and for each file its content before and after; for a push the folder, the remote with its addresses, the name there, the object and the commits that go out; for a lock its name, who holds it since when, and why that one does not go on. With anything else the user is asked anew, and the older yes is gone for good, also when everything becomes as it was. A yes to another question of the same call goes with it, because it was given for the same state; a question that comes up for the first time leaves the earlier ones alone. The reason that the model gives is no fact. |
-| Used up | By the end of the call, however it ends: done, refused, failed, or with nothing to do. Only a call that ends because its question is still open keeps what was agreed to, so one that asks twice keeps the first yes. This is done in one place, around every tool (`tool` in `extensions/commander.ts`), and not by the tools themselves. A call that fails before it is known what it is about uses up every yes of its tool. |
+| Used up | By the end of the call, however it ends: done, refused, failed, or with nothing to do. Only a call that ends because its question is still open keeps what was agreed to, so one that asks twice keeps the first yes. This is done in one place, around every tool (`tool` in `src/commander/tooling.ts`), and not by the tools themselves. A call that fails before it is known what it is about uses up every yes of its tool. |
 | Failures | One question for all calls about the same failures. A late yes counts as if the user had said "go on" when the question came up: what failed since was not seen and counts again, and a later word of the user takes its place. |
 | A lock | The thread is there when the question comes up, and waits for the lock as after a no. The model is told its id and to name it in the next call, because the first call could open a second thread. |
 | A no | The model is told. It also takes back the yes to another question of the same call. |
@@ -925,7 +925,7 @@ related: an agent rests with 130,000 to 190,000 tokens, and every further call r
   `space_status` goes on naming the closed one until its change is checked or skipped (`madeRoom` in `src/tasks.ts`), and its thread stands
   at "change to decide". With a dropped thread nothing has to be decided, so it is not named any more.
 - **Who checks a plan may run tests when the folder is free** (asked, 2026-12-30). It has no tool to edit files (`planCheck` in `src/tasks.ts`).
-  With each instruction plain code decides how it works (`planMode` in `extensions/commander.ts`), also when it is sent on or opened again:
+  With each instruction plain code decides how it works (`planMode` in `src/commander/rules.ts`), also when it is sent on or opened again:
   - **The folder is free:** nobody writes there, no other open thread has it as its place, and fewer than the allowed number of threads
     write. Then its run has the folder (`holds` of `Order`). It runs commands like any debugger, nobody else can start to write there, it
     counts as a writer, and what it changes is noted and has to be judged. All of this ends when it comes to rest or is gone. What the
@@ -1252,6 +1252,16 @@ The first milestones, M1 to M4, are built. What they were and what was tried for
   extension brings is not offered; the commander and its agents could not use it either. The models of Antigravity are the exception
   since 2026-12-24, and those of a plugin that is switched on for the commander since 2026-12-25 (section 3).
 - Program arguments are not shown to the model, because they can hold a password.
+
+### The commander extension
+
+`extensions/commander.ts` is the file pi loads and only puts the parts in `src/commander/` together. Each part is a function that gets the
+parts it needs, and returns what others need of it or registers its tools.
+
+- What several parts change stands in one `Context` (`src/commander/context.ts`); everything else stays inside its part.
+- The model gets the tools in the order in which they are registered, and the prompt cache depends on that order. So two files register
+  their tools in two steps (`startTool` and `agentTools`, `spaceTools` and `readingTools`).
+- `AGENTS.md` says what each file holds.
 
 ### Between the commander and its agents
 

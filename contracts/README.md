@@ -8,7 +8,7 @@ the code of this repository still writes and reads exactly this; the readers can
 | `claims.json` | Which spaces have a commander | `src/claim.ts`, `bin/dgrm.ts` | Dogr Desktop, Collie |
 | `ask.json` | The open question, how earlier ones ended, and what became of the answers | `src/phone.ts` | Collie, and through it the phone app |
 | `reply.json` | Answers from the phone | Collie | `src/reply.ts`, `src/phone.ts` |
-| `agent-news.json` | The `details` of the news about agents in the conversation of a commander | `extensions/commander.ts` | Collie, and through it the phone app |
+| `agent-news.json` | The `details` of the news about agents in the conversation of a commander | `src/commander/watch.ts` | Collie, and through it the phone app |
 | `labels.json` | The labels on the terminals of agents | `src/scope.ts` | Dogr Desktop, Collie |
 
 Each file has `about`, which explains it, and `samples` by name. The first three also name the document or the file that holds the data.
