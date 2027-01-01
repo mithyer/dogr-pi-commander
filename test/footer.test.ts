@@ -3,7 +3,7 @@
 import assert from "node:assert/strict";
 import { test } from "node:test";
 import { stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
-import { OURS } from "../src/ask.ts";
+import { OURS, TAKEN_BACK } from "../src/ask.ts";
 import { Buttons } from "../src/ui/buttons.ts";
 import { Footer, LastLine, tokens } from "../src/ui/footer.ts";
 
@@ -40,9 +40,10 @@ test("line: the numbers first, then what plugins tell, in the order of their key
   assert.equal(text(footer), "↑28k ↓128k R9.8M W370k CH99.3% $6.483 37.1%/1.0M (auto)");
   footer.take(status("mcp", "\x1b[35mMCP: 3 servers\nenabled\x1b[0m"));
   footer.take(status("cache", "warm"));
-  // Those two are ours and stand elsewhere, or nowhere.
+  // These are ours and stand elsewhere, or nowhere.
   footer.take(status("commander", "commander of app"));
   footer.take(status(OURS));
+  footer.take(status(TAKEN_BACK, "1"));
   assert.equal(text(footer), "↑28k ↓128k R9.8M W370k CH99.3% $6.483 37.1%/1.0M (auto) · warm MCP: 3 servers enabled");
   footer.take(status("mcp"));
   assert.match(text(footer), /\(auto\) · warm$/);

@@ -2,7 +2,7 @@
 // shows in two lines of its own.
 
 import { type Component, type TuiMouseEvent, type TuiMouseEventResult, truncateToWidth, visibleWidth } from "@earendil-works/pi-tui";
-import { OURS } from "../ask.ts";
+import { OURS, TAKEN_BACK } from "../ask.ts";
 import type { Buttons } from "./buttons.ts";
 import { grey, ink } from "./colors.ts";
 import { type PiRecord, oneLine } from "./talk.ts";
@@ -66,7 +66,7 @@ export class Footer implements Component {
     const { type, command, success, data } = record;
     if (type === "extension_ui_request" && record.method === "setStatus") {
       const key = String(record.statusKey ?? SPACE_STATUS);
-      if (key === SPACE_STATUS || key === OURS) return;
+      if (key === SPACE_STATUS || key === OURS || key === TAKEN_BACK) return;
       const text = oneLine(record.statusText);
       if (text) this.#statuses.set(key, { text, round: this.#round });
       else this.#statuses.delete(key);

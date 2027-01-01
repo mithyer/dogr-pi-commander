@@ -15,8 +15,9 @@ import { crewRig } from "./fixture.ts";
  * Loads the extension into a stand-in for pi and returns what it registered.
  *
  * @param foreign - the names and files of tools that others brought
+ * @param askWait - how long a call waits for an answer that may come later, in milliseconds
  */
-export function load(foreign: [string, string][] = []) {
+export function load(foreign: [string, string][] = [], askWait?: number) {
   const handlers = new Map<string, (event: any, ctx?: any) => Promise<any>>();
   const tools = new Map<string, any>();
   const commands = new Map<string, any>();
@@ -40,7 +41,7 @@ export function load(foreign: [string, string][] = []) {
     getThinkingLevel: () => "low",
     getAllTools: () => [...foreign.map(([name, path]) => ({ name, sourceInfo: { source: "cli", path } })), ...[...tools.keys()].map((name) => ({ name, sourceInfo: { source: "cli", path: "/made-up/commander.ts" } }))],
     sendMessage: (message: any) => (messages.push(message), details.push(message.details), sent.push(message.content)),
-  } as any);
+  } as any, askWait);
   return { handlers, tools, commands, sent, details, messages, models };
 }
 
@@ -59,8 +60,9 @@ function inFile({ roles = {}, limits = {} }: Parameters<typeof inSpace>[1]) {
 /**
  * Opens the extension in a space it holds, with stand-ins for the backend, the agents and the user. With `hidden` the backend cannot
  * answer when the session begins, until `show` is called. With `backend` the terminal of the commander belongs to that backend.
+ * `askWait` is as for {@link load}.
  */
-export async function inSpace(t: TestContext, settings: { roles?: Record<string, { model: string; thinking?: string }[]>; limits?: object }, { hidden = false, backend = "herdr" } = {}) {
+export async function inSpace(t: TestContext, settings: { roles?: Record<string, { model: string; thinking?: string }[]>; limits?: object }, { hidden = false, backend = "herdr", askWait }: { hidden?: boolean; backend?: string; askWait?: number } = {}) {
   const r = crewRig(t);
   if (backend === "dogr-backend") {
     delete r.env.HC_TERMINAL_ID;
@@ -81,7 +83,7 @@ export async function inSpace(t: TestContext, settings: { roles?: Record<string,
     for (const name of Object.keys(process.env)) if (!(name in before)) delete process.env[name];
     Object.assign(process.env, before);
   });
-  const pi = load();
+  const pi = load([], askWait);
   const asked: string[] = [];
   /** The whole text of every question and menu. */
   const texts: string[] = [];

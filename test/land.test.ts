@@ -5,6 +5,7 @@ import { execFileSync } from "node:child_process";
 import { readFileSync, rmSync, writeFileSync } from "node:fs";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
+import { Undelivered } from "../src/delivery.ts";
 import { snapshot } from "../src/snapshot.ts";
 import type { Report } from "../src/tasks.ts";
 import { TaskFolder, tasksPlace } from "../src/tasks.ts";
@@ -27,8 +28,8 @@ function commit(folder: string, file: string, text = `${file}\n`): string {
 }
 
 /** Opens a space whose folder is a repository, with what the tests here need. */
-async function landing(t: TestContext, agents = 5) {
-  const space = await inSpace(t, { limits: { agents } });
+async function landing(t: TestContext, agents = 5, askWait?: number) {
+  const space = await inSpace(t, { limits: { agents } }, { askWait });
   const project = repository(space.ctx.cwd);
   space.ctx.cwd = project.folder;
   const { call, start, r, scope } = space;
@@ -512,4 +513,103 @@ test("taken over: a thread that goes on with a branch another one landed has not
   const tip = commit(tree, "two.txt");
   assert.match(await land("t2"), /t2 is landed/);
   assert.equal(at(folder, "main"), tip);
+});
+
+/** A thread whose branch has a commit, in a space whose user answers later, when the test says so. */
+async function later(t: TestContext) {
+  const space = await landing(t, 5, 20);
+  await space.goal("one");
+  const tree = await space.inTree("t1", "feat/one", "c1");
+  const tip = commit(tree, "one.txt");
+  /** The answers that pi waits for. */
+  const open: ((yes: boolean) => void)[] = [];
+  const { confirm } = space.ctx.ui;
+  space.ctx.ui.confirm = async (...words) => {
+    await confirm(...words);
+    return new Promise<boolean>((resolve) => open.push(resolve));
+  };
+  space.asked.length = space.sent.length = 0;
+  /** Waits for the message that brings the answer. */
+  const word = async (pattern: RegExp) => void (await until(() => space.sent.some((line) => pattern.test(line))));
+  return { ...space, tree, tip, open, word };
+}
+
+test("later: the question stays open while another goal goes on, and the same call lands after a yes, once", async (t) => {
+  const { goal, land, start, rests, folder, tree, tip, open, word, asked, r, scope } = await later(t);
+  const first = at(folder, "main");
+  const said = await land();
+  assert.match(said, /^The user is asked whether to bring feat\/one into main and has not answered yet, so nothing was done\./);
+  assert.match(said, /do not call branch_land for t1 again before you are woken/);
+  // What belongs to another goal is not held up.
+  await goal("two", "new");
+  await start("coder", "report", { thread: "t2", fresh: "made up" });
+  await rests("c2");
+  assert.match(await land("t1"), /^The user is asked/);
+  assert.deepEqual([asked, at(folder, "main")], [["Landing"], first], "it is asked once");
+  /** What the next start would tell, should this one end now. */
+  const notes = () => new Undelivered(r.env, scope.key).notes.map(({ text }) => text);
+  assert.match(notes().join(), /closed together with dgrm.*bring feat\/one into main\? .*the user is asked anew/);
+
+  open[0]!(true);
+  await word(/^\[note of dgrm, not a message of the user\] The question whether to bring feat\/one into main was answered with yes\. Nothing is done yet: call branch_land for t1 again/);
+  assert.equal(at(folder, "main"), first, "only the call does it");
+  assert.match(await land("t1"), /^Landed: main/);
+  assert.deepEqual([asked.length, at(folder, "main")], [1, tip]);
+
+  await goal("three", "new");
+  await start("coder", "report", { worktree: "feat/one", thread: "t3", fresh: "made up" });
+  await rests("c3");
+  commit(tree, "two.txt");
+  assert.match(await land("t3"), /^The user is asked/, "the yes was for one landing");
+  assert.equal(at(folder, "main"), tip);
+});
+
+test("later: a yes does not count for a branch that moved, and a no is told and lands nothing", async (t) => {
+  const { land, folder, tree, tip, open, word, asked } = await later(t);
+  const first = at(folder, "main");
+  await land();
+  commit(tree, "late.txt");
+  open[0]!(true);
+  await word(/was answered with yes/);
+  assert.match(await land(), /^The user is asked/, "what would land now is asked about");
+  assert.deepEqual([asked.length, at(folder, "main")], [2, first]);
+  // Back to what the user agreed to first, but they were shown something else since.
+  gitIn(tree)("reset", "--quiet", "--hard", tip);
+  assert.match(await land(), /^The user is asked/);
+  assert.deepEqual([asked.length, at(folder, "main")], [3, first]);
+  open[2]!(false);
+  await word(/The user said no to this: bring feat\/one into main\. Nothing was done\./);
+  assert.match(await land(), /^The user is asked/);
+  assert.equal(at(folder, "main"), first);
+});
+
+test("later: a landing that asks twice asks each question once", async (t) => {
+  const { land, folder, tip, open, word, asked, texts, r } = await later(t);
+  const file = join(r.dir, "world.json");
+  const picture = JSON.parse(readFileSync(file, "utf8"));
+  picture.machines[1].workspaces[0].tabs[0].panes[1].foreground.cwd = folder;
+  writeFileSync(file, JSON.stringify(picture));
+  await land();
+  assert.match(texts.at(-1)!, /working there/);
+  open[0]!(true);
+  await word(/was answered with yes/);
+  await land();
+  assert.doesNotMatch(texts.at(-1)!, /working there/);
+  open[1]!(true);
+  await until(() => open.length === 2 && asked.length === 2);
+  assert.match(await land(), /^Landed: main/);
+  assert.deepEqual([asked.length, at(folder, "main")], [2, tip]);
+});
+
+test("later: /stop takes the question back, and that is no answer", async (t) => {
+  const { land, commands, ctx, folder, open, sent, asked } = await later(t);
+  const first = at(folder, "main");
+  await land();
+  Object.assign(ctx, { abort: () => {}, waitForIdle: async () => {} });
+  await commands.get("dgrm-stop-all")!.handler("", ctx);
+  open[0]!(true);
+  await new Promise((resolve) => setTimeout(resolve, 20));
+  assert.ok(!sent.some((line) => /answered with yes|said no/.test(line)), sent.join("\n"));
+  await assert.rejects(land("t1"), /t1 is parked/);
+  assert.deepEqual([asked.length, at(folder, "main")], [1, first]);
 });

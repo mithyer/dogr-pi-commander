@@ -7,7 +7,7 @@ import { basename, dirname, join } from "node:path";
 import { setTimeout as wait } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import type { ExtensionAPI, ExtensionContext, SessionEntry } from "@earendil-works/pi-coding-agent";
-import { type Named, askChoice, askYesNo } from "../src/ask.ts";
+import { ASK_WAIT, type Named, OpenQuestions, StillOpen, askChoice, askYesNo } from "../src/ask.ts";
 import { keepCache, prepareRequests } from "../src/cache.ts";
 import { holdsSpace } from "../src/claim.ts";
 import { EXCHANGES, changedAt, exchangesOf, reportedFile, sessionsOf, titleOf, usualAgentDir } from "../src/conversation.ts";
@@ -586,9 +586,10 @@ function lineOf({ agent, outcome, late, questions, unchecked, discarded, touched
  * The entry point pi calls.
  *
  * @param pi - the interface of pi for extensions
+ * @param askWait - how long a call waits for an answer that may come later, in milliseconds; only tests give another
  */
 // TEST:extension.test.ts[lock, unclaimed]
-export default function commander(pi: ExtensionAPI): void {
+export default function commander(pi: ExtensionAPI, askWait = ASK_WAIT): void {
   prepareRequests(pi);
   keepCache(pi);
   /** The space and its agents, once the claim was checked; every tool waits for it. */
@@ -623,6 +624,8 @@ export default function commander(pi: ExtensionAPI): void {
   const delivery = new Delivery();
   /** What the model was told and did not deal with yet. */
   const reminders = new Reminders();
+  /** The questions that do not hold up the work, and what the user agreed to there. */
+  const questions = new OpenQuestions(askWait);
   /** The tasks of other commanders beside which the user let this one work, by `Neighbor.key`. Only in memory: a new one asks again. */
   const beside = new Set<string>();
 
@@ -1448,6 +1451,50 @@ export default function commander(pi: ExtensionAPI): void {
   /** Asks with these lines above every question. */
   const asking = (ctx: ExtensionContext, about: string): Ask => (kind, question) => askYesNo(ctx, kind, `${about}\n\n${question}`);
 
+  /**
+   * Asks a question that does not hold up the work for long, see {@link OpenQuestions}. An answer that comes after the call wakes the model,
+   * which has to make the same call once more: only that checks everything again.
+   *
+   * @param parts - the space
+   * @param ctx - the context of the call
+   * @param kind - the kind of the question
+   * @param question - the question, with what it is for
+   * @param about - `tool` and `of` name the call and what it is for, `step` and `facts` are as in `Matter`, `goal` says what happens after a
+   *   yes, such as "bring x into y", and `thread` is the thread, if any
+   * @returns whether the user said yes
+   * @throws StillOpen when there is no answer yet
+   */
+  // TEST:land.test.ts[later]
+  const askBeside = (
+    { undelivered }: Parts,
+    ctx: ExtensionContext,
+    kind: Named,
+    question: string,
+    { tool, of, step, facts, goal, thread }: { tool: string; of: string; step: string; facts: unknown; goal: string; thread?: string },
+  ): Promise<boolean> => {
+    const again = `call ${tool} for ${of} again`;
+    /** Stands in a file as long as an answer could still be lost together with this program. */
+    const lost = `A question to the user was closed together with dgrm, and with it an answer that may have come: ${goal}? When that is still wanted, ${again}, and the user is asked anew.`;
+    return questions.ask(ctx, kind, question, {
+      call: `${tool} ${of}`,
+      step,
+      facts,
+      ...(thread ? { thread } : {}),
+      open:
+        `The user is asked whether to ${goal} and has not answered yet, so nothing was done. The question stays open in their window and holds up nothing else. ` +
+        `Go on with other work, and do not ${again} before you are woken with the answer. With nothing else to do, end your turn.`,
+      left: () => undelivered.keep({ text: lost, wake: true }),
+      dropped: () => undelivered.drop(lost),
+      answered: (yes) => {
+        reminders.busy();
+        const said = yes
+          ? `The question whether to ${goal} was answered with yes. Nothing is done yet: ${again} with the same parameters. It checks everything once more, and when something changed since, the user is asked again.`
+          : `The user said no to this: ${goal}. Nothing was done. Do not ask the same again by yourself; ask how to go on, or go on with other work.`;
+        bring(ctx, true, `${NOTE}${said}`, () => undelivered.drop(lost));
+      },
+    });
+  };
+
   /** Opens the space and makes sure that the start command claimed it for this very pi. */
   const open = async (): Promise<Parts> => {
     const { home, token } = takeOver(process.env);
@@ -1648,11 +1695,12 @@ export default function commander(pi: ExtensionAPI): void {
     undelivered.keep({ text: locksUntold });
   };
 
-  /** Finds the open goals that nobody works on and nothing will wake the commander for. */
+  /** Finds the open goals that nobody works on and nothing will wake the commander for; the answer to an open question will. */
   // TEST:extension.test.ts[goal_status, crashed]
   const goalsLeft = ({ crew, followup, threads }: Parts): Thread[] => {
     // One that waits for another thread or for a lock has nothing to go on with.
-    const open = threads.open.filter((each) => !threads.waitsFor(each).length && !onlyWaits(each));
+    const asked = questions.threads;
+    const open = threads.open.filter((each) => !threads.waitsFor(each).length && !onlyWaits(each) && !asked.includes(each.id));
     if (!open.length || followup.scheduled.length || crew.list().some((agent) => agent.state === "working")) return [];
     return open;
   };
@@ -1847,6 +1895,7 @@ export default function commander(pi: ExtensionAPI): void {
     description: "Interrupts the commander and all of its agents",
     handler: async (_args, ctx) => {
       reminders.stop();
+      questions.clear();
       // First the commander, so that it cannot start another agent behind this.
       ctx.abort();
       await ctx.waitForIdle();
@@ -1864,7 +1913,11 @@ export default function commander(pi: ExtensionAPI): void {
     },
   });
 
-  pi.on("session_shutdown", async () => clearInterval(timer));
+  pi.on("session_shutdown", async (event) => {
+    clearInterval(timer);
+    // Another conversation knows nothing of them. When the program closes, its next start tells that they are gone.
+    questions.clear(event.reason === "quit" || event.reason === "reload");
+  });
 
   pi.on("input", async (event) => {
     if (event.source === "extension") return;
@@ -2045,7 +2098,11 @@ export default function commander(pi: ExtensionAPI): void {
       async execute(_id, params, _signal, _update, ctx) {
         const all = await parts();
         if (!releases) await nameReleases(all.scope, ctx.cwd);
-        const said = await run(all, params, ctx);
+        const said = await run(all, params, ctx).catch((error) => {
+          // That is no failure: the question stays open, and the work goes on beside it.
+          if (error instanceof StillOpen) return error.message;
+          throw error;
+        });
         const { text, last, details } = typeof said === "string" ? { text: said, last: false } : said;
         return { content: [{ type: "text", text }], details, ...(last ? { terminate: true } : {}) };
       },
@@ -2926,44 +2983,53 @@ export default function commander(pi: ExtensionAPI): void {
       /** Counts who else works where files would change. */
       const others = async () => (target ? (await writersThere(scope, target)).length + (await usersAt(scope, target, ctx.cwd)) : 0);
       const busy = await others();
-      const confirm = asking(ctx, purpose(`bring ${branch} into ${base}`, params.why));
+      const goal = `bring ${branch} into ${base}`;
+      const call = { tool: "branch_land", of: thread.id };
       /** Whether the check counted when the last question opened. */
       let passed = false;
       /** Asks the question that fits the check at this very moment: its kind decides whether the question may be answered without the user. */
-      const ask: Ask = (_kind, question) => {
+      const ask = (step: string, question: string, facts: string): Promise<boolean> => {
         passed = isPassed(parts, thread.id, found);
         const waits = passed ? "" : "No debugger passed exactly these commits, so this question waits for you, however long it takes.\n\n";
-        return confirm(passed ? "landingPassed" : "landing", waits + question);
+        // Who else changed the same files is only a hint: it changes all the time while others work, and nobody decides by it.
+        const about = { ...call, step, goal, thread: thread.id, facts: [data, folder, branch, base, tip, old, target, facts] };
+        return askBeside(parts, ctx, passed ? "landingPassed" : "landing", `${purpose(goal, params.why)}\n\n${waits}${question}`, about);
       };
-      if (target && !(await mayMove(parts, target, ctx.cwd, ask, "landing", `Move ${base} forward in ${target}`))) {
+      if (target && !(await mayMove(parts, target, ctx.cwd, (_kind, question) => ask("moving", question, question), "landing", `Move ${base} forward in ${target}`))) {
         return "Not landed: the user does not want the files to change there now. Ask how to go on.";
       }
       const same = await alsoChanged(parts, thread.id, found);
+      const check = await checkText(parts, thread.id, found);
       const text = [
         `${ahead.length} commit(s) of ${nameThreads([thread])} go from ${branch} into ${base}, ${files.length} file(s):`,
         ...listed(ahead),
         "",
-        await checkText(parts, thread.id, found),
+        check,
         ...(same.length ? ["Others changed the same files, so they have to look again afterwards:", ...listed(same)] : []),
         target ? `${base} is checked out in ${target}; the files there change.` : `${base} is checked out nowhere, so no file changes.`,
         "",
         `Move ${base} forward to ${tip.slice(0, 12)}? Nothing is pushed.`,
       ];
-      if (!(await ask("landing", text.join("\n")))) return "Not landed: the user does not want this now. Ask how to go on.";
+      if (!(await ask("landing", text.join("\n"), check))) return "Not landed: the user does not want this now. Ask how to go on.";
       // The question can stand for long. What goes in is what the user saw, or nothing.
+      const changed = (why: string) => {
+        questions.done(`${call.tool} ${call.of}`);
+        return why;
+      };
       try {
         const now = (await survey(parts, mine(thread.id), named, ctx.cwd)).find((piece) => piece.folder === folder);
         if (now?.reason) throw new Error(now.reason);
         if (!now?.landing || !sameLanding(found, now.landing) || (await others()) > busy || (passed && !isPassed(parts, thread.id, found))) {
-          return "Not landed: a branch, or who works there, changed while the user was asked, or its check did. Call this again, so that the user sees how it is now.";
+          return changed("Not landed: a branch, or who works there, changed while the user was asked, or its check did. Call this again, so that the user sees how it is now.");
         }
         // Once more: looking at the branches took a while, and after the base has moved it is too late to refuse.
         mine(thread.id);
       } catch (error) {
-        return `Not landed, because something changed while the user was asked: ${(error as Error).message}`;
+        return changed(`Not landed, because something changed while the user was asked: ${(error as Error).message}`);
       }
       if (target) await scope.forward(target, tip);
       else await scope.moveBranch(folder, base, tip, old);
+      questions.done(`${call.tool} ${call.of}`);
       // Also for a base that the call named: the branch must never go into another one later.
       threads.made({ data, branch, base, thread: thread.id, landed: tip, landedBy: thread.id });
       const behind = threads.open.filter((each) => {
