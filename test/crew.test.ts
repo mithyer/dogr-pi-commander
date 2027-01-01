@@ -1254,6 +1254,88 @@ test("reopen: a folder that is gone may be missing only for who makes it again, 
   assert.match(folder.orders().at(-1)!.text!, /^You were closed[^]*made again from its branch[^]*dependencies[^]*report again$/);
 });
 
+test("bring back: an agent is there again as it rested, without an instruction, and learns of it with the next one", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  const limits = { agents: 1, rounds: 3, minutes: 30 };
+  const back = { models: [{ model: "made-up/fake" }], limits };
+  await crew.start({ ...wanted(r, "report"), locks: ["release:/made-up"] });
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  const session = converse(r, folder);
+  await next(crew);
+  await assert.rejects(crew.bringBack("c1", back), /c1 is open already/);
+  await crew.end("c1");
+  const orders = folder.orders();
+  // Pressed twice: the second one finds it there.
+  const [first, second] = await Promise.allSettled([crew.bringBack("c1", back), crew.bringBack("c1", back)]);
+  assert.equal(first.status, "fulfilled");
+  assert.match(String((second as PromiseRejectedResult).reason), /c1 is open already/);
+  const [agent] = crew.list();
+  assert.deepEqual([agent!.task, agent!.state, agent!.outcome], ["c1", "report", "done"]);
+  assert.deepEqual([folder.orders(), folder.task().locks, existsSync(session)], [orders, undefined, true]);
+  assert.deepEqual([crew.news(30), (await crewOf(r)).crew.news(30)], [[], []]);
+  const run = readFileSync(join(r.dir, "calls.jsonl"), "utf8").split("\n").findLast((line) => line.includes('"run"'))!;
+  const { args } = JSON.parse(run);
+  assert.equal(args[args.indexOf("--session") + 1], session);
+
+  await crew.send("c1", "report more");
+  assert.match(folder.orders().at(-1)!.text!, /^You were closed and are open again[^]*\n\nreport more$/);
+  assert.equal((await next(crew)).outcome, "done");
+  await crew.send("c1", "report once more");
+  assert.equal(folder.orders().at(-1)!.text, "report once more", "it is told once");
+});
+
+test("bring back: refused in the middle of its work and at the limit, beside a writer it is not, and a failed one is gone without old news", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  const limits = { agents: 2, rounds: 3, minutes: 30 };
+  const back = { models: [{ model: "made-up/fake" }], limits };
+  const folder = (id: string) => new TaskFolder(join(tasksPlace(r.env, scope.key), id));
+  await crew.start(wanted(r, "work"));
+  converse(r, folder("c1"));
+  await crew.end("c1");
+  await assert.rejects(crew.bringBack("c1", back), /c1 was closed in the middle of its work/);
+
+  await crew.start(wanted(r, "report"));
+  converse(r, folder("c2"));
+  await next(crew);
+  await crew.end("c2");
+  for (const model of ["made-up/broken", "made-up/norun"]) {
+    await assert.rejects(crew.bringBack("c2", { models: [{ model }], limits }), /did not start|no terminal/);
+    assert.deepEqual([crew.list(), crew.news(30)], [[], []]);
+  }
+  // A resting agent writes nothing, so it may come back beside one at work.
+  await crew.start(wanted(r, "work"));
+  await crew.bringBack("c2", back);
+  assert.deepEqual(crew.news(30), []);
+  await crew.end("c2");
+  await crew.start(wanted(r, "report", "planner"));
+  await next(crew);
+  folder("p1").note({ kind: "user" });
+  await assert.rejects(crew.bringBack("c2", back), /which is the limit/);
+  assert.deepEqual(crew.list().map(({ task }) => task), ["c3", "p1"]);
+  // One that is surely done goes for it.
+  await crew.send("p1", "report");
+  await next(crew);
+  assert.equal((await crew.bringBack("c2", back)).closed, "p1");
+});
+
+test("bring back: a folder that was made again is told with the first instruction, also when it was closed in between", async (t) => {
+  const r = crewRig(t);
+  const { crew, scope } = await crewOf(r);
+  const limits = { agents: 3, rounds: 3, minutes: 30 };
+  const back = { models: [{ model: "made-up/fake" }], limits };
+  await crew.start(wanted(r, "report"));
+  const folder = new TaskFolder(join(tasksPlace(r.env, scope.key), "c1"));
+  converse(r, folder);
+  await next(crew);
+  await crew.end("c1");
+  await crew.bringBack("c1", { ...back, remade: true });
+  await crew.end("c1");
+  await crew.reopen("c1", { ...back, instruction: "report" });
+  assert.match(folder.orders().at(-1)!.text!, /made again from its branch/);
+});
+
 test("reopen: one that never came up because its commander was closed does not stay open for ever", async (t) => {
   const r = crewRig(t);
   const { crew, scope } = await crewOf(r);

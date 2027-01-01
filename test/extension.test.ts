@@ -6,7 +6,7 @@ import { type TestContext, test } from "node:test";
 import { FOCUS_REMINDER, describe, remindGoal, remindQuestions, tell } from "../extensions/commander.ts";
 import { type AgentFacts, Crew } from "../src/crew.ts";
 import { WAKE_UNIT_VAR } from "../src/followup.ts";
-import { CRASHED_VAR, RENEWED_VAR, STOP_ALL } from "../src/launch.ts";
+import { BRING_BACK, CRASHED_VAR, RENEWED_VAR, STOP_ALL } from "../src/launch.ts";
 import { nameSpace } from "../src/neighbors.ts";
 import { openScope } from "../src/scope.ts";
 import { changedFiles, changedLines, snapshot } from "../src/snapshot.ts";
@@ -22,7 +22,7 @@ import { agent as answered, lines, session, user } from "./sessions.ts";
 test("lock: only the tools of the commander may run", async () => {
   const { handlers, tools, commands } = load();
   // The user writes plain text and presses buttons; any other command would be a way around that.
-  assert.deepEqual([...commands.keys()], [STOP_ALL]);
+  assert.deepEqual([...commands.keys()].sort(), [BRING_BACK, STOP_ALL]);
   const ask = handlers.get("tool_call")!;
   for (const toolName of ["bash", "edit", "write", "read", "mcp__x__y"]) {
     assert.equal((await ask({ toolName })).block, true, toolName);
@@ -1364,6 +1364,69 @@ test("reopen: a removed worktree is made again with its branch, and a no of the 
   assert.match(c1.orders().at(-1)!.text!, /made again from its branch/);
   assert.match(await call("space_status"), /"branch":"side","folder":"[^"]*side","space":"sp-home\.w3"/);
   assert.deepEqual(bases(), before, "the branch keeps its base");
+});
+
+test("bring back: the user has a closed agent there again without a question, and the commander only reads of it", async (t) => {
+  const { r, scope, user, asked, call, start, ctx, commands, notified, sent, options, handlers } = await inSpace(t, { limits: { agents: 2 } });
+  const { folder: project } = repository(ctx.cwd);
+  ctx.cwd = project;
+  await call("worktree_add", { branch: "side" });
+  await start("coder", "report", { worktree: "side" });
+  const c1 = taskOf(r.env, scope.key, "c1");
+  await rests(c1, 1);
+  await until(() => sent.some((line) => line.includes("coder c1 handed in")));
+  const place = c1.task().folder;
+  writeFileSync(join(r.dir, "one.jsonl"), "made-up");
+  const started = c1.notes().find((note) => note.kind === "started")!;
+  c1.note({ ...started, session: join(r.dir, "one.jsonl") });
+  // The user closes it.
+  process.kill(started.pid, "SIGKILL");
+  c1.note({ kind: "ended" });
+  await until(() => c1.seen().gone);
+  await call("worktree_remove", { branch: "side" });
+  await handlers.get("session_start")!({ reason: "new" }, ctx);
+  const orders = c1.orders().length;
+  sent.length = options.length = notified.length = 0;
+  user.confirm = false;
+  asked.length = 0;
+  const back = (args: string) => commands.get(BRING_BACK).handler(args, ctx);
+
+  await back("c1");
+  assert.match(notified.at(-1)!, /^c1 is back[^]*made again from the branch side/);
+  assert.deepEqual([asked, existsSync(place), c1.orders().length], [[], true, orders]);
+  assert.match(sent.at(-1)!, /^\[note of dgrm[^]*The user brought c1 \(made-up\) back[^]*Leave it open/);
+  await new Promise((done) => setTimeout(done, 1_500));
+  assert.deepEqual(options.map((how) => how?.triggerTurn ?? false), [false], "nothing wakes the commander");
+  assert.match(await call("space_status"), /"task":"c1"/);
+
+  await back("c1");
+  assert.match(notified.at(-1)!, /^c1 was not brought back: c1 is open already/);
+  await back("c9");
+  assert.match(notified.at(-1)!, /^c9 was not brought back: There is no task c9/);
+  assert.equal(sent.length, 1);
+  // The commander can go on with it.
+  user.confirm = true;
+  await call("goal_status", { state: "active", summary: "one" });
+  assert.match(await call("agent_send", { task: "c1", instruction: "report" }), /^Sent to c1/);
+  assert.match(c1.orders().at(-1)!.text!, /^You were closed[^]*made again from its branch/);
+});
+
+test("bring back: one that was at work is left to the commander, and its worktree is not made for nothing", async (t) => {
+  const { r, scope, call, start, ctx, commands, notified, sent } = await inSpace(t, {});
+  const { folder: project } = repository(ctx.cwd);
+  ctx.cwd = project;
+  await call("worktree_add", { branch: "side" });
+  await start("coder", "work", { worktree: "side" });
+  const c1 = taskOf(r.env, scope.key, "c1");
+  const place = c1.task().folder;
+  writeFileSync(join(r.dir, "one.jsonl"), "made-up");
+  c1.note({ ...c1.notes().find((note) => note.kind === "started")!, session: join(r.dir, "one.jsonl") });
+  await call("agent_stop", { task: "c1", how: "end" });
+  await call("worktree_remove", { branch: "side" });
+  sent.length = 0;
+  await commands.get(BRING_BACK).handler("c1", ctx);
+  assert.match(notified.at(-1)!, /^c1 was not brought back: c1 was closed in the middle of its work.*[Aa]sk the commander to open it again/);
+  assert.deepEqual([existsSync(place), sent], [false, []]);
 });
 
 test("reuse: a resting agent of the same role is offered before a new one starts, with what it knows", async (t) => {

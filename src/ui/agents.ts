@@ -1,5 +1,6 @@
 // The side of the window with the agents: a card for each one with the newest of what the commander and it said to each other, and a
-// floating window with everything of one agent. Nothing can be sent from here, because the commander has to know what its agents were told.
+// floating window with everything of one agent. Nothing can be said to an agent from here, because the commander has to know what its agents
+// were told. Only a closed one can be brought back.
 
 import {
   type Component,
@@ -14,6 +15,7 @@ import {
 } from "@earendil-works/pi-tui";
 import { bright } from "./beat.ts";
 import { BAR, type Hue, SEAT_HUES, bold, ink, inverse, pale } from "./colors.ts";
+import { Buttons } from "./buttons.ts";
 import { type Exchange, type Glance, type Turn, glance } from "./exchange.ts";
 import { CROSS, FRAME, frame, middleRoom, onCross, pill, thumbStyle } from "./frame.ts";
 import { Scroll } from "./scroll.ts";
@@ -398,6 +400,8 @@ export interface AgentWindowActions {
   close(): void;
   /** Shows the next agent, or the one before with -1. */
   step(by: 1 | -1): void;
+  /** Brings the agent back, which is closed. */
+  bringBack(): void;
 }
 
 /**
@@ -415,6 +419,10 @@ export class AgentWindow implements Component, Focusable {
   #exchange: Exchange;
   /** A text is read from its end, where the newest stands. */
   readonly #scroll = new Scroll();
+  /** The button of a closed agent. */
+  readonly #back: Buttons;
+  /** The line of the frame where the button stands, as it was drawn last; nothing without one. */
+  #backAt?: number;
   #drawn?: { width: number; lines: string[] };
 
   /**
@@ -426,6 +434,7 @@ export class AgentWindow implements Component, Focusable {
     this.#exchange = exchange;
     this.#height = height;
     this.#actions = actions;
+    this.#back = new Buttons(["Bring back"], () => this.#actions.bringBack());
   }
 
   /** The agent and what was said. */
@@ -445,16 +454,19 @@ export class AgentWindow implements Component, Focusable {
     if (this.#drawn?.width !== inner) this.#drawn = { width: inner, lines: this.#draw(inner) };
     const { lines } = this.#drawn;
     // It is as high as its text, but not so low that it jumps from one agent to the next.
-    const room = Math.max(1, Math.min(this.#height() - 2, Math.max(LOWEST, lines.length)));
+    const closed = this.#exchange.agent.state === "gone";
+    const below = closed ? ["", ...this.#back.render(inner)] : [];
+    const room = Math.max(1, Math.min(this.#height() - 2 - below.length, Math.max(LOWEST, lines.length)));
+    this.#backAt = closed ? 1 + room + 1 : undefined;
     const top = this.#scroll.lay(lines.length, room);
     const { agent } = this.#exchange;
     const { hue } = stateOf(this.#exchange);
-    return frame(hue, filled(lines.slice(top, top + room), room), width, {
+    return frame(hue, [...filled(lines.slice(top, top + room), room), ...below], width, {
       title: `${named(agent.task)} ${bold(clean(agent.title).replace(/\s+/g, " "))}`,
       end: `${badge(this.#exchange, width - visibleWidth(CROSS) - 1 - BESIDE)} ${CROSS}`,
-      foot: grey("Esc closes · ↑↓ scroll · ←→ other agents"),
+      foot: grey(closed ? "Enter brings it back · Esc closes · ↑↓ scroll" : "Esc closes · ↑↓ scroll · ←→ other agents"),
       footEnd: grey(this.place),
-      thumb: (line) => this.#scroll.thumb(line),
+      thumb: (line) => line < room && this.#scroll.thumb(line),
     });
   }
 
@@ -491,6 +503,7 @@ export class AgentWindow implements Component, Focusable {
     if (this.#scroll.key(data)) return;
     if (matchesKey(data, Key.left)) this.#actions.step(-1);
     else if (matchesKey(data, Key.right) || matchesKey(data, Key.tab)) this.#actions.step(1);
+    else if (this.#backAt !== undefined && matchesKey(data, Key.enter)) this.#actions.bringBack();
   }
 
   handleMouse(event: TuiMouseEvent): TuiMouseEventResult | undefined {
@@ -498,6 +511,7 @@ export class AgentWindow implements Component, Focusable {
       this.#actions.close();
       return { handled: true };
     }
-    return this.#scroll.mouse(event, 1);
+    const pressed = this.#backAt === undefined ? undefined : this.#back.handleMouse({ ...event, x: event.x - FRAME / 2, y: event.y - this.#backAt });
+    return pressed ?? this.#scroll.mouse(event, 1);
   }
 }

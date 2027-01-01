@@ -63,8 +63,9 @@ look at them, run this in the project:
 pi --session-dir ~/.local/state/dogr-pi-commander/<space>/agent-conversations --resume
 ```
 
-An agent that is closed can come back: ask the commander to open it again. It goes on with its own conversation under the same task. You
-are asked first when it was not the commander that closed it. This works as long as the files of its task are there, which is
+An agent that is closed can come back. Click it below "Closed" and press "Bring back": it is there again as it rested, with its whole
+conversation, and no model is called. Or ask the commander to open it again with something to do, also when it was closed in the middle of its
+work. You are then asked first when it was not the commander that closed it. This works as long as the files of its task are there, which is
 30 days after its last work. When its worktree was removed, the folder is made again from its branch; what git ignores, such as dependencies, is missing there.
 
 The commander has its own window: the conversation, a frame that says what it sees and who it gives what, floating windows with buttons

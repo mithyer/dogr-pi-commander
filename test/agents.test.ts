@@ -130,7 +130,7 @@ test("cards: the arrows choose one and Enter opens it, also after the order chan
 /** Makes a floating window of at most 14 lines, and notes what it asks for. */
 function floating(shown: Exchange) {
   const asked: (string | number)[] = [];
-  const window = new AgentWindow(shown, () => 14, { close: () => asked.push("close"), step: (by) => asked.push(by) });
+  const window = new AgentWindow(shown, () => 14, { close: () => asked.push("close"), step: (by) => asked.push(by), bringBack: () => asked.push("back") });
   /** What stands inside of the frame. */
   const inside = (width = 60) => plain(window.render(width)).slice(1, -1).map((line) => line.slice(2, -2).trimEnd());
   const mouse = (type: string, x: number, y: number, more = {}) => window.handleMouse({ type, button: "left", x, y, width: 60, ...more } as any);
@@ -175,6 +175,29 @@ test("window: starts at the end and follows it, until the user scrolls up", () =
   window.handleInput("\x1b[H");
   window.exchange = { ...upTo(20), agent: exchange("c2", "working").agent };
   assert.equal(inside().at(-1), "· event 20.");
+});
+
+test("window: a closed agent can be brought back with its button or Enter, and no other one", () => {
+  const long = Array.from({ length: 30 }, (_none, at): Turn => ({ kind: "event", text: `event ${at + 1}.` }));
+  const { window, asked, inside, mouse } = floating(exchange("c1", "gone", long));
+  const shown = inside();
+  const at = shown.findIndex((line) => line.includes("Bring back"));
+  assert.ok(at > 0 && shown[at - 2]!.includes("event 30."), "it stands below the text");
+  assert.equal(window.render(60).length, 14, "the window is no higher for it");
+  for (const line of window.render(60)) assert.equal(visibleWidth(line), 60);
+  mouse("click", 5, at + 1);
+  window.handleInput("\r");
+  assert.deepEqual(asked, ["back", "back"]);
+  // The keys still scroll, and the button stays.
+  window.handleInput("\x1b[H");
+  assert.match(inside().join("\n"), /event 1\.[^]*Bring back/);
+  for (const state of ["report", "working"] as const) {
+    window.exchange = exchange("c1", state, long);
+    assert.doesNotMatch(inside().join("\n"), /Bring back/);
+    window.handleInput("\r");
+    mouse("click", 5, at + 1);
+  }
+  assert.equal(asked.length, 2);
 });
 
 test("window: the cross closes it, and the arrows lead to the other agents", () => {

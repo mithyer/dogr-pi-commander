@@ -6,7 +6,7 @@ import { StringDecoder } from "node:string_decoder";
 import { type Terminal, formatProgramResume, formatProgramResumeClear, takeProgramResumeToken } from "@earendil-works/pi-tui";
 import { findBridge } from "../antigravity.ts";
 import { conversationsOf, folderOf } from "../conversation.ts";
-import { NEWEST_PI, STOP_ALL, STOP_RUN } from "../launch.ts";
+import { BRING_BACK, NEWEST_PI, STOP_ALL, STOP_RUN } from "../launch.ts";
 import { AskFile, type Move } from "../phone.ts";
 import { installedPlugins, pluginsFor } from "../plugins.ts";
 import { answersText } from "../questions.ts";
@@ -462,6 +462,12 @@ export function runUi(
         stopAll: () => {
           declineAll();
           send({ id: "stop", type: "prompt", message: `/${STOP_ALL}` });
+        },
+        // TEST:ui.test.ts[window: Enter]
+        bringBack: (task) => {
+          talk.note(`Bringing ${task} back …`, "info");
+          send({ id: "back", type: "prompt", message: `/${BRING_BACK} ${task}` });
+          screen.update();
         },
         conversations: () => (resume ? conversationsOf(resume.conversations, remembered) : []),
         resume: (path) => {

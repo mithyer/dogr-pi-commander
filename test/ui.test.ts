@@ -10,7 +10,7 @@ import { setTimeout as sleep } from "node:timers/promises";
 import { fileURLToPath } from "node:url";
 import { type ProgramStatus, type Terminal, stripTerminalSequences, visibleWidth } from "@earendil-works/pi-tui";
 import { readSettings } from "../src/roles.ts";
-import { STOP_ALL, STOP_RUN } from "../src/launch.ts";
+import { BRING_BACK, STOP_ALL, STOP_RUN } from "../src/launch.ts";
 import { type AskDocument, askFolder } from "../src/phone.ts";
 import { SettingsWindow } from "../src/ui/settings.ts";
 import { TaskFolder } from "../src/tasks.ts";
@@ -1360,6 +1360,25 @@ test("window: the agents stand beside the conversation, or on a page of their ow
   // The keys belong to the box again, and what was typed above it did not get there.
   await after(() => write("again"), () => terminal.text.includes("Heard again."), "the box has the keys");
   await after(() => ((terminal.columns = 80), terminal.resized()), () => terminal.text.includes("Agents (Ctrl+T)"), "the window is narrow again");
+});
+
+test("window: Enter in the window of a closed agent has the extension bring it back", async (t) => {
+  const { terminal, told, tasks } = open(t);
+  await until(() => told().length > 1, "pi listens");
+  const folder = TaskFolder.create(tasks, { role: "coder", title: "CSV export", folder: "/made-up/shop", models: [{ model: "a/b" }], since: Date.now() });
+  folder.note({ kind: "started", pid: process.pid });
+  await until(() => terminal.text.includes("Agents (Ctrl+T)"), "the agent is there");
+  folder.note({ kind: "ended" });
+  folder.markSeen({ notes: 2, gone: true });
+  terminal.press("\x14");
+  await until(() => terminal.text.includes("Closed"), "it is closed");
+  terminal.press("\r");
+  await until(() => terminal.text.includes("Bring back"), "its window is open");
+  terminal.written = "";
+  terminal.press("\r");
+  await until(() => ofType(told, "prompt").at(-1)?.message === `/${BRING_BACK} c1`, "the extension is told");
+  terminal.press("\x1b");
+  await until(() => terminal.text.includes("Bringing c1 back"), "the user reads it");
 });
 
 test("window: the line between the sides follows the mouse and the keys, and its place is kept", async (t) => {

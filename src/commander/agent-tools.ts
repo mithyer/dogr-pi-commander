@@ -1,14 +1,16 @@
 // The tools with which the commander directs its agents: start, send, open again, answer, stop and look at the screen, and leave out a check.
 
 import { join } from "node:path";
+import type { ExtensionContext } from "@earendil-works/pi-coding-agent";
 import { type AgentFacts, type Crew, checksPlan, onlyReads } from "../crew.ts";
+import { BRING_BACK } from "../launch.ts";
 import { ownLocks } from "../locks.ts";
 import { purpose } from "../purpose.ts";
 import { type Choice, ROLES, type Role, isModelName, modelsSet, troubleOf } from "../roles.ts";
 import { tasksPlace } from "../tasks.ts";
 import { oneLine } from "../world.ts";
 import type { Worktree } from "../worktrees.ts";
-import { elsewhereText, experience, REUSE } from "./texts.ts";
+import { elsewhereText, experience, NOTE, REUSE } from "./texts.ts";
 import type { Context } from "./context.ts";
 import type { Models } from "./models.ts";
 import type { Messages } from "./messages.ts";
@@ -230,7 +232,7 @@ export function startTool(context: Context, models: Models, messages: Messages, 
 }
 
 /**
- * Registers the tools for agents that are already there.
+ * Registers the tools for agents that are already there, and the command with which the user brings a closed one back.
  *
  * @param context - what the parts of the commander share
  * @param models - which models an agent gets
@@ -240,15 +242,61 @@ export function startTool(context: Context, models: Models, messages: Messages, 
  * @param rules - what has to be right before an agent works or files change
  */
 export function agentTools(context: Context, models: Models, messages: Messages, locking: Locking, tooling: Tooling, rules: Rules): void {
-  const { read, reminders, settingsNow } = context;
+  const { pi, read, reminders, settingsNow } = context;
   const { usable, agentOf, othersFor } = models;
   const { asking } = messages;
   const { lockLine, lostLine, lockNames, lookerFor, orWait, gotLocks, locks, newLock } = locking;
-  const { tool, placeOf, namedThread, thread, task, card, why } = tooling;
+  const { parts, tool, placeOf, namedThread, thread, task, card, why } = tooling;
   const {
     kept, findingIn, onlyFinder, mayTouch, mayGoOn, unchecked, mayShare, othersIn, planMode, modeLine, mayWrite, claimPlace, settle, mayGoTo,
     usersAt,
   } = rules;
+
+  /** Finds the models with which a closed agent can be opened now, with what the user set for them if that changed; nothing when there is none. */
+  const modelsNow = (crew: Crew, ctx: ExtensionContext, agent: AgentFacts): { models: Choice[]; set?: Choice[] } | undefined => {
+    const others = othersFor(crew, ctx, agent, true);
+    if (others && "models" in others) return others;
+    const models = crew.modelsOf(agent.task).models.filter((choice) => usable(ctx, choice));
+    return models.length ? { models } : undefined;
+  };
+
+  /** Tells whether an agent is open in a folder, so that it has to stay. */
+  const isUsed = (crew: Crew, place: string) => (): boolean => crew.list().some(({ folder, state }) => folder === place && state !== "gone");
+
+  // The window sends this when the user presses the button of a closed agent, so nobody is asked. The model has no way to it, and a text of
+  // the user never runs it, see STOP_ALL.
+  // TEST:extension.test.ts[bring back]
+  pi.registerCommand(BRING_BACK, {
+    description: "Brings a closed agent back, at rest and with its conversation",
+    handler: async (args, ctx) => {
+      const id = args.trim();
+      try {
+        const all = await parts();
+        const { crew, trees, threads } = all;
+        const { limits } = settingsNow();
+        crew.canBringBack(id, limits, true);
+        const agent = crew.report(id).agent;
+        const models = modelsNow(crew, ctx, agent);
+        if (!models) throw new Error(`pi has no login any more for the models of ${id}.`);
+        const open = async (remade?: Worktree): Promise<string> => {
+          const { tree } = await placeOf(all, { checks: id }, ctx.cwd);
+          const { closed } = await crew.bringBack(id, { ...models, limits, ...(tree ? { space: tree.space } : {}), ...(remade ? { remade: true } : {}) });
+          return [
+            ...(closed ? [` ${closed} was closed for it, because the limit of agents was reached.`] : []),
+            ...(remade ? [` Its worktree was made again from the branch ${remade.branch}; what git ignores, such as dependencies, is missing there.`] : []),
+          ].join("");
+        };
+        const more = await trees.whileThere(agent.folder, threads.branches, open, isUsed(crew, agent.folder));
+        kept.delete(id);
+        ctx.ui.notify(`${id} is back, at rest.${more}`, "info");
+        const content = `${NOTE}The user brought ${id} (${oneLine(agent.title)}) back. It rests as before it was closed.${more} Leave it open, also when it is finished; nothing has to be done now.`;
+        // It costs no request: at rest it waits for the next turn, and it does not go into one that runs.
+        pi.sendMessage({ customType: "commander-brought-back", content, display: false }, { triggerTurn: false });
+      } catch (error) {
+        ctx.ui.notify(`${id} was not brought back: ${(error as Error).message}`, "error");
+      }
+    },
+  });
 
   tool(
     "review_skip",
@@ -372,10 +420,8 @@ export function agentTools(context: Context, models: Models, messages: Messages,
         await orWait(parts, meant, needed, () => crew.unlocked(needed, undefined, meant));
         const plan = agent.planCheck && (await planMode(parts, meant, agent, ctx.cwd));
         const writes = role !== "planner" && !(plan && "because" in plan);
-        const others = othersFor(crew, ctx, agent, true);
-        const set = others && "models" in others ? others : undefined;
-        const models = set?.models ?? crew.modelsOf(params.task).models.filter((choice) => usable(ctx, choice));
-        if (!models.length) throw new Error(`pi has no login any more for the models of ${agent.task}. Tell the user, or start a new agent.`);
+        const models = modelsNow(crew, ctx, agent);
+        if (!models) throw new Error(`pi has no login any more for the models of ${agent.task}. Tell the user, or start a new agent.`);
 
         const bound = role === "debugger" && agent.checks ? onlyFinder(crew, ctx, agent.checks, meant, agent) : undefined;
         if (bound) return `Not opened: ${bound}`;
@@ -408,7 +454,7 @@ export function agentTools(context: Context, models: Models, messages: Messages,
         const covered = covering(crew, agentOf(crew, agent.checks), meant);
         const now = await orWait(parts, meant, needed, () =>
           crew.reopen(agent.task, {
-            ...{ instruction: params.instruction, gist: params.gist, limits, ...(set ?? { models }) },
+            ...{ instruction: params.instruction, gist: params.gist, limits, ...models },
             ...(tree ? { space: tree.space } : {}),
             ...(params.title ? { title: params.title } : {}),
             ...(meant ? { thread: meant } : {}),
@@ -433,7 +479,7 @@ export function agentTools(context: Context, models: Models, messages: Messages,
           "End your turn now; you are woken when it needs you.",
         ].join("\n");
       };
-      return trees.whileThere(agent.folder, threads.branches, open, () => crew.list().some(({ folder, state }) => folder === agent.folder && state !== "gone"));
+      return trees.whileThere(agent.folder, threads.branches, open, isUsed(crew, agent.folder));
     },
     ["thread", "locks", "newLock"],
   );

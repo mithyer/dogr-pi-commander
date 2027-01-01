@@ -121,6 +121,8 @@ export interface ScreenActions {
   takeBack(): boolean;
   /** Stops the run of the commander and those of all its agents. */
   stopAll(): void;
+  /** Brings a closed agent back. */
+  bringBack(task: string): void;
   /** Starts a new conversation. */
   restart(): void;
   /** Lists the earlier conversations of the space, the newest first. */
@@ -1213,6 +1215,12 @@ export class Screen {
           const { order } = this.#cards;
           const at = order.indexOf(this.#whole!.exchange.agent.task);
           this.#openAgent(order[(at + by + order.length) % order.length]!);
+        },
+        bringBack: () => {
+          const { task } = this.#whole!.exchange.agent;
+          // What comes of it is said in the conversation, which the window covers.
+          this.#closeAgent();
+          this.#actions.bringBack(task);
         },
       });
       this.#float = this.#showFloat(this.#whole, (most) => most);

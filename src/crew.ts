@@ -33,6 +33,9 @@ const REMADE =
   "Your folder had been removed and was made again from its branch. What git ignores is missing there, such as dependencies, build output " +
   "and local settings: prepare what you need.";
 
+/** Puts before an instruction what an agent that was closed has to know. `remade` is set when its folder was made again. */
+const reopenedText = (instruction: string, remade = false): string => `${REOPENED}${remade ? ` ${REMADE}` : ""}\n\n${instruction}`;
+
 /**
  * Stands behind the first instruction of an agent in a submodule.
  *
@@ -278,6 +281,9 @@ export interface ReopenWanted extends Needs {
   remade?: boolean;
 }
 
+/** What is needed to bring an agent back that gets no instruction. */
+export type BackWanted = Pick<ReopenWanted, "space" | "models" | "set" | "limits" | "remade">;
+
 /** An agent with what tells whether it is the right one for further work. */
 export interface Experienced extends AgentFacts {
   /** The files it changed so far, from the top of the repository. */
@@ -303,6 +309,8 @@ export class Crew {
   readonly #starting = new Set<string>();
   /** For each task how far the commander had got before each of its news that is not known to have reached the model, the oldest first. */
   readonly #untold = new Map<string, { from: Omit<Seen, "untold">; news?: News }[]>();
+  /** Ends when no agent is being opened any more, see {@link #alone}. */
+  #opening: Promise<unknown> = Promise.resolve();
 
   /**
    * @param scope - the space
@@ -392,7 +400,26 @@ export class Crew {
    * @throws Error when a limit is reached, when another agent is changing the folder, or when pi does not come up
    */
   // TEST:crew.test.ts[start, limit, one writer, planner, broken start]
-  async start(wanted: StartWanted): Promise<AgentFacts & { closed?: string }> {
+  start(wanted: StartWanted): Promise<AgentFacts & { closed?: string }> {
+    return this.#alone(() => this.#start(wanted));
+  }
+
+  /**
+   * Opens one agent after the other. The user can bring one back while the commander opens another: both would count the same free place, or
+   * close the same agent for it.
+   *
+   * @param open - opens an agent
+   * @returns what it returned
+   */
+  // TEST:crew.test.ts[bring back]
+  #alone<T>(open: () => Promise<T>): Promise<T> {
+    const turn = this.#opening.then(open);
+    this.#opening = turn.catch(() => undefined);
+    return turn;
+  }
+
+  /** Does the work of `start`. */
+  async #start(wanted: StartWanted): Promise<AgentFacts & { closed?: string }> {
     const { role, title, folder, around, models, set, limits, checks, git } = wanted;
     const author = checks ? this.#find(checks).task() : undefined;
     const planCheck = checksPlan(role, author);
@@ -488,20 +515,22 @@ export class Crew {
    *
    * @param id - the id of its task
    * @param limits - the limits of the user
-   * @param noFolder - set when its folder may be missing, because the caller makes it again
+   * @param how - `noFolder` is set when its folder may be missing, because the caller makes it again, and `rests` when it gets no
+   *   instruction: then somebody else may be changing the folder, but it must have been at rest when it was closed
    * @returns who closed it: the commander, somebody else (the user, or whatever closed its terminal), or nobody, when its pi crashed
    * @throws Error when it is still there, when its conversation or folder is gone, when a limit is reached, or when another agent is
    *   changing the folder
    */
   // TEST:crew.test.ts[reopen]
-  canReopen(id: string, limits: Limits, { noFolder = false } = {}): "commander" | "user" | "nobody" {
+  canReopen(id: string, limits: Limits, { noFolder = false, rests = false } = {}): "commander" | "user" | "nobody" {
     const kept = this.#find(id);
     const { role, folder, checks, planCheck } = kept.task();
     if (factsOfTask(kept).state !== "gone") throw new Error(`The agent of ${id} is still open. Use agent_send.`);
     const lost = lostOf(kept, noFolder);
     if (lost) throw new Error(`${lost} Start a new agent.`);
-    this.room(role, folder, limits, checks, planCheck);
     const notes = kept.notes();
+    if (rests && inWork(notes, kept.orders())) throw new Error(`${id} was closed in the middle of its work, so it needs an instruction. Ask the commander to open it again.`);
+    this.room(role, folder, limits, checks, planCheck || rests);
     const from = notes.findLast((note) => note.kind === "reopened")?.orders ?? 0;
     if (kept.orders().slice(from).some((order) => order.kind === "end")) return "commander";
     return sinceOpened(notes).some((note) => note.kind === "ended") ? "user" : "nobody";
@@ -526,17 +555,22 @@ export class Crew {
    * @throws Error when it cannot be opened (see `canReopen`) or when pi does not come up; the task counts as gone then, as before
    */
   // TEST:crew.test.ts[reopen]
-  async reopen(id: string, wanted: ReopenWanted): Promise<AgentFacts & { closed?: string }> {
+  reopen(id: string, wanted: ReopenWanted): Promise<AgentFacts & { closed?: string }> {
+    return this.#alone(() => this.#reopen(id, wanted));
+  }
+
+  /** Does the work of `reopen`. */
+  async #reopen(id: string, wanted: ReopenWanted): Promise<AgentFacts & { closed?: string }> {
     this.canReopen(id, wanted.limits);
     const kept = this.#find(id);
     if (holdsIn(wanted.plan)) this.oneWriter(kept.task().folder, id);
     const closedAs = kept.task();
-    const { terminal: _, bridge: __, began: ___, madeRoom: ____, locks: _____, claiming: ______, ...before } = closedAs;
+    const before = withoutPi(closedAs);
     const task = { ...before, title: wanted.title ?? before.title, ...(wanted.locks?.length ? { locks: wanted.locks } : {}) };
     // Everything that can fail comes before the first change.
     const bridge = bridgeFor(wanted.models, this.#parts.env);
     const plugins = pluginsFor("agents", this.#parts.env).map((plugin) => plugin.folder);
-    const brief = await this.#brief(task, `${REOPENED}${wanted.remade ? ` ${REMADE}` : ""}\n\n${wanted.instruction}`, wanted.thread, wanted.plan);
+    const brief = await this.#brief(task, reopenedText(wanted.instruction, wanted.remade || closedAs.returned?.remade), wanted.thread, wanted.plan);
     const spare = this.#leaves(wanted.limits, task.checks);
     const plan = holdsIn(wanted.plan);
     const writes = !onlyReads({ role: task.role, ...(task.planCheck ? { planCheck: true } : {}), ...plan });
@@ -548,7 +582,66 @@ export class Crew {
       take: () => kept.save({ ...closedAs, locks: wanted.locks ?? [], claiming }),
       giveBack: () => kept.save(closedAs),
     });
-    this.#starting.add(id);
+    return this.#comeBack(kept, closedAs, { ...task, claiming }, wanted, { plugins, bridge, spare, brief });
+  }
+
+  /**
+   * Brings a closed agent back as it was: at rest, with its conversation and its last report, and without an instruction, so no model is
+   * called. It writes nothing until it gets one, so it may come back beside somebody who changes its folder. It gets no locks.
+   *
+   * @param id - the id of its task
+   * @param wanted - the space when the folder is a worktree, the models, the limits, and whether its folder was made again
+   * @returns the agent, which rests, and in `closed` the id of the one that was closed to make room for it
+   * @throws Error when it is there already, was at work when it was closed, cannot be opened (see `canReopen`), or when pi does not come up
+   */
+  // TEST:crew.test.ts[bring back], extension.test.ts[bring back]
+  bringBack(id: string, wanted: BackWanted): Promise<AgentFacts & { closed?: string }> {
+    return this.#alone(async () => {
+      this.canBringBack(id, wanted.limits);
+      const kept = this.#find(id);
+      const closedAs = kept.task();
+      const bridge = bridgeFor(wanted.models, this.#parts.env);
+      const plugins = pluginsFor("agents", this.#parts.env).map((plugin) => plugin.folder);
+      const remade = wanted.remade || closedAs.returned?.remade;
+      const task = { ...withoutPi(closedAs), returned: remade ? { remade: true as const } : {} };
+      noteRoot(this.#parts.env, this.#place);
+      return this.#comeBack(kept, closedAs, task, wanted, { plugins, bridge, spare: this.#leaves(wanted.limits, task.checks) });
+    });
+  }
+
+  /**
+   * Makes sure that a closed agent can come back without an instruction.
+   *
+   * @param id - the id of its task
+   * @param limits - the limits of the user
+   * @param noFolder - whether its folder may be missing, because the caller makes it again
+   * @throws Error that tells the user why not
+   */
+  // TEST:crew.test.ts[bring back]
+  canBringBack(id: string, limits: Limits, noFolder = false): void {
+    if (factsOfTask(this.#find(id)).state !== "gone") throw new Error(`${id} is open already.`);
+    this.canReopen(id, limits, { noFolder, rests: true });
+  }
+
+  /**
+   * Starts a new pi for a closed agent, once it is clear that it may come back.
+   *
+   * @param kept - the files of its task
+   * @param closedAs - the task as it was before anything was claimed for it, which it is again when nothing was started
+   * @param task - the task as it is from now on
+   * @param wanted - the space, the models, and what stands beside the instruction
+   * @param more - the plugins and the extension its models need, the agent to close for it, and the instruction; without one it rests
+   * @returns the agent, and in `closed` the one that was closed for it
+   * @throws Error when pi does not come up
+   */
+  async #comeBack(
+    kept: TaskFolder,
+    closedAs: Task,
+    task: Task,
+    wanted: Pick<ReopenWanted, "space" | "models" | "set" | "gist" | "thread">,
+    { plugins, bridge, spare, brief }: { plugins: string[]; bridge?: Bridge; spare?: string; brief?: Brief },
+  ): Promise<AgentFacts & { closed?: string }> {
+    this.#starting.add(task.id);
     try {
       let session: string;
       try {
@@ -558,33 +651,36 @@ export class Crew {
         kept.save(closedAs);
         throw error;
       }
-      kept.save({ ...task, claiming, settings: settingsFile(this.#parts.env), models: wanted.models, ...(wanted.set ? { set: wanted.set } : {}), ...(bridge ? { bridge: true as const } : {}) });
+      const seen = kept.seen();
+      kept.save({ ...task, settings: settingsFile(this.#parts.env), models: wanted.models, ...(wanted.set ? { set: wanted.set } : {}), ...(bridge ? { bridge: true as const } : {}) });
       kept.note({ kind: "reopened", orders: kept.orders().length, at: Date.now() });
-      this.#mark(kept, { notes: kept.notes().length, gone: false });
+      // Without an instruction what the commander has not heard of its last one is still news. Nothing is, once it knew that it was gone.
+      this.#mark(kept, { notes: brief || seen.gone ? kept.notes().length : seen.notes, gone: false });
       return { ...(await this.#bringUp(kept, { ...task, ...wanted }, brief, plugins, bridge, session)), ...(spare ? { closed: spare } : {}) };
     } finally {
       unclaim(kept);
-      this.#starting.delete(id);
+      this.#starting.delete(task.id);
     }
   }
 
   /**
-   * Starts the pi of a task that was just written or is opened again, and waits until it takes its instruction.
+   * Starts the pi of a task that was just written or is opened again, and waits until it takes its instruction, or without one until it is
+   * there.
    *
    * @param kept - the files of the task
    * @param wanted - where it works and with which models
-   * @param brief - the first instruction with what plain code added to it
+   * @param brief - the first instruction with what plain code added to it; nothing for an agent that comes back at rest
    * @param plugins - the folders of the plugins that come along
    * @param bridge - the extension its models need, if any
    * @param session - the conversation to go on with, for an agent that is opened again
    * @returns the facts of the agent
    * @throws Error when pi does not come up; the task counts as gone then
    */
-  // TEST:crew.test.ts[start, broken start, reopen]
+  // TEST:crew.test.ts[start, broken start, reopen, bring back]
   async #bringUp(
     kept: TaskFolder,
     wanted: Pick<StartWanted, "role" | "folder" | "space" | "models" | "gist" | "thread">,
-    brief: Brief,
+    brief: Brief | undefined,
     plugins: string[],
     bridge?: Bridge,
     session?: string,
@@ -594,8 +690,10 @@ export class Crew {
     // The plan lies with the task and not in the project, so it never ends up in a commit by mistake.
     const plan = role === "planner" ? join(kept.path, "plan.md") : undefined;
     if (plan) kept.save({ ...kept.task(), plan });
-    const text = plan ? `${brief.text}\n\nThe plan file: ${plan}` : brief.text;
-    kept.order({ kind: "instruction", at: Date.now(), ...brief, text, ...(gist ? { gist } : {}), ...(thread ? { thread } : {}) });
+    if (brief) {
+      const text = plan ? `${brief.text}\n\nThe plan file: ${plan}` : brief.text;
+      kept.order({ kind: "instruction", at: Date.now(), ...brief, text, ...(gist ? { gist } : {}), ...(thread ? { thread } : {}) });
+    }
 
     const { pi, extension, env } = this.#parts;
     const prompts = ["agent", reviewer ? "reviewer" : role].map((name) => join(this.#parts.prompts, `${name}.md`));
@@ -613,7 +711,7 @@ export class Crew {
     kept.save({ ...kept.task(), terminal });
 
     for (const end = Date.now() + START_LIMIT; Date.now() < end; await wait(200)) {
-      if (sinceOpened(kept.notes()).some((note) => note.kind === "took")) return factsOfTask(kept);
+      if (sinceOpened(kept.notes()).some((note) => note.kind === (brief ? "took" : "started"))) return factsOfTask(kept);
       if (!(await this.#scope.terminalExists(terminal))) break;
     }
     // Its screen says why, for example that the model has no login. It is read before the terminal is closed.
@@ -874,7 +972,8 @@ export class Crew {
     const inRun = () => onInstruction(folder.notes(), folder.orders());
     // Before the first wait: this is what the commander goes by.
     const joined = inRun();
-    const brief = await this.#brief(folder.task(), instruction, thread, plan);
+    const { returned } = folder.task();
+    const brief = await this.#brief(folder.task(), returned ? reopenedText(instruction, returned.remade) : instruction, thread, plan);
     const before = folder.task();
     const { role, planCheck, locks: had = [], folder: place } = before;
     const holds = holdsIn(plan);
@@ -905,7 +1004,8 @@ export class Crew {
     });
     try {
       const { claiming } = folder.task();
-      const now = { ...before, ...(title ? { title } : {}), ...(others ? { ...others, began: before.began ?? before.models[0]!.model } : {}) };
+      const { returned: _, ...told } = before;
+      const now = { ...told, ...(title ? { title } : {}), ...(others ? { ...others, began: before.began ?? before.models[0]!.model } : {}) };
       folder.save({ ...now, locks, ...(claiming ? { claiming } : {}) });
       folder.order({ kind: "instruction", at: Date.now(), ...brief, ...(gist ? { gist } : {}), ...(thread ? { thread } : {}), ...(others ? { models: others.models } : {}) });
     } catch (error) {
@@ -1583,9 +1683,7 @@ export function factsOfTask(folder: TaskFolder): AgentFacts {
   // An instruction that is about to be given counts as work: whoever looks must not begin beside it.
   const claimed = claimRuns(task);
   const gone = isGone(folder, task, notes);
-  // An instruction that was taken after the last rest means that the run is about to begin.
-  const justTook = lastInstruction(notes, orders) > lastAt("rest");
-  const working = claimed || waits(notes, orders) || !rest || lastAt("busy") > lastAt("rest") || justTook;
+  const working = claimed || !rest || inWork(notes, orders);
   const state = gone ? "gone" : working ? "working" : rest.why;
   const report = last("report")?.report;
   const asks = openQuestions(notes);
@@ -1656,6 +1754,23 @@ function keepSessionsOf(folder: TaskFolder): void {
 function holdsFolder(notes: Note[], orders: Order[]): boolean {
   if (!orders.findLast((order) => order.kind === "instruction")?.holds) return false;
   return onInstruction(notes, orders);
+}
+
+/** A task without what belonged to the pi that was closed. */
+function withoutPi(closed: Task): Task {
+  const { terminal: _, bridge: __, began: ___, madeRoom: ____, locks: _____, claiming: ______, returned: _______, ...task } = closed;
+  return task;
+}
+
+/**
+ * Tells whether an agent works, or was at work when it was closed: an instruction waits for it or was taken, or a run began, and it did not
+ * come to rest since.
+ */
+// TEST:crew.test.ts[bring back]
+function inWork(notes: Note[], orders: Order[]): boolean {
+  const lastAt = (kind: Note["kind"]) => notes.findLastIndex((note) => note.kind === kind);
+  // An instruction that was taken after the last rest means that the run is about to begin.
+  return waits(notes, orders) || lastAt("rest") < 0 || Math.max(lastAt("busy"), lastInstruction(notes, orders)) > lastAt("rest");
 }
 
 /** The mark of this process on a task for which it claims something. */

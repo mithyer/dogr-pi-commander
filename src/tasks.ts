@@ -60,6 +60,11 @@ export interface Task {
   planCheck?: true;
   /** Set for a coder that was closed to make room for a check while its own change waited for a decision, so that it stays in sight. */
   madeRoom?: true;
+  /**
+   * Set for an agent that the user brought back and that had no instruction since: the next one tells it that it was closed, and with
+   * `remade` that its folder was made again.
+   */
+  returned?: { remade?: true };
   /** Set for a debugger that checks what another debugger changed. */
   reviewer?: boolean;
   /** When the commander last said that what this coder had changed needs no check, in milliseconds. */

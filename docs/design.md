@@ -237,7 +237,8 @@ what was typed.
 
 - `/new`, `/resume` and `/stop` ask first when something is at work; the harmless button is the chosen one.
 - A word that is no command is named and stays in the box. It is not sent, because the model would only guess what was meant.
-- `/stop` is carried out by the extension (`dgrm-stop-all`), because only it can interrupt agents. A text of the user cannot run it.
+- `/stop` is carried out by the extension (`dgrm-stop-all`), because only it can interrupt agents. A text of the user cannot run it. The same
+  holds for the button "Bring back" (`dgrm-bring-back` with the id of the task). The model can run neither.
 
 **Checked** on a scratch herdr-core with a real pi 1.11.0 and a made-up model: each command did what is said here, and in the 29 seconds
 after `/stop` no model was asked.
@@ -270,6 +271,9 @@ right, a card for each agent with what the commander and it said to each other; 
   mistake. That a model failed is said only while nothing came after it.
 - A click, or Ctrl+T with the arrows and Enter, opens a floating window with everything of that agent. It begins at the end and follows it
   until the user scrolls up; the left and right arrows lead to the other agents. Escape, its cross or a click beside it closes it.
+- The floating window of a closed agent has the button "Bring back", which Enter presses (owner's decision of 2027-01-01). It restores
+  directly, without a question: it is the user's own action, and it calls no model. The window then closes, and the conversation says
+  that the agent is back, or why not, and which one was closed to make room. The rules are in section 5.
 - The line between the two sides is dragged with the mouse. Each side keeps at least 36 columns, and two clicks bring the line back. Its
   place is kept as a part of the width in `window.json` in the state folder, for all commanders of the computer: it is no setting, and
   losing it costs nothing.
@@ -666,6 +670,8 @@ from a running commander, and how a real model uses these tools.
 | Not possible | 30 days after its last rest, when the files of the task are removed, or when its conversation is gone, or its folder and that cannot be made again. |
 | Orders from before | They are void: the commander adds `reopened` to the notes while no agent is there to write. An `end` that was never taken would close the new pi at once. |
 | Instruction | Plain code puts before it that the agent was closed and has to look at what changed. |
+| By the user | The button "Bring back" (section 4) undoes the closing (`Crew.bringBack`, owner's decision of 2027-01-01): the same agent, at rest, with its last report, and no instruction, so no model is called. It keeps the limit of agents and closes one that is done when that is reached; one writer per folder does not matter, because it writes nothing until it gets an instruction, and it gets no locks. A removed worktree is made again as above. The commander gets a note that wakes nobody: leave it open. The next instruction tells the agent that it was closed (`returned` in `task.json`). One that was closed in the middle of its work is refused, because it needs an instruction: the user asks the commander. |
+| One after the other | Starts, reopenings and the button wait for each other in the crew, because the button can be pressed while a tool opens an agent: both would count the same free place. |
 | Not covered | A conversation that the user has open in a pi of their own at that moment is not noticed; both would write to one file. |
 
 Absent on purpose: a shell, editing or writing files, free `exec`, free `doc set`. Commits are made by the coder, on the
