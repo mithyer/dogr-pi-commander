@@ -106,8 +106,11 @@ export interface Undecided {
   rejectedBy?: string;
   /** The part that was done for other threads, which a check or a skip settles as well. Without git the files are not known. */
   elsewhere?: { thread: string; files: string[] }[];
-  /** Whether the coder is in no thread by now, so that a check covers nothing of `elsewhere`, and only `review_skip` does. */
-  skipOnly?: true;
+  /**
+   * Whether the coder is in no thread by now, so that a check of it covers nothing of `elsewhere`. What covers it is a debugger that is sent
+   * with the thread of that part, or `review_skip`.
+   */
+  apart?: true;
 }
 
 /**

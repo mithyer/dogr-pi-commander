@@ -2147,9 +2147,9 @@ test("threads: a check or a skip names the work for other threads that it covers
   await call("goal_status", { state: "done", thread: "t4" });
   await call("agent_send", { task: "c1", instruction: "report" });
   await rests(c1, 7);
-  const waits = async () => assert.match(await call("task_report", { task: "c1" }), /"undecided".*"elsewhere":\[\{"thread":"t4","files":\[\]\}\],"skipOnly":true/);
+  const waits = async () => assert.match(await call("task_report", { task: "c1" }), /"undecided".*"elsewhere":\[\{"thread":"t4","files":\[\]\}\],"apart":true/);
   await waits();
-  await until(() => sent.some((line) => /includes work for other threads: t4\. Only review_skip covers that as well/.test(line)));
+  await until(() => sent.some((line) => /includes work for other threads: t4\. That has to be decided by itself: a debugger covers it when it is sent with that thread while it is open/.test(line)));
   assert.doesNotMatch(await start("debugger", "report", { checks: "c1", fresh: "made up" }), /also covers/);
   await rests(taskOf(r.env, scope.key, "d3"), 1);
   await waits();

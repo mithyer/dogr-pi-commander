@@ -571,7 +571,7 @@ async function judged(t: TestContext, first: "done" | "rejected", further = true
     task("d1").note({ ...task("d1").notes().findLast((note) => note.kind === "started")!, session });
     await call("agent_stop", { task: "d1", how: "end", why });
   };
-  /** Names the questions of a landing that the user says no to. Only "Landing" waits for the user, however long it takes. */
+  /** Names the questions of a landing that the user says no to. "Landing" alone says that no debugger passed it. */
   const landAsks = async (thread: string) => {
     user.confirm = false;
     asked.length = 0;
@@ -626,6 +626,29 @@ for (const more of [{}, { thread: "none" }]) {
     await stays("after");
     await call("goal_status", { state: "active", thread: "t1" });
     assert.deepEqual(await landAsks("t1"), ["Landing"]);
+  });
+}
+
+for (const state of ["parked", "done"]) {
+  test(`no check: what a coder left in a ${state} goal is not settled by a debugger in another one, once the coder is in none`, async (t) => {
+    const { call, goal, rests, task, stays, passes, landAsks } = await judged(t, "done");
+    await call("goal_status", { state, thread: "t1" });
+    await call("agent_send", { task: "c1", instruction: "report" });
+    await rests("c1", 3);
+    assert.equal(task("c1").orders().at(-1)?.thread, undefined);
+    await stays("before");
+    await goal("two");
+    await passes("agent_send");
+    assert.equal(task("d1").orders().at(-1)?.thread, "t2");
+    await stays("after");
+    assert.doesNotMatch(await call("space_status"), /^Finished agents[^\n]* c1 /m);
+    await call("goal_status", { state: "parked", thread: "t2" });
+    if (state === "parked") await call("goal_status", { state: "active", thread: "t1" });
+    assert.deepEqual(await landAsks("t1"), ["Landing"]);
+    if (state === "done") return;
+    // Sent with that very thread it does settle it, as the line to the commander says.
+    await passes("agent_send", { thread: "t1" });
+    assert.doesNotMatch(await call("task_report", { task: "c1" }), /"undecided"/);
   });
 }
 

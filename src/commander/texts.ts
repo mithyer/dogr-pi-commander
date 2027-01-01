@@ -226,11 +226,13 @@ export function elsewhereText(elsewhere: NonNullable<Undecided["elsewhere"]>): s
  */
 // TEST:extension.test.ts[tell]
 export function toDecideText(change: Undecided): string {
-  const { task, rejectedBy, checkedBy, askIn, elsewhere, skipOnly } = change;
+  const { task, rejectedBy, checkedBy, askIn, elsewhere, apart } = change;
   const where = askIn ? ` with thread "${askIn}"` : "";
   const others = elsewhere
     ? ` It includes work for other threads: ${elsewhereText(elsewhere)}. ` +
-      (skipOnly ? "Only review_skip covers that as well." : "A check or review_skip covers that as well, so name it in the instruction to the debugger.")
+      (apart
+        ? "That has to be decided by itself: a debugger covers it when it is sent with that thread while it is open (agent_send), and review_skip covers it as well."
+        : "A check or review_skip covers that as well, so name it in the instruction to the debugger.")
     : "";
   const changed = `${changedText(change)}${others}`;
   // Checking every repair again took as long as the work itself, so the usual way is named first.

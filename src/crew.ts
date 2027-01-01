@@ -1609,9 +1609,10 @@ export class Crew {
     const looks: { at: number; thread?: string }[] = [];
     /** The thread the coder is in. What a debugger found in another one is no judgement about the work in this one. */
     const current = given.at(-1)?.thread;
+    /** The thread the coder was in at a time, if any. */
+    const coderIn = (time: number) => given.findLast(({ at = 0 }) => at <= time)?.thread;
     /** Whether an instruction to a debugger was about this work: it may have been sent on to another thread than the coder was in then. */
-    const about = ({ at = 0, thread }: Order) =>
-      covers(thread, only) && covers(thread, given.findLast((order) => (order.at ?? 0) <= at)?.thread);
+    const about = ({ at = 0, thread }: Order) => covers(thread, only) && covers(thread, coderIn(at));
     /** What a debugger said last about this work in the present thread. */
     let said: { by: string; at: number; outcome: Report["outcome"] } | undefined;
     /** The debugger that judged this work last in the present thread, among those that are still open. */
@@ -1640,9 +1641,14 @@ export class Crew {
       const asked = now.flatMap((order) => (order.kind === "instruction" && about(order) ? [{ at: order.at ?? 0, thread: order.thread }] : []));
       looks.push(...reports.map(({ asked: at, thread }) => ({ at, thread })), ...asked);
     }
-    /** When the commander last decided about what was done in a thread. A look for no thread decides only about what was done in none. */
+    /**
+     * Whether a look decides about what was done in a thread, or in none: when it was for that thread, or for the one the coder was in then,
+     * because what the coder left elsewhere goes along with it. One for any other thread, or for none, says nothing about a thread.
+     */
+    const settles = (look: { at: number; thread?: string }, thread?: string) => !thread || look.thread === thread || (look.thread !== undefined && look.thread === coderIn(look.at));
+    /** When the commander last decided about what was done in a thread, or in none. */
     const decided = (thread?: string) =>
-      Math.max(0, ...skips.filter((skip) => covers(skip.thread, only)).map(({ at }) => at), ...looks.filter((look) => !thread || look.thread).map(({ at }) => at));
+      Math.max(0, ...skips.filter((skip) => covers(skip.thread, only)).map(({ at }) => at), ...looks.filter((look) => settles(look, thread)).map(({ at }) => at));
     const ends = finished.filter((end) => end.at > decided(end.thread)).map(({ at }) => at);
     const left = undecidedOf(author, ends, author.runs.length ? decided : 0);
     const own = from ? from.thread : current;
@@ -1654,7 +1660,7 @@ export class Crew {
       const part = undecidedOf({ ...author, runs, gone: true }, stops, runs.length ? decided : 0);
       return part ? [{ thread, files: part.files }] : [];
     });
-    const change = left && { ...left, ...(elsewhere.length ? { elsewhere, ...(current ? {} : { skipOnly: true as const }) } : {}) };
+    const change = left && { ...left, ...(elsewhere.length ? { elsewhere, ...(current ? {} : { apart: true as const }) } : {}) };
     // After a decision to leave the check out the coder went on to something else.
     const repairs = said?.outcome === "rejected" && !skips.some((skip) => skip.at >= said!.at && covers(skip.thread, current));
     const askIn = current && !this.#parts.only?.(current) ? { askIn: current } : {};
