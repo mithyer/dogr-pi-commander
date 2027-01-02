@@ -319,18 +319,23 @@ export function runUi(
     let expected = false;
     /** Ends that, unless pi works by then. */
     let expectation: NodeJS.Timeout | undefined;
+    /** Whether pi shortens the conversation now. It does so by itself, too, also at the start of a run before it says that one began. */
+    let compacting = false;
+    /** Whether pi is at something that an answer may have to wait for. */
+    const occupied = () => talk.busy || talk.shortening || compacting;
     /**
      * Holds the change to a newer version after an answer, because pi loses what it has not worked on when it ends. Whether a turn comes of
      * it cannot be known here: a call that still waits just goes on, and nobody needs the answer when its thread is over. One that comes at
-     * the end of a run is told only after that run. So this ends once pi was at rest for a while, and not with the next turn.
+     * the end of a run, or while the conversation is shortened, is told only after that. So this ends once pi was at rest for a while, and
+     * not with the next turn.
      */
     // TEST:ui.test.ts[renew]
     const expectTurn = () => {
       expected = true;
       clearTimeout(expectation);
       expectation = setTimeout(() => {
-        // The end of the run begins it anew.
-        if (talk.busy) return;
+        // The end of that begins it anew.
+        if (occupied()) return;
         expected = false;
         renewWhenIdle();
       }, TURN_WITHIN);
@@ -672,6 +677,8 @@ export function runUi(
     child.stdout.on(
       "data",
       records((record) => {
+        const before = occupied();
+        if (record.type === "compaction_start" || record.type === "compaction_end") compacting = record.type === "compaction_start";
         if (record.type === "agent_start" || (record.command === "prompt" && !record.success)) asked = false;
         // First of all and with every record, see there.
         const reply = talk.apply(record);
@@ -693,11 +700,7 @@ export function runUi(
           }
         } else {
           // The commander may have gone on with another of its models, and pi does not tell.
-          if (record.type === "agent_settled") {
-            askState();
-            // What was answered during the run is told only now.
-            if (expected) expectTurn();
-          }
+          if (record.type === "agent_settled") askState();
           if (reply) send(reply);
         }
         status.take(record);
@@ -705,6 +708,8 @@ export function runUi(
         // The window first: new questions bring back a form that was put aside, and that is what the terminal is told.
         screen.update();
         tellStatus();
+        // What was answered meanwhile is told only now.
+        if (expected && before && !occupied()) expectTurn();
         renewWhenIdle();
       }),
     );

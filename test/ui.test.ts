@@ -1482,7 +1482,7 @@ test("renew: answering a card beside the work from the phone keeps the receipt a
 });
 
 test("renew: an answer at the end of a run holds the restart until it was told, and one that nobody needs does not hold it for good", async (t) => {
-  for (const [prompt, landed] of [["ask beside in a run", true], ["ask beside for nobody", false]] as const) {
+  for (const [prompt, landed] of [["ask beside in a run", true], ["ask beside before shortening", true], ["ask beside for nobody", false]] as const) {
     const seen: boolean[] = [];
     const rig = open(t, { ...ALONE, newer: () => "99.0.0", renew: () => void seen.push(rig.terminal.text.includes("Landed.")) });
     const { ended, write, told, phone } = rig;
@@ -1494,9 +1494,112 @@ test("renew: an answer at the end of a run holds the restart until it was told, 
     assert.equal(await reply({ renew: "99.0.0", ask: undefined }), "taken");
     await until(() => existsSync(join(rig.tasks, "ask.json")) && phone().renewal?.step === "waiting", "the restart waits");
     assert.deepEqual(seen, []);
-    await until(() => seen.length > 0, "the restart comes");
+    for (let i = 0; i < 1_000 && !seen.length; i++) await sleep(20);
+    assert.equal(seen.length, 1, "the restart comes");
     assert.equal(await ended, 0);
     assert.deepEqual(seen, [landed], prompt);
+  }
+});
+
+test("renew: a card beside the work answered while shortening the conversation is delivered before the restart, and one nobody needs does not hold it for good", async (t) => {
+  for (const delivers of [true, false]) {
+    const dir = mkdtempSync(join(tmpdir(), "dgrm-ui-compact-renew-"));
+    const terminal = new Memory();
+    const settings = join(dir, "settings.json");
+    writeFileSync(settings, JSON.stringify({ templates: [{ id: "m1", model: "local/strong", thinking: "high" }] }));
+    writeFileSync(join(dir, "session-1.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "made-up", cwd: "/made-up/shop" })}\n`);
+    const agent = join(dir, "pi");
+    mkdirSync(agent);
+    writeFileSync(join(agent, "settings.json"), JSON.stringify({ packages: [] }));
+    // Stand-in for pi --mode rpc: emits compaction_start/compaction_end around compaction, holds beside-card answers during it, and delivers afterwards when still needed.
+    const pi = join(dir, "compact-pi.mjs");
+    const deliver = delivers
+      ? 'if (globalThis.untold) setTimeout(() => { send({ type: "agent_start" }); setTimeout(() => { note({ type: "landed" }); say("Landed."); }, 50); }, 1_200);'
+      : "";
+    const answer = delivers
+      ? 'if (globalThis.compacting) globalThis.untold = true;\n      else { send({ type: "agent_start" }); setTimeout(() => { note({ type: "landed" }); say("Landed."); }, 50); }'
+      : "";
+    const base = readFileSync(fileURLToPath(new URL("fake-rpc-pi.mjs", import.meta.url)), "utf8")
+      .replace(
+        'else if (record.type === "prompt" && record.message === "ask beside") {\n      beside("Landing");',
+        'else if (record.type === "prompt" && record.message === "ask beside") {\n      send({ type: "agent_start" });\n      beside("Landing");\n      send({ type: "agent_settled" });',
+      )
+      .replace(
+        'else if (record.type === "compact") {\n      // Long enough to say something meanwhile.\n      setTimeout(() => send({ type: "response", command: "compact", success: true, data: { summary: "made up", tokensBefore: 120_000, estimatedTokensAfter: 20_000 } }), 300);',
+        `else if (record.type === "compact") {\n      globalThis.compacting = true;\n      send({ type: "compaction_start", reason: "manual" });\n      setTimeout(() => {\n        globalThis.compacting = false;\n        send({ type: "compaction_end", reason: "manual", aborted: false, willRetry: false });\n        send({ type: "response", command: "compact", success: true, data: { summary: "made up", tokensBefore: 120_000, estimatedTokensAfter: 20_000 } });\n        ${deliver}\n      }, 5_300);`,
+      )
+      .replace('else if (record.type === "extension_ui_response") say("Thank you.");', `else if (record.type === "extension_ui_response") {\n      ${answer}\n    }`)
+      .replace('process.stdin.on("end", () => note({ type: "end" }));', 'process.stdin.on("end", () => { note({ type: "end" }); process.exit(0); });');
+    writeFileSync(pi, base);
+    const tasks = join(dir, "tasks");
+    const env = { FAKE_DIR: dir, DOGR_COMMANDER_CONFIG: settings, PI_CODING_AGENT_DIR: agent, XDG_STATE_HOME: join(dir, "state") };
+    let renewed = 0;
+    const ended = runUi(
+      process.execPath,
+      [pi],
+      env,
+      terminal,
+      { ...ALONE, newer: () => "99.0.0", renew: () => void renewed++ },
+      tasks,
+      { folder: askFolder(tasks)!, token: "made-up-token" },
+    );
+    t.after(async () => {
+      terminal.press("\x07");
+      for (let step = 0; step < 3; step++) terminal.press("\x1b");
+      terminal.press("\x04");
+      await ended;
+      rmSync(dir, { recursive: true, force: true });
+    }, { timeout: 20_000 });
+    const phone = (): AskDocument => JSON.parse(readFileSync(join(tasks, "ask.json"), "utf8"));
+    const put = (wish: object) => {
+      const request = randomUUID();
+      const file = join(tasks, "replies", request);
+      writeFileSync(`${file}.tmp`, JSON.stringify({ schema: "dogr-pi-commander.reply/1", at: Date.now(), token: "made-up-token", ...wish }));
+      renameSync(`${file}.tmp`, `${file}.json`);
+      return request;
+    };
+    const records = (): string[] => {
+      try {
+        return readFileSync(join(dir, "rpc.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line).type);
+      } catch {
+        return [];
+      }
+    };
+    const states = () => {
+      try {
+        return readFileSync(join(dir, "rpc.jsonl"), "utf8").split("\n").filter((line) => line.includes('"get_state"')).length;
+      } catch {
+        return 0;
+      }
+    };
+
+    await until(() => states() > 0 && existsSync(join(tasks, "ask.json")) && phone().renewal?.step === "offered", "pi listens and the offer is written");
+    const before = states();
+    for (const key of "ask beside\r") terminal.press(key);
+    await until(() => phone().open?.kind === "card" && states() > before, "the card beside the work is open and the turn ended");
+    terminal.press("\x07");
+    await until(() => {
+      const open = phone().open;
+      return open?.kind === "card" && open.aside === true;
+    }, "the card is put aside");
+    for (const key of "/compact\r") terminal.press(key);
+    await until(() => terminal.text.includes("shortening"), "compaction is under way");
+    terminal.press("\x12");
+    await until(() => phone().renewal?.step === "waiting", "the restart waits while shortening");
+
+    const answerRequest = put({ ask: phone().open!.id, button: 0 });
+    await until(() => phone().replies?.some((one) => one.request === answerRequest && one.outcome === "taken") === true, "the answer is taken during compaction");
+
+    for (let i = 0; i < 800 && renewed === 0; i++) await sleep(20);
+    assert.equal(renewed, 1, delivers ? "the restart runs once compaction and the answer's turn are done" : "an answer nobody needs does not hold the restart for good");
+    assert.equal(await ended, 0);
+    const events = records();
+    if (delivers) {
+      const [landed, end] = [events.indexOf("landed"), events.indexOf("end")];
+      assert.ok(landed >= 0 && end > landed, "pi delivered the answer held during compaction before stdin closed");
+    } else {
+      assert.equal(events.includes("landed"), false, "no turn came of an answer nobody needs");
+    }
   }
 });
 

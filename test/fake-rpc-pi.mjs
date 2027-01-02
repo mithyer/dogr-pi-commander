@@ -137,6 +137,23 @@ process.stdin.on("data", (piece) => {
       ];
       send({ type: "agent_start" });
       beside("Landing");
+    } else if (record.type === "prompt" && record.message === "ask beside before shortening") {
+      // The answer starts a run, and pi shortens the conversation before it says so. That takes longer than the window waits for a turn.
+      next = [
+        () => {
+          send({ type: "compaction_start", reason: "threshold" });
+          setTimeout(() => {
+            send({ type: "compaction_end", reason: "threshold", aborted: false, willRetry: false });
+            setTimeout(() => {
+              send({ type: "agent_start" });
+              say("Landed.");
+            }, 1_000);
+          }, 5_500);
+        },
+      ];
+      send({ type: "agent_start" });
+      beside("Landing");
+      send({ type: "agent_settled" });
     } else if (record.type === "prompt" && record.message === "ask beside for nobody") {
       // Nobody needs the answer any more, so no turn comes of it.
       next = [() => {}];
