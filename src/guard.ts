@@ -245,6 +245,8 @@ interface Command {
   defines?: string;
   /** Set when lists in braces stand for more than {@link MOST_WORDS}. Then a word is not written out, and nobody knows what it names. */
   tooMany?: true;
+  /** Set when it stands between backquotes or beside them, so that what it prints is run or handed on. */
+  ticks?: true;
   /** What stands in its here-documents, and whether the shell leaves it as it is, because the word that ends it has quotes. */
   texts?: { text: string; quoted: boolean }[];
 }
@@ -410,7 +412,8 @@ const readings = (path: string): string[] => (/\/\.\.(\/|$)/.test(path) ? [resol
 
 /**
  * Finds the bracket that closes a `$(`. Brackets inside of quotes and of here-documents do not count, and neither do quotes in a document:
- * an apostrophe in a commit message would hide everything behind it.
+ * an apostrophe in a commit message would hide everything behind it. In a comment or a calculation `<<` begins no document. Where that is
+ * not certain it is taken for none, because a document that is none would hide commands.
  *
  * @param text - the text
  * @param from - the position behind the opening bracket
@@ -432,7 +435,8 @@ function closing(text: string, from: number): number {
     else if (char === "<" && text[i - 1] !== "<") {
       HERE.lastIndex = i;
       const [mark, dash, single, double, , bare] = HERE.exec(text) ?? [];
-      if (mark === undefined) continue;
+      const line = text.slice(text.lastIndexOf("\n", i) + 1, i);
+      if (mark === undefined || /(^|[\s;|&()])#/.test(line) || /\(\(|[\w$]\[/.test(text.slice(from - 1, i))) continue;
       awaited.push({ end: (single ?? double ?? bare)!, tabs: dash === "-" });
       i += mark.length - 1;
     } else if (char === "\n") {
@@ -484,7 +488,7 @@ function substitutions(text: string): Command[] {
     if (text[i] === "\\") i++;
     else if (text[i] === "`") {
       const end = text.indexOf("`", i + 1);
-      found.push(...splitShell(text.slice(i + 1, end < 0 ? text.length : end)));
+      found.push(...splitShell(text.slice(i + 1, end < 0 ? text.length : end)).map((command) => ({ ...command, ticks: true as const })));
       i = end < 0 ? text.length : end;
     } else if (text[i] === "$" && text[i + 1] === "(") {
       const end = closing(text, i + 2);
@@ -651,7 +655,9 @@ function splitShell(text: string): Command[] {
     } else if (";|&\n(){}`".includes(char)) {
       endWord();
       target = undefined;
+      if (char === "`") commands.at(-1)!.ticks = true;
       commands.push(next());
+      if (char === "`") commands.at(-1)!.ticks = true;
       if (char !== "\n") continue;
       for (const { end, tabs, quoted, command } of awaited.splice(0)) {
         const found = hereDocument(text, i + 1, end, tabs);
@@ -1725,21 +1731,25 @@ function onlyLooks(words: string[], defined: Set<string>): boolean {
  * Finds the code that a command gets in a language that is read: the program can stand behind one that starts it, as in `timeout 9 python3`.
  *
  * @param words - the words of the command
- * @returns the language, the words behind the program, and whether the text on its input is its program and no data; undefined for any other
- *   command
+ * @returns the language, the words behind the program, whether that word is the program and no parameter of another one, and whether the
+ *   text on its input is its program and no data; undefined for any other command
  */
 // TEST:guard.test.ts[code]
-function codeOf(words: string[]): { language: Language; rest: string[]; reads: boolean } | undefined {
+function codeOf(words: string[]): { language: Language; rest: string[]; sure: boolean; reads: boolean } | undefined {
   const { from, piped, inner } = program(words);
   if (inner !== undefined) return undefined;
   const at = WRAPPERS.has(basename(words[from] ?? "")) ? words.findIndex((word, i) => i > from && languageOf(basename(word)) !== undefined) : from;
   const language = languageOf(basename(words[at] ?? ""));
   if (language === undefined) return undefined;
+  // In `timeout 9 ruby src/node` another program stands before it.
+  const sure = words.slice(from + 1, at).every((word) => /^(-|\d[\d.]*[smhd]?$|\w+=)/.test(word) || WRAPPERS.has(basename(word)));
   const rest = words.slice(at + 1);
   const dash = rest.indexOf("-");
   const before = dash < 0 ? rest : rest.slice(0, dash);
   // `-c`, `-e`, `-m` and `-p` bring the program themselves. What `xargs` reads is words.
-  return { language, rest, reads: !piped && before.every((word) => word.startsWith("-") && !/^-[a-zA-Z]*[cemp]|^--(eval|print)/.test(word)) };
+  // Right behind an option of another program it could be the value of that.
+  const own = at === from || !words[at - 1]!.startsWith("-");
+  return { language, rest, sure, reads: sure && own && !piped && before.every((word) => word.startsWith("-") && !/^-[a-zA-Z]*[cemp]|^--(eval|print)/.test(word)) };
 }
 
 /**
@@ -1751,24 +1761,49 @@ function codeOf(words: string[]): { language: Language; rest: string[]; reads: b
  * @param work - the work
  * @param asks - takes what somebody has to allow first
  * @param start - the folder the code runs in, or undefined when that is not known
+ * @param sure - whether it is known to be code. Else a command may only read what it names, so the files of dgrm in it do not count.
  * @returns why it is refused, or undefined
  */
 // TEST:guard.test.ts[code, code paths]
-function refuseProgram(text: string, language: Language, work: Work, asks: Ask[], start: string | undefined): string | undefined {
-  for (const { command, moved } of startedCommands(text, language)) {
+function refuseProgram(text: string, language: Language, work: Work, asks: Ask[], start: string | undefined, sure = true): string | undefined {
+  const started = startedCommands(text, language);
+  for (const { command, moved } of started) {
     const refuse = refuseShell(command, work, asks, moved ? undefined : start);
     if (refuse) return refuse;
   }
-  if (work.own?.length && TASK_IN_SHELL.test(text)) return "The files of the commander are not for agents.";
-  const words = new Set(splitShell(text).flatMap(({ words, targets }) => [...words, ...targets.map(({ word }) => word)]));
+  if (sure && work.own?.length && TASK_IN_SHELL.test(text)) return "The files of the commander are not for agents.";
+  // Half a word at the end of a command can lead to a key already, as in `f"cat ~/.ssh/{name}"`.
+  const words = new Set(
+    [text, ...started.flatMap(({ begun }) => begun ?? [])].flatMap(splitShell).flatMap(({ words, targets }) => [...words, ...targets.map(({ word }) => word)]),
+  );
   // And whatever stands between two quotes of the same kind in a line. Which of them begin a text does not matter: too much is looked at.
   for (const [, , inner] of text.matchAll(/(["'`])(?=([^\n]*?)\1)/g)) words.add(inner!);
-  const [base, kept, own] = [start ?? work.folder, keptPaths(work), ownPaths(work)];
+  const [base, kept, own] = [start ?? work.folder, keptPaths(work), sure ? ownPaths(work) : []];
   for (const word of words) {
     const refuse = refuseKept(word, base, false, kept, work, false) ?? (own.length ? refuseKept(word, base, false, own, work, true) : undefined);
     if (refuse) return refuse;
   }
   return undefined;
+}
+
+/** A path to the data of git, where settings and hooks lie. */
+const IN_GIT = /(^|\/)\.git(\/|$)/i;
+
+/** Tells whether a command may run a text that it gets. */
+const runsText = ({ words }: Command): boolean => words.some((word, i) => RUNS_TEXT.has(basename(word)) && (word !== "." || i === 0));
+
+/**
+ * Tells whether what code prints may reach a shell in the same text: through a pipe, a bracket or a file. Beside a shell that gets nothing,
+ * as in `source .venv/bin/activate && python3 -`, it does not.
+ *
+ * @param text - the text
+ * @param commands - its commands, of which one may run a text
+ * @returns false only when nothing hands it on
+ */
+// TEST:guard.test.ts[code]
+function handsOn(text: string, commands: Command[]): boolean {
+  const beside = commands.flatMap(({ texts = [] }) => texts).reduce((rest, { text: each }) => rest.replace(each, () => ""), text);
+  return /[|(`]/.test(beside.replaceAll("||", "")) || commands.some(({ targets }) => targets.some(({ word, writes }) => writes && !DEVICES.test(word)));
 }
 
 /** Tells whether nothing stands before a program but `rtk` and variables that change nothing, as plugins put them there. */
@@ -1788,18 +1823,14 @@ function writesDocument({ words, texts }: Command): boolean {
  * Tells whether nothing in a call can run what stands in its documents or hand it on. The list is short on purpose: beside the commands that
  * write a document only those that read, `mkdir`, `git add` and `git commit`.
  *
- * @param text - the whole call
- * @param commands - its commands
+ * @param commands - the commands of the whole call
  * @returns false when that is not certain
  */
 // TEST:guard.test.ts[document]
-function leavesDocuments(text: string, commands: Command[]): boolean {
-  // What a command between backquotes prints is run or handed on, and no word shows it.
-  const bare = commands.flatMap(({ texts = [] }) => texts).reduce((rest, { text: each }) => rest.replace(each, () => ""), text);
-  if (bare.includes("`")) return false;
+function leavesDocuments(commands: Command[]): boolean {
   return commands.every((command) => {
-    const { words, targets, defines } = command;
-    if (defines !== undefined || words[0] === "function") return false;
+    const { words, targets, defines, ticks } = command;
+    if (ticks || defines !== undefined || words[0] === "function") return false;
     if (writesDocument(command)) return true;
     if (targets.some(({ word, writes }) => writes && !DEVICES.test(word))) return false;
     const { from, inner } = program(words);
@@ -1824,9 +1855,15 @@ function isDocument(command: Command, commands: Command[], here: string | undefi
   const { from } = program(words);
   const named = words[from] === "tee" ? words.slice(from + 1).filter((word) => !word.startsWith("-")) : [];
   const files = [...named, ...targets.filter(({ word, writes }) => writes && !DEVICES.test(word)).map(({ word }) => word)];
-  const markdown = (file: string) =>
-    !/[$~]/.test(file) && !patterns.has(file) && (isAbsolute(file) || here !== undefined) &&
-    readings(whole(file, here ?? "/")).every((path) => path.endsWith(".md") && real(path).endsWith(".md"));
+  const markdown = (file: string) => {
+    if (/[$~]/.test(file) || patterns.has(file) || (!isAbsolute(file) && here === undefined)) return false;
+    try {
+      return readings(whole(file, here ?? "/")).flatMap((path) => [path, real(path)]).every((path) => /\.md$/i.test(path) && !IN_GIT.test(path));
+    } catch {
+      // An address that is no path of this computer.
+      return false;
+    }
+  };
   if (files.length) return files.every(markdown);
   const messages = commands.flatMap(({ words: each }) => {
     const at = program(each).from;
@@ -1842,11 +1879,11 @@ function isDocument(command: Command, commands: Command[], here: string | undefi
  * @param work - the work
  * @param asks - takes what somebody has to allow first
  * @param start - the folder the text runs in, or undefined when that is not known
- * @param all - whether the text is the whole call. Only then it is known that nothing else gets what it prints.
+ * @param place - whether the text is the whole call, a part of one, or a part that stands beside a shell which may get what it prints
  * @returns why it is refused, or undefined
  */
 // TEST:guard.test.ts[commands, asked, links, own files, code, document]
-function refuseShell(text: string, work: Work, asks: Ask[], start: string | undefined, all = false): string | undefined {
+function refuseShell(text: string, work: Work, asks: Ask[], start: string | undefined, place: "call" | "part" | "beside shell" = "part"): string | undefined {
   const { folder } = work;
   let at: string | undefined = start;
   /**
@@ -1860,10 +1897,12 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
   // Any of the words could name a key. A question would not help: nobody can look through so many either.
   if (commands.some(({ tooMany }) => tooMany)) return `The lists in braces stand for more than ${MOST_WORDS} words, too many to check. Use a loop or shorter lists.`;
   // A here-document is text for its program. Only when a shell may get it, it is made of commands.
-  const toShell = commands.some(({ words }) => words.some((word, i) => RUNS_TEXT.has(basename(word)) && (word !== "." || i === 0)));
-  const documents = all && !toShell && commands.some(writesDocument) && leavesDocuments(text, commands);
-  /** Whether a command here writes settings or hooks of git. What code prints there can become a command after all. */
-  const intoGit = commands.some(({ targets }) => targets.some(({ word, writes }) => writes && /(^|\/)\.git(\/|$)/i.test(word)));
+  const toShell = commands.some(runsText);
+  const documents = place === "call" && !toShell && commands.some(writesDocument) && leavesDocuments(commands);
+  /** Whether what code prints can become a command after all: in a shell, or in the settings or hooks of git. */
+  const printed =
+    place === "beside shell" || (toShell && handsOn(text, commands)) ||
+    commands.some(({ targets }) => targets.some(({ word, writes }) => writes && IN_GIT.test(word)));
   const kept = keptPaths(work);
   const defined = new Set(commands.flatMap(({ defines, words }) => defines ?? (words[0] === "function" && words[1] ? words[1] : [])));
   const own = ownPaths(work);
@@ -1887,15 +1926,17 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
     // What only goes into a file, such as a page that names the settings, changes nothing of dgrm.
     const code = codeOf(words);
     // Which option brings the code is not looked at, so every word counts.
-    for (const each of code ? [...code.rest, ...texts.map(({ text }) => text)] : []) reason ??= refuseProgram(each, code!.language, { ...work, own: undefined }, asks, here);
-    if (!(code?.reads && !intoGit) && !(documents && isDocument(command, commands, here))) {
+    for (const each of code ? [...code.rest, ...texts.map(({ text }) => text)] : []) reason ??= refuseProgram(each, code!.language, work, asks, here, code!.sure);
+    if (!(code?.reads && !printed) && !(documents && isDocument(command, commands, here))) {
       for (const { text: each } of texts) reason ??= toShell ? refuseShell(each, work, asks, here) : refusedCommand(each, { ...work, own: undefined });
     }
-    if (own.length && !SHELLS.has(name) && codeProgram(name) !== undefined) reason ??= refuseCode([...rest, ...texts.map(({ text }) => text)].join("\n"), work);
+    if (own.length && !SHELLS.has(name) && (code?.sure || codeProgram(name) !== undefined)) reason ??= refuseCode([...rest, ...texts.map(({ text }) => text)].join("\n"), work);
     if (own.length && [...words, ...targets.map(({ word }) => word)].some((word) => TASK_IN_SHELL.test(word))) reason ??= "The files of the commander are not for agents.";
     if (reason) return reason;
+    /** Where a text stands that a shell of this command runs. */
+    const placed = place === "beside shell" || commands.some((other) => other !== command && runsText(other)) ? "beside shell" : "part";
     if (inner !== undefined) {
-      reason = refuseShell(inner, work, asks, at);
+      reason = refuseShell(inner, work, asks, at, placed);
     } else if (name === "cd" || name === "pushd") {
       const target = (rest.find((word) => !word.startsWith("-")) ?? "~").replace(/^\$(HOME\b|\{HOME\})/, () => homedir());
       if (name === "pushd") stack.push(at);
@@ -1934,7 +1975,7 @@ function refuseShell(text: string, work: Work, asks: Ask[], start: string | unde
       }
     } else if (SHELLS.has(name)) {
       const option = rest.findIndex((word) => /^-[a-z]*c[a-z]*$/.test(word));
-      if (option >= 0) reason = refuseShell(rest.slice(option + 1).find((word) => !/^[-+]/.test(word)) ?? "", work, asks, at);
+      if (option >= 0) reason = refuseShell(rest.slice(option + 1).find((word) => !/^[-+]/.test(word)) ?? "", work, asks, at, placed);
     }
     if (reason) return reason;
     if (work.role === "planner") {
@@ -2043,7 +2084,7 @@ export function together(verdicts: (Verdict | undefined)[]): Verdict | undefined
  */
 export function judgeShell(text: string, work: Work, start = work.folder): Verdict | undefined {
   const asks: Ask[] = [];
-  return decided(text, refuseShell(text, work, asks, start, true), asks);
+  return decided(text, refuseShell(text, work, asks, start, "call"), asks);
 }
 
 /**

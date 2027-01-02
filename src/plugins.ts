@@ -381,7 +381,9 @@ export function judgePlugin(plugin: Plugin, tool: string, input: Record<string, 
   const code = plugin.name === GATEWAY ? codeBehind(tool, input) : undefined;
   const found = code && execute(code.args, work);
   if (code?.certain || (found && "refuse" in found)) return found;
-  const commands = code ? [] : commandsIn([input, writtenArgs(input)]);
+  // The code itself was judged above, in its own language. Whatever stands beside it is looked at like in any other call.
+  const beside = code && [code.args === input ? undefined : { ...input, args: undefined }, { ...code.args, code: undefined }];
+  const commands = commandsIn(beside ?? [input, writtenArgs(input)]);
   // A plugin may put its own tool in the place of one of pi. What is refused there stays refused. Only the names of its parameters may be
   // others: the call is asked about like any of a plugin, and the checks below look at every text in it. A command has to be found, or nobody would look for a push in it.
   if (OF_PI.includes(tool)) {
@@ -427,7 +429,9 @@ function codeBehind(tool: string, input: Record<string, unknown>): { args: Recor
   if (!RUNS_CODE.test(name) || typeof args !== "object" || args === null || Array.isArray(args)) return undefined;
   const known = ["language", "code", "file", "intent", "summary", "background", "timeoutMs"];
   const beside = (through && Object.keys(input).some((key) => !["tool", "server", "args"].includes(key))) || Object.keys(args).some((key) => !known.includes(key));
-  return { args: args as Record<string, unknown>, certain: name.includes("context_mode") && !beside };
+  // Without a server the gateway looks for the tool itself, and another server can have one of the same name.
+  const named = through ? String(server).replace(/\W/g, "_") === "context_mode" : name.includes("context_mode");
+  return { args: args as Record<string, unknown>, certain: named && !beside };
 }
 
 /**

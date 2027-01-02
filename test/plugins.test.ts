@@ -223,6 +223,7 @@ test("gateway code: what reaches context-mode through the gateway is judged like
   // Nobody saw where it goes, or something stands beside it: the same is refused, and everything else is asked about.
   const unsure = (args: Record<string, unknown>): [string, Record<string, unknown>][] => [
     ["mcp", { tool: "ctx_execute", args }],
+    ["mcp", { tool: "context_mode_ctx_execute", args }],
     ["mcp", { server: "context-mode", tool: "ctx_execute", args, other: 1 }],
     ["mcp__context_mode", { tool: "ctx_execute", args: { ...args, other: 1 } }],
   ];
@@ -234,6 +235,29 @@ test("gateway code: what reaches context-mode through the gateway is judged like
     assert.equal(outcome(gateway, "mcp", call), "ask", JSON.stringify(call));
   }
   assert.equal(outcome(gateway, "mcp", { server: "other", tool: "run", args: { code: "git push" } }), "refuse");
+  // Unknown command parameters beside ctx_execute, or without a server, stay refused.
+  for (const call of [
+    { tool: "ctx_execute", args: { command: "git push" } },
+    { server: "context-mode", tool: "ctx_execute", args: { language: "python", code: "print(1)", cmd: "git push" } },
+    { server: "context-mode", tool: "ctx_execute", args: { language: "shell", code: "ls" }, command: "git push" },
+  ]) {
+    assert.equal(outcome(gateway, "mcp", call), "refuse", JSON.stringify(call));
+  }
+});
+
+test("gateway beside: a field next to the code is looked at, and words in the code still do not count", () => {
+  const gateway: Plugin = { id: "npm:pi-mcp-adapter", name: "pi-mcp-adapter", folder: "/made-up/x", note: "", free: {} };
+  const args = { language: "python", code: HARMLESS[0][1] };
+  for (const call of [
+    { server: "context-mode", tool: "ctx_execute", args, code: "git push" },
+    { tool: "ctx_execute", args: JSON.stringify({ ...args, script: "git push" }) },
+    { server: "context-mode", tool: "ctx_execute", args: { ...args, steps: [{ command: "git push" }] } },
+  ]) {
+    assert.equal(outcome(gateway, "mcp", call), "refuse", JSON.stringify(call));
+  }
+  assert.equal(outcome(gateway, "mcp__context_mode__ctx_execute", { ...args, command: "git push" }), "refuse");
+  assert.equal(outcome(gateway, "mcp", { server: "context-mode", tool: "ctx_execute", args: { ...args, command: "ls" } }), "ask");
+  assert.equal(outcome(gateway, "mcp", { server: "other", tool: "context_mode_ctx_execute", args: { language: "shell", code: "npm test" } }), "ask");
 });
 
 test("billion-context: the agent's own conversation is free, another one and a file are not", (t) => {

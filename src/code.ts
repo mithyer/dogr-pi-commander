@@ -9,6 +9,11 @@ export type Language = "python" | "javascript";
 export interface Started {
   /** The command as a shell text, up to the first part that is not written out. */
   command: string;
+  /**
+   * The same with the word that is only half written out, when there is one. That word can lead to a key, but it says nothing about what a
+   * command would remove.
+   */
+  begun?: string;
   /** Set when it may run in another folder than the code. */
   moved: boolean;
 }
@@ -26,8 +31,8 @@ interface Text {
 /** The names of calls that start a program, each right before its bracket. */
 const CALLS: Record<Language, RegExp> = {
   python: /\b(system|popen|create_subprocess_exec|create_subprocess_shell|run|call|check_call|check_output|Popen|getoutput|getstatusoutput)\s*\(/g,
-  // A pattern has an `exec` of its own, as in `/x/g.exec(text)`.
-  javascript: /(?<![\w$]|\/[a-z]{0,8}\.)(execFileSync|execFile|execSync|exec|spawnSync|spawn)\s*\(/g,
+  // A pattern has an `exec` of its own, as in `/x/g.exec(text)`. Behind `*/` it could be a comment that ends, so there it counts.
+  javascript: /(?<![\w$])(execFileSync|execFile|execSync|(?<![^*]\/[dgimsuvy]{0,8}\.)exec|spawnSync|spawn)\s*\(/g,
 };
 
 /** Names that mean many things. They count only in a text that names the module they come from. */
@@ -36,11 +41,21 @@ const COMMON: Record<Language, { names: RegExp; module: string }> = {
   javascript: { names: /^exec$/, module: "child_process" },
 };
 
+/** Calls that take one text for a shell. What stands behind it is no word of the command, such as the mode of `os.popen`. */
+const ONE_TEXT = /^(system|popen|create_subprocess_shell|getoutput|getstatusoutput)$/;
+
+/** The option behind which a shell gets its script. */
+const SCRIPT = /^-[a-z]*c[a-z]*$/;
+
 /** What may stand between two parts of a call: spaces, comments, and in Python a backslash before the end of a line. */
 const GAP: Record<Language, RegExp> = { python: /(?:\s|#[^\n]*|\\\n)*/y, javascript: /(?:\s|\/\/[^\n]*|\/\*[^]*?\*\/)*/y };
 
 /** What may stand before a command: its name as a parameter, and the function of Python that takes a command apart. */
 const BEFORE = /(?:(?:args|cmd|command)\s*=\s*)?(?:(?:shlex\s*\.\s*)?split\s*\(\s*)?/y;
+
+/** A parameter of Python with its name, and the one with the command when others stand before it. */
+const PARAMETER = /\w+\s*=(?!=)/y;
+const COMMAND = /\b(args|cmd|command)\s*=(?!=)/;
 
 /** The beginning of a string. */
 const QUOTE: Record<Language, RegExp> = { python: /([a-zA-Z]{0,2})("""|'''|"|')/y, javascript: /()(["'`])/y };
@@ -112,16 +127,16 @@ function readText(code: string, at: number, language: Language): Text | undefine
  * @param code - the code
  * @param from - the position of the first one
  * @param language - the language of the code
- * @returns the strings, without one that is not written out to its end, and the position behind what was read
+ * @returns the strings, and what is written out of the one behind them when that is not all of it
  */
-function readWords(code: string, from: number, language: Language): { words: string[]; end: number } {
+function readWords(code: string, from: number, language: Language): { words: string[]; half?: string } {
   const words: string[] = [];
   for (let at = behind(GAP[language], code, from); ; ) {
     const text = readText(code, at, language);
-    if (!text?.whole) return { words, end: text?.end ?? at };
+    if (!text?.whole) return { words, half: text?.value };
     words.push(text.value);
     at = behind(GAP[language], code, text.end);
-    if (code[at] !== ",") return { words, end: at };
+    if (code[at] !== ",") return { words };
     at = behind(GAP[language], code, at + 1);
   }
 }
@@ -131,28 +146,44 @@ function readWords(code: string, from: number, language: Language): { words: str
  *
  * @param code - the code
  * @param from - the position behind the opening bracket of the call
+ * @param end - the position of the closing one
+ * @param name - the name of the call
  * @param language - the language of the code
- * @returns the command as a shell text, which is empty when nothing of it is written out
+ * @returns the command as a shell text, which is empty when nothing of it is written out, and {@link Started.begun}
  */
-function readCommand(code: string, from: number, language: Language): string {
+function readCommand(code: string, from: number, end: number, name: string, language: Language): { command: string; begun?: string } {
   const list = (at: number) => code[at] === "[" || code[at] === "(";
-  const start = behind(GAP[language], code, behind(BEFORE, code, behind(GAP[language], code, from)));
+  /** Leaves out what touches the part that is not written out: it could be half a word. */
+  const cut = (text: string) => text.replace(/\S*$/, "");
+  let begin = behind(GAP[language], code, from);
+  if (language === "python" && behind(PARAMETER, code, begin) > begin) begin += Math.max(0, code.slice(begin, end).search(COMMAND));
+  const start = behind(GAP[language], code, behind(BEFORE, code, begin));
   const first = list(start) ? undefined : readText(code, start, language);
-  // What touches the part that is not written out could be half a word.
-  if (first && !first.whole) return first.value.replace(/\S*$/, "");
-  const words = first ? [first.value] : list(start) ? readWords(code, start + 1, language).words : [];
-  if (first) {
+  if (first && !first.whole) return { command: cut(first.value), begun: first.value };
+  const words = first ? [first.value] : [];
+  let half: string | undefined;
+  /** Adds the words that begin at a position. */
+  const add = (at: number) => {
+    const more = readWords(code, at, language);
+    words.push(...more.words);
+    half = more.half;
+  };
+  if (!first && list(start)) add(start + 1);
+  if (first && !ONE_TEXT.test(name)) {
     const comma = behind(GAP[language], code, first.end);
     const next = behind(GAP[language], code, comma + 1);
     if (code[comma] === ",") {
-      if (list(next)) words.push(...readWords(code, next + 1, language).words);
-      // Behind a whole command stands something else, such as the mode of `os.popen`.
-      else if (!/\s/.test(first.value)) words.push(...readWords(code, next, language).words);
+      if (list(next)) add(next + 1);
+      // Behind a whole command stands something else, such as the size of a buffer.
+      else if (!/\s/.test(first.value)) add(next);
     }
   }
+  // The beginning of a script is made of commands, other than half a word.
+  const begun = half !== undefined && SCRIPT.test(words.at(-1) ?? "") ? half : undefined;
+  if (begun !== undefined) words.push(cut(begun));
   // A program has no space in its name, so a shell gets this text: `spawn("git push", { shell: true })`.
-  if (words.length === 1 || /\s/.test(words[0] ?? "")) return words.join(" ");
-  return words.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" ");
+  if (words.length === 1 || /\s/.test(words[0] ?? "")) return { command: words.join(" "), begun };
+  return { command: words.map((word) => `'${word.replaceAll("'", "'\\''")}'`).join(" "), begun };
 }
 
 /**
@@ -168,7 +199,8 @@ function endOf(code: string, from: number, language: Language): number {
   for (let at = from; at < code.length; at++) {
     if (code[at] === "(") open++;
     else if (code[at] === ")" && --open === 0) return at;
-    else at = (readString(code, at, language)?.end ?? at + 1) - 1;
+    // A bracket in a string or in a comment closes nothing.
+    else at = Math.max(readString(code, at, language)?.end ?? 0, behind(GAP[language], code, at), at + 1) - 1;
   }
   return code.length;
 }
@@ -193,7 +225,7 @@ export function languageOf(name: string): Language | undefined {
  * @param language - its language
  * @returns the commands in their order
  */
-// TEST:code.test.ts[calls, no calls, folder]
+// TEST:code.test.ts[calls, halves, parameters, no calls, folder]
 export function startedCommands(code: string, language: Language): Started[] {
   const { names, module } = COMMON[language];
   const named = code.includes(module);
@@ -201,8 +233,9 @@ export function startedCommands(code: string, language: Language): Started[] {
   return [...code.matchAll(CALLS[language])].flatMap((call) => {
     if (names.test(call[1]!) && !named) return [];
     const from = call.index + call[0].length;
-    const command = readCommand(code, from, language);
-    if (!command.trim()) return [];
-    return [{ command, moved: changes || /\bcwd\b/.test(code.slice(from, endOf(code, from, language))) }];
+    const end = endOf(code, from, language);
+    const { command, begun } = readCommand(code, from, end, call[1]!, language);
+    if (!command.trim() && !begun?.trim()) return [];
+    return [{ command, ...(begun === undefined ? {} : { begun }), moved: changes || /\bcwd\b/.test(code.slice(from, end)) }];
   });
 }

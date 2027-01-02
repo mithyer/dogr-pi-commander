@@ -111,11 +111,13 @@ Python script with `` `dgrm` `` in a text or a function named `hc` was refused, 
 
 | What | Rule |
 |---|---|
-| Code in Python, JavaScript and TypeScript: `ctx_execute`, a here-document that is the program of `python` or `node`, `python -c`, `node -e` | Two things count (`src/code.ts`, `refuseProgram` in `src/guard.ts`): commands written out in calls that start programs, and paths to keys and other protected places. Every other text is no command |
+| Code in Python, JavaScript and TypeScript: `ctx_execute`, a here-document that is the program of `python` or `node`, `python -c`, `node -e` | Two things count (`src/code.ts`, `refuseProgram` in `src/guard.ts`): commands written out in calls that start programs, and paths to keys, `dgrm`'s own files and other protected places. Every other text is no command |
 | Calls that start programs | `os.system`, `os.popen`, `subprocess`, `asyncio.create_subprocess_*`, `child_process`. The command is a text or a list of words and is read up to the first part that is not written out. It follows the rules of a shell command for the role, also when the language was allowed for the session |
+| A word of which only the beginning is written out, as in `f"cat ~/.ssh/{name}"` | Counts when it leads to a protected place, or begins the script of `bash -c`. It is never a target of `rm`: `f"rm -rf build/{name}"` runs |
+| What such code prints | Read as shell too, as before, when a shell in the same call may get it (`python3 - <<'E' \| bash`) or it goes into the data of git |
 | Where such a call stands | Anywhere in the code, also in a text or a comment. Telling these apart needs a reader of the whole language, and a mistake in it could hide a real call. So this is refused too often and not too seldom |
-| A Markdown document that `cat` or `tee` writes from a here-document with a quoted word, and `git commit -m "$(cat <<'E' ...)"` | Data. Only when the file really ends in `.md`, also behind links, and the rest of the call does nothing but read, `mkdir`, `git add` and `git commit`. Any other file is judged as before: it can be a script |
-| `ctx_execute` of `context-mode` through `pi-mcp-adapter` | Judged like the direct call. When the server is not named or an unknown parameter stands beside the code, the same is refused and everything else is asked about |
+| A Markdown document that `cat` or `tee` writes from a here-document with a quoted word, and `git commit -m "$(cat <<'E' ...)"` | Data. Only when the file really ends in `.md`, also behind links, and is not below `.git`, and the rest of the call does nothing but read, `mkdir`, `git add` and `git commit`. Any other file is judged as before: it can be a script |
+| `ctx_execute` of `context-mode` through `pi-mcp-adapter` | Judged like the direct call. When the server is not named or an unknown parameter stands beside the code, the same is refused, the other fields are searched for commands, and everything else is asked about |
 | Other languages, and the shell itself | As before |
 
 **`context-mode`** (owner's decision of 2026-12-25). A planner asked 21 times in one task, and 20 of them were commands such as `git log`

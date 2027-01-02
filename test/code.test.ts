@@ -56,6 +56,29 @@ test("calls: a command is read as a text or as a list of words, up to what is no
   assert.deepEqual(commands("# don't\na = f\"{b['c']!r:>{d}}\"\nos.system('git push')"), ["git push"]);
 });
 
+test("halves: what is written out of a word is told apart from the command", () => {
+  const begun = (code: string, language: Language = "python") => startedCommands(code, language).map((each) => [each.command, each.begun]);
+  assert.deepEqual(begun('os.system(f"cat ~/.ssh/{key}")'), [["cat ", "cat ~/.ssh/"]]);
+  assert.deepEqual(begun('os.system("cat ~/.ssh/" + key)'), [["cat ", "cat ~/.ssh/"]]);
+  assert.deepEqual(begun('import subprocess\nsubprocess.run(["bash", "-c", f"git push {remote}"])'), [["'bash' '-c' 'git push '", "git push "]]);
+  assert.deepEqual(begun('import subprocess\nsubprocess.run(["rm", "-rf", f"build/{name}"])'), [["'rm' '-rf'", undefined]]);
+  assert.deepEqual(begun("spawn('sh', ['-c', `git push ${remote}`])", "javascript"), [["'sh' '-c' 'git push '", "git push "]]);
+});
+
+test("parameters: the command is found behind others, and what follows a text for a shell is none of its words", () => {
+  const python: [string, string[]][] = [
+    ['os.popen("env", "r")', ["env"]],
+    ['import subprocess\nsubprocess.run(check=True, args=["git", "push"])', ["'git' 'push'"]],
+    ['import subprocess\nsubprocess.run(shell=True, args="git push")', ["git push"]],
+    ["import subprocess\nsubprocess.run(check=True)\nargs = ['git', 'push']", []],
+  ];
+  for (const [code, expected] of python) assert.deepEqual(commands(code), expected, code);
+  for (const before of ["/* x */ cp.", "/* x */cp.", "1/cp.", "cp/* x */.", "/* x */"]) {
+    assert.deepEqual(commands(`import * as cp from "child_process";\n${before}exec("git push")`, "javascript"), ["git push"], before);
+  }
+  assert.deepEqual(commands('1/cp.execSync("git push")', "javascript"), ["git push"]);
+});
+
 test("no calls: other functions of the same name, and a command that is not written out", () => {
   for (const code of ["platform.system()", "subprocess.run(command)", 'app.run("git push")', 'system = "git push"', "os.system(f'{program} push')", 'my_system("git push")', 'os.system("git push']) {
     assert.deepEqual(commands(code), [], code);
@@ -69,5 +92,8 @@ test("folder: a command may run in another one when the call or the code names o
   const moved = (code: string, language: Language = "python") => startedCommands(code, language).map((each) => each.moved);
   assert.deepEqual(moved('import subprocess\nsubprocess.run(["ls"], env={"A": ")"}, cwd=folder)\nsubprocess.run(["ls"])'), [true, false]);
   assert.deepEqual(moved('execSync("ls", { cwd });\nexecSync("ls");', "javascript"), [true, false]);
+  // A bracket in a comment does not end the call.
+  assert.deepEqual(moved('import subprocess\nsubprocess.run(["ls"],  # a) b\n  cwd=folder)'), [true]);
+  assert.deepEqual(moved('execSync("ls", // a) don\'t\n /* ) */ { cwd })', "javascript"), [true]);
   assert.deepEqual(moved('os.chdir(folder)\nos.system("ls")'), [true]);
 });
