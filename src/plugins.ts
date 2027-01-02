@@ -7,8 +7,9 @@ import { dirname, isAbsolute, join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { isDeepStrictEqual } from "node:util";
 import type { Env } from "./backend.ts";
+import { languageOf } from "./code.ts";
 import { codeProgram, isToolName } from "./grants.ts";
-import { type Ask, type Verdict, type Work, judge, judgeRead, judgeShell, judgeText, refuseCode, refusedCommand, together, within } from "./guard.ts";
+import { type Ask, type Verdict, type Work, judge, judgeCode, judgeRead, judgeShell, judgeText, refuseCode, refusedCommand, together, within } from "./guard.ts";
 import { type PluginUser, readSettings, settingsFile } from "./roles.ts";
 import { deviceLock } from "./locks.ts";
 import type { Repeat } from "./tasks.ts";
@@ -83,14 +84,18 @@ const unclear = (ask: string, { role }: Work): Ask => ({ ask, ...(role === "plan
 const execute: Check = ({ language, code, file, background }, work) => {
   const start = top(work.folder);
   const text = String(code ?? "");
-  /** Judges code in another language: only the user can allow it, call by call or until the commander restarts. */
+  /**
+   * Judges code in another language: only the user can allow it, call by call or until the commander restarts. That does not hold for the
+   * commands that it starts, which count like those of a shell. In a language that is not read, every text counts as a command.
+   */
   const foreign = (): Verdict | undefined => {
-    const refuse = refusedCommand(text, work) ?? refuseCode(text, work);
-    if (refuse) return { refuse };
+    const read = languageOf(String(language));
+    const refuse = read ? undefined : (refusedCommand(text, work) ?? refuseCode(text, work));
+    const found = read ? judgeCode(text, read, work, start) : refuse ? { refuse } : undefined;
     const program = work.allowed && codeProgram(String(language));
-    if (program !== undefined && work.allowed?.programs?.includes(program)) return undefined;
+    if (program !== undefined && work.allowed?.programs?.includes(program)) return found;
     const ask = unclear(`Nobody can tell what this code in ${String(language).slice(0, 20)} does.`, work);
-    return program === undefined ? ask : { ...ask, session: [{ program }] };
+    return together([program === undefined ? ask : { ...ask, session: [{ program }] }, found]);
   };
   return together([
     SHELLS.has(String(language)) ? judgeShell(text, work, start) : foreign(),
@@ -175,6 +180,9 @@ const modeOf = (input: Record<string, unknown>) =>
 
 /** What a call of the gateway holds that only shows which servers and tools there are. It may start a server that the user set up. */
 const LOOKING_UP = new Set(["describe", "instructions", "search", "server", "regex", "includeSchemas", "limit", "offset"]);
+
+/** How the gateway names the tool of context-mode that runs code, with or without the name of its server. */
+const RUNS_CODE = /^(mcp__)?(context_mode_{1,2}){0,2}ctx_execute$/;
 
 /** The tool of mobile-mcp that does several steps at once. */
 const BATCH = "mobile_batch_commands";
@@ -370,7 +378,10 @@ function lasting({ name }: Plugin, tool: string, input: Record<string, unknown>)
 // TEST:plugins.test.ts[judge]
 export function judgePlugin(plugin: Plugin, tool: string, input: Record<string, unknown>, work: Work): Verdict | undefined {
   if (Object.hasOwn(plugin.free, tool)) return plugin.free[tool]!(input, work);
-  const commands = commandsIn([input, writtenArgs(input)]);
+  const code = plugin.name === GATEWAY ? codeBehind(tool, input) : undefined;
+  const found = code && execute(code.args, work);
+  if (code?.certain || (found && "refuse" in found)) return found;
+  const commands = code ? [] : commandsIn([input, writtenArgs(input)]);
   // A plugin may put its own tool in the place of one of pi. What is refused there stays refused. Only the names of its parameters may be
   // others: the call is asked about like any of a plugin, and the checks below look at every text in it. A command has to be found, or nobody would look for a push in it.
   if (OF_PI.includes(tool)) {
@@ -395,7 +406,28 @@ export function judgePlugin(plugin: Plugin, tool: string, input: Record<string, 
     ...unclear(`${tool} belongs to the plugin ${plugin.name}, and nobody tried it with these rules.${reached ? ` ${reached.ask}` : ""}`, work),
     ...(reached ? { near: true } : {}),
   };
-  return name ? { ...ask, always: [{ plugin: plugin.id, tool: name }] } : ask;
+  return name ? { ...ask, always: [{ plugin: plugin.id, tool: name }] } : together([ask, found]);
+}
+
+/**
+ * Finds the code that a call of the gateway hands to context-mode. It is judged like a direct call of that tool.
+ *
+ * @param tool - the name of the tool that is called
+ * @param input - its parameters
+ * @returns the parameters for the tool, and whether it is certain that they go there and nothing stands beside them; undefined for any other
+ *   call and for one that cannot be read
+ */
+// TEST:plugins.test.ts[gateway code]
+function codeBehind(tool: string, input: Record<string, unknown>): { args: Record<string, unknown>; certain: boolean } | undefined {
+  const through = tool === "mcp" || modeOf(input) === "tool";
+  if (through && modeOf(input) !== "tool") return undefined;
+  const server = tool === "mcp" ? input.server : /^mcp__(.+)$/.exec(tool)?.[1];
+  const name = (through ? `${server ? `${server}__` : ""}${input.tool}` : tool).replace(/\W/g, "_");
+  const args = !through ? input : typeof input.args === "string" ? writtenArgs(input) : input.args;
+  if (!RUNS_CODE.test(name) || typeof args !== "object" || args === null || Array.isArray(args)) return undefined;
+  const known = ["language", "code", "file", "intent", "summary", "background", "timeoutMs"];
+  const beside = (through && Object.keys(input).some((key) => !["tool", "server", "args"].includes(key))) || Object.keys(args).some((key) => !known.includes(key));
+  return { args: args as Record<string, unknown>, certain: name.includes("context_mode") && !beside };
 }
 
 /**

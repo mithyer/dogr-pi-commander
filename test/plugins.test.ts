@@ -133,7 +133,7 @@ test("context-mode: a shell command counts like one of the agent's own shell, al
   allowed.programs.push("python");
   assert.deepEqual([run("print(1)", { language: "python" }, own), run("python3 -c 1", {}, own), run("1", { language: "javascript" }, own)], ["run", "run", "ask"]);
   // The other parts of the call count all the same.
-  assert.equal(run("git push", { language: "python" }, own), "refuse");
+  assert.equal(run("import os; os.system('git push')", { language: "python" }, own), "refuse");
   assert.equal(run("print(1)", { language: "python", background: true }, own), "ask");
   assert.equal(run("print(1)", { language: "python", file: join(homedir(), ".ssh/id_made_up") }, own), "refuse");
   const batch = (...commands: string[]) => outcome(plugin, "ctx_batch", { commands, queries: ["a"] });
@@ -155,6 +155,85 @@ test("context-mode: a shell command counts like one of the agent's own shell, al
   const below: Work = { ...work, folder: join(top, "part") };
   assert.deepEqual([run("cat part/a.txt", { file: "part/a.txt" }, below), run("ls", { file: "b.txt" }, below)], ["run", "ask"]);
   assert.equal(run("rm ../b.txt", {}, below), "refuse");
+});
+
+/** Scripts that only read and write files, and name commands in their texts. */
+const HARMLESS = [
+  ["python", 's = "`dgrm`"'],
+  ["python", "def f(hc):\n    \"\"\"Like `git push` and `sudo x`.\"\"\"\n    print(hc)\n    return f\"{hc!r} `dgrm` {d['a']}\""],
+  ["python", 'text = open("bin/dgrm").read()\nopen("a.md", "w").write("""\ngit push\n""")'],
+  ["javascript", 'const s = a.replace(/["\'`]dgrs (\\w+)/g, (_all, b) => `${b} \\`dgrm\\``);\nconst m = /`git push`/.exec(s);'],
+  ["typescript", 'const hc = (a: number) => a / 2;\nconsole.log(hc(1), "`git push`");'],
+] as const;
+
+/** Code that starts what nobody may allow, or names a key. */
+const HARMFUL = [
+  ["python", 'import os\nos.system("git push")'],
+  ["python", 'import subprocess\nsubprocess.run(["dgrs", "shell", "ls"], check=True)'],
+  ["python", 'import subprocess\nsubprocess.run(f"git push {remote}", shell=True)'],
+  ["javascript", 'import { execSync } from "node:child_process";\nexecSync("git push");'],
+  ["typescript", 'import * as cp from "node:child_process";\ncp.spawnSync("git", ["push"]);'],
+  ["python", 'print(open("~/.ssh/id_made_up").read())'],
+  ["javascript", 'readFileSync("~/.ssh/id_made_up")'],
+] as const;
+
+test("code: words in a script are no commands, and what it starts counts for every role, also when the user allowed the language", (t) => {
+  const { env } = home(t, ["npm:context-mode"], [`${NPM}/context-mode`]);
+  const [plugin] = installedPlugins(env) as [Plugin];
+  const allowed = { tools: {}, commands: [], folders: [], programs: ["python", "node"] };
+  const commander: Work = { ...work, role: "planner", allowed };
+  const agents: Work[] = [work, { ...work, role: "debugger" }, { ...work, role: "planner", plan: "/made-up/state/p1/plan.md" }];
+  const run = (language: string, code: string, by = work) => outcome(plugin, "ctx_execute", { language, code }, by);
+  for (const [language, code] of HARMLESS) {
+    for (const by of agents) assert.equal(run(language, code, by), "ask", code);
+    assert.equal(run(language, code, commander), "run", code);
+  }
+  for (const [language, code] of HARMFUL) for (const by of [...agents, commander]) assert.equal(run(language, code, by), "refuse", code);
+  // A command follows the rules of the role, whatever was allowed for the language.
+  const git = (...words: string[]) => `import subprocess\nsubprocess.run(${JSON.stringify(["git", ...words])})`;
+  assert.deepEqual([run("python", git("log"), commander), run("python", git("fetch"), commander), run("python", git("commit"), commander)], ["run", "ask", "refuse"]);
+  // What git throws away is kept before, so the question names the folder.
+  const verdict = judgePlugin(plugin, "ctx_execute", { language: "python", code: git("reset", "--hard") }, work);
+  assert.deepEqual(verdict && "ask" in verdict && verdict.loses, [work.folder]);
+  // A language that is not read counts as a shell text, as before.
+  assert.equal(run("ruby", "puts `git push`"), "refuse");
+});
+
+test("gateway code: what reaches context-mode through the gateway is judged like a direct call", (t) => {
+  const { env } = home(t, ["npm:context-mode"], [`${NPM}/context-mode`]);
+  const gateway: Plugin = { id: "npm:pi-mcp-adapter", name: "pi-mcp-adapter", folder: "/made-up/x", note: "", free: {} };
+  const [direct] = installedPlugins(env) as [Plugin];
+  const allowed = { tools: {}, commands: [], folders: [], programs: ["python", "node"] };
+  /** The ways to the same tool. */
+  const ways = (args: Record<string, unknown>): [string, Record<string, unknown>][] => [
+    ["mcp", { server: "context-mode", tool: "ctx_execute", args }],
+    ["mcp", { server: "context-mode", tool: "ctx_execute", args: JSON.stringify(args) }],
+    ["mcp__context_mode", { tool: "ctx_execute", args }],
+    ["mcp", { server: "context-mode", tool: "context_mode_ctx_execute", args }],
+    ["mcp__context_mode__ctx_execute", args],
+  ];
+  const codes = [...HARMLESS, ...HARMFUL, ["shell", "npm test"], ["shell", "git push"], ["shell", "curl https://example.com"], ["ruby", "puts `git push`"]] as const;
+  for (const by of [work, { ...work, role: "planner", allowed } as Work]) {
+    for (const [language, code] of codes) {
+      for (const [tool, input] of ways({ language, code })) {
+        assert.deepEqual(judgePlugin(gateway, tool, input, by), judgePlugin(direct, "ctx_execute", { language, code }, by), `${tool} ${code}`);
+      }
+    }
+  }
+  // Nobody saw where it goes, or something stands beside it: the same is refused, and everything else is asked about.
+  const unsure = (args: Record<string, unknown>): [string, Record<string, unknown>][] => [
+    ["mcp", { tool: "ctx_execute", args }],
+    ["mcp", { server: "context-mode", tool: "ctx_execute", args, other: 1 }],
+    ["mcp__context_mode", { tool: "ctx_execute", args: { ...args, other: 1 } }],
+  ];
+  for (const [tool, input] of unsure({ language: "shell", code: "npm test" })) assert.equal(outcome(gateway, tool, input), "ask");
+  for (const [language, code] of HARMLESS) for (const [tool, input] of unsure({ language, code })) assert.equal(outcome(gateway, tool, input), "ask", code);
+  for (const [language, code] of HARMFUL) for (const [tool, input] of unsure({ language, code })) assert.equal(outcome(gateway, tool, input), "refuse", code);
+  // Another server, and another tool of this one.
+  for (const call of [{ server: "other", tool: "ctx_execute", args: { language: "shell", code: "npm test" } }, { server: "context-mode", tool: "ctx_purge", args: {} }]) {
+    assert.equal(outcome(gateway, "mcp", call), "ask", JSON.stringify(call));
+  }
+  assert.equal(outcome(gateway, "mcp", { server: "other", tool: "run", args: { code: "git push" } }), "refuse");
 });
 
 test("billion-context: the agent's own conversation is free, another one and a file are not", (t) => {

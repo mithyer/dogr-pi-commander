@@ -81,7 +81,7 @@ it back. It counts at once and for every commander on this computer, like all se
 | Commands without the button | What runs code or a file of the project (`python3`, `npm`, `xcodebuild`; see "Allow this session"), names a file to write or an address, or has a word such as `erase` or `install`. These lists cannot be complete, so the question shows the exact command that would be allowed. |
 | `pi-mcp-adapter` | One tool reaches every tool of every MCP server, so what is allowed is the MCP tool that the call names, as `mcp: server/tool`. Installing or connecting a server is asked about every time. |
 | A program behind a variable, as in `G="git --no-pager"; $G log` (2026-12-26) | Judged by its value when the same text sets it before, on its own and only once. So reading needs no question, `$G push` is refused, and what can be allowed is the program and not the name of the variable. With any other value it is not clear what runs: no such button |
-| A here-document, as in `python3 - <<'E'` (2026-12-26) | Text for its program: only what nobody may allow is looked for in it. When a shell stands anywhere in the call it is judged as commands, and so is `$(...)` in it when the word has no quotes |
+| A here-document, as in `python3 - <<'E'` (2026-12-26) | Text for its program: only what nobody may allow is looked for in it. When a shell stands anywhere in the call it is judged as commands, and so is `$(...)` in it when the word has no quotes. The program of Python or JavaScript and a Markdown document have rules of their own, see "Words in code" below |
 | `git submodule foreach` (2026-12-26) | The command behind it is judged like one of its own |
 | Code in another language | Only "Allow this session" |
 | A command in a tool that nobody tried | No such button, and what was allowed does not count for it |
@@ -106,13 +106,25 @@ everything. The user can allow it for now instead:
 - A question without the button says that there is none and why, so that nobody looks for it.
 - A call that may run anyway has no limit on its length. That limit is there because the user has to read what they allow.
 
+**Words in code** (owner's decision of 2027-01-02, the simple one of two versions). The guard read every code as if it were shell. So a
+Python script with `` `dgrm` `` in a text or a function named `hc` was refused, while `os.system("git push")` passed.
+
+| What | Rule |
+|---|---|
+| Code in Python, JavaScript and TypeScript: `ctx_execute`, a here-document that is the program of `python` or `node`, `python -c`, `node -e` | Two things count (`src/code.ts`, `refuseProgram` in `src/guard.ts`): commands written out in calls that start programs, and paths to keys and other protected places. Every other text is no command |
+| Calls that start programs | `os.system`, `os.popen`, `subprocess`, `asyncio.create_subprocess_*`, `child_process`. The command is a text or a list of words and is read up to the first part that is not written out. It follows the rules of a shell command for the role, also when the language was allowed for the session |
+| Where such a call stands | Anywhere in the code, also in a text or a comment. Telling these apart needs a reader of the whole language, and a mistake in it could hide a real call. So this is refused too often and not too seldom |
+| A Markdown document that `cat` or `tee` writes from a here-document with a quoted word, and `git commit -m "$(cat <<'E' ...)"` | Data. Only when the file really ends in `.md`, also behind links, and the rest of the call does nothing but read, `mkdir`, `git add` and `git commit`. Any other file is judged as before: it can be a script |
+| `ctx_execute` of `context-mode` through `pi-mcp-adapter` | Judged like the direct call. When the server is not named or an unknown parameter stands beside the code, the same is refused and everything else is asked about |
+| Other languages, and the shell itself | As before |
+
 **`context-mode`** (owner's decision of 2026-12-25). A planner asked 21 times in one task, and 20 of them were commands such as `git log`
 through `ctx_execute`. These calls count like the same command in the agent's own shell now:
 
 | Call | Verdict |
 |---|---|
 | `ctx_execute` with a shell, `ctx_batch` | The rules for `bash` of the role. They begin at the top of the repository, where the plugin runs commands, not in the folder of the agent. A `file` counts as read. |
-| `ctx_execute` with another language, or in the background | Asked about |
+| `ctx_execute` with another language, or in the background | Asked about. What is refused in it: "Words in code" above |
 | `ctx_search` | Runs with the scope `session`. Any other is refused and names the right one: it finds what the user said in other sessions. |
 | `ctx_resume` | Runs for the agent's own session, asked about for another one |
 | Its other tools | Asked about |
@@ -1225,7 +1237,8 @@ script file.
 
 **Limits that are older than the switch.** They are there while it is off, too, and were in the released versions before it. A command that
 is hidden behind a wrapper, a pipe, a here-document, a form of `sh -c` with other options or in another way on purpose can run without a
-question, and then reach what is refused otherwise. `~/.local/bin` is not protected: a program put there can take the place of another
+question, and then reach what is refused otherwise. In code that is a command in a variable, another name for `os.system`, a program started in
+a way that `src/code.ts` does not know (`os.execvp`, `Bun.$`, `execa`), and what stands behind a part that is not written out. `~/.local/bin` is not protected: a program put there can take the place of another
 one. The rules are there for mistakes, so such forms are not chased one by one.
 
 **A sandbox of the system was tried and given up (checked, 2027-01-01).** The idea: run the `bash` tool of agents under `sandbox-exec`, off at

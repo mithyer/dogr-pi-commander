@@ -996,8 +996,8 @@ test("here-document: text for its program, and commands when a shell may get it"
     ...["cat <<E\nx\nE\ntouch a", "cat <<E\n$(touch a)\nE", "bash <<'E'\ntouch a\nE", "cat <<'E' | bash\ntouch a\nE"],
     // Without an end there is no document.
     ...["cat <<E\ntouch a", "cat <<E > a.txt\nx\nE", "cat <<<x\ntouch a"],
-    // Nobody can allow this, wherever it stands.
-    "python3 - <<'E'\ngit push\nE",
+    // Nobody can allow this, wherever it stands. In a language that is read only calls that start programs count, see the next test.
+    ...["ruby - <<'E'\ngit push\nE", "python3 - <<'E'\nimport os\nos.system('git push')\nE"],
   ]) {
     const verdict = look(command);
     assert.ok(verdict && "refuse" in verdict, command);
@@ -1007,6 +1007,144 @@ test("here-document: text for its program, and commands when a shell may get it"
   // For an agent, too.
   assert.equal(outcome("bash", { command: "bash <<'E'\ngit rebase main\nE" }), "ask");
   assert.equal(outcome("bash", { command: "cat <<'E'\ngit rebase main\nE" }), "run");
+});
+
+/** A script as agents write them, full of words that are commands somewhere else. */
+const PYTHON = `import json, re
+from pathlib import Path
+
+def hc(name: str) -> str:
+    """Like \`git push\` and \`sudo x\`, but don't run it."""
+    return f"{name!r:>10} \`dgrm\` {json.dumps({'a': 1})}"
+
+text = Path("bin/dgrm").read_text()
+text = re.sub(r"\`dgrs (\\w+)\`", r"\\1", text)
+print(hc(text))
+open("bin/dgrm", "w").write(text + """
+git push
+sudo ls
+""")`;
+
+/** The same in JavaScript, with patterns and templates. */
+const JAVASCRIPT = `import { readFileSync, writeFileSync } from "node:fs";
+// don't run \`git push\`
+const words = readFileSync("bin/dgrm", "utf8").replace(/["'\`]dgrs\\s+(\\w+)/g, (all, name) => \`\${name}: \`);
+const found = /\`(dgrm|hc)\`/.exec(words);
+const hc = (each) => each / 2;
+console.log(hc(1), found?.[1], "\`git push\`");
+writeFileSync("a.ts", \`
+sudo ls
+git push \${found}
+\`);`;
+
+test("code: words in a script are no commands, and a command that it starts counts like one of a shell", () => {
+  const roles: Work[] = [coder(), { role: "debugger", folder: WORK }, { role: "planner", folder: WORK, plan: "/made-up/plan.md" }];
+  /** The ways in which a script gets to its program. */
+  const inText = (program: string, code: string) => [
+    `${program} - <<'E'\n${code}\nE`,
+    `${program} <<'E' | head -5\n${code}\nE`,
+    `cd src && timeout 9 ${program} - a.txt <<'E'\n${code}\nE\ngit diff`,
+    `rtk ${program} <<'E'\n${code}\nE`,
+  ];
+  for (const command of [...inText("python3", PYTHON), ...inText("node", JAVASCRIPT), ...inText("node --input-type=module", JAVASCRIPT), `source .venv/bin/activate && python3 - <<'E'\n${PYTHON}\nE`]) {
+    assert.equal(outcome("bash", { command }), "run", command);
+  }
+  const python = [
+    ...["import os; os.system(\"git push\")", "import subprocess; subprocess.run([\"dgrs\", \"shell\", \"ls\"])", "import subprocess as sp; sp.check_output(\"sudo ls\", shell=True)"],
+    ...["import subprocess; subprocess.run([\"bash\", \"-c\", \"git push\"])", "import subprocess; subprocess.run(f\"git push {a}\", shell=True)"],
+  ];
+  const javascript = ["require(\"child_process\").execSync(\"git push\")", "const {spawnSync} = require(\"child_process\"); spawnSync(\"git\", [\"push\"])"];
+  const holes = [
+    ...python.flatMap((code) => [...inText("python3", code), `python3 -c '${code}'`, `timeout 9 python3.12 -Ic '${code}'`, `rtk python3 -c '${code}'`, `sh -c "python3 - <<'E'\n${code.replaceAll('"', '\\"')}\nE\n"`]),
+    ...javascript.flatMap((code) => [...inText("node", code), `node -e '${code}'`, `node --eval='${code}'`, `timeout 9 node -e '${code}'`, `rtk node -p '${code}'`]),
+  ];
+  for (const command of holes) for (const work of roles) assert.equal(outcome("bash", { command }, work), "refuse", `${work.role}: ${command}`);
+  // What is asked about in a shell is asked about here, and what is free stays free.
+  const starts = (code: string, work?: Work) => outcome("bash", { command: `python3 - <<'E'\nimport os, subprocess, platform\n${code}\nE` }, work);
+  assert.deepEqual(['os.system("curl https://example.com")', 'subprocess.run(["git", "rebase", "main"])'].map((code) => starts(code)), ["ask", "ask"]);
+  for (const code of ['subprocess.run(["grep", "-rn", "dgrm", "src"])', 'subprocess.run(["npm", "test"])', 'os.system(f"rm -rf /tmp/{name}")', "platform.system()", 'subprocess.run(["rm", "-rf", "build"])']) {
+    assert.equal(starts(code), "run", code);
+  }
+  assert.equal(starts('subprocess.run(["git", "commit", "-m", "x"])', roles[1]), "refuse", "a debugger does not commit");
+  // Nobody knows the folder.
+  assert.equal(starts('subprocess.run(["rm", "-rf", "build"], cwd=folder)'), "refuse");
+  assert.equal(outcome("bash", { command: `cd "$D"; python3 - <<'E'\nos.system("rm -rf build")\nE` }), "refuse");
+  // As before: data for a script, a language that is not read, a document that the shell fills in, and git that may read what is printed.
+  for (const command of [
+    ...["python3 run.py <<'E'\ngit push\nE", "python3 -c 'import sys' <<'E'\ngit push\nE", "ls | xargs python3 <<'E'\ngit push\nE", "ruby <<'E'\nputs `git push`\nE"],
+    ...["python3 - <<E\nprint('`git push`')\nE", "python3 - > .git/config <<'E'\nprint(\"`git push`\")\nE\ngit diff"],
+  ]) {
+    assert.equal(outcome("bash", { command }), "refuse", command);
+  }
+  // A call that only stands in a comment is not told apart. This is the safe side.
+  assert.equal(starts('# os.system("git push")'), "refuse");
+});
+
+test("code paths: code names no keys and no link into the folder of the commander", (t) => {
+  const dir = realpathSync(mkdtempSync(join(homedir(), ".dgrm-made-up-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  for (const name of ["app", "state"]) mkdirSync(join(dir, name));
+  writeFileSync(join(dir, "state/answer.json"), "");
+  symlinkSync(join(dir, "state/answer.json"), join(dir, "app/link"));
+  const work: Work = { ...coder(join(dir, "app")), state: join(dir, "state") };
+  for (const path of ["~/.ssh/id_made_up", `${homedir()}/.aws/credentials`, "link", join(dir, "state/answer.json")]) {
+    for (const command of [
+      ...[`python3 - <<'E'\n# don't\nprint(open("${path}").read())\nE`, `python3 - <<'E'\na = '${path}'\nE`, `python3 -c 'open("${path}")'`],
+      ...[`node <<'E'\nconst a = /["']/;\nreadFileSync("${path}")\nE`, `node -e 'readFileSync("${path}")'`, `python3 -c 'import os; os.system("cat ${path}")'`],
+    ]) {
+      assert.equal(outcome("bash", { command }, work), "refuse", command);
+    }
+  }
+  assert.equal(outcome("bash", { command: "python3 - <<'E'\nopen('src/a.txt')\nopen('/etc/hosts')\nE" }, work), "run");
+});
+
+test("document: a Markdown file and the message of a commit are data, when nothing else can get them", (t) => {
+  const dir = realpathSync(mkdtempSync(join(homedir(), ".dgrm-made-up-")));
+  t.after(() => rmSync(dir, { recursive: true, force: true }));
+  writeFileSync(join(dir, "run.sh"), "");
+  symlinkSync(join(dir, "run.sh"), join(dir, "link.md"));
+  symlinkSync(join(dir, "missing.sh"), join(dir, "new.md"));
+  const shell = (command: string) => outcome("bash", { command }, coder(dir));
+  const TEXT = "# It's `dgrm` (1)\n2) run\ngit push\n```sh\nsudo ls\n```";
+  /** A document, and what stands on the line that begins it. */
+  const here = (line: string, word = "'E'") => `${line} <<${word}\n${TEXT}\nE\n`;
+  const message = `git commit -m "$(cat <<'E'\n${TEXT}\nE\n)"`;
+  for (const command of [
+    ...[here("cat > README.md"), here("cat >> docs/a.md"), here("cat - > a.md"), here("tee a.md"), here("tee -a a.md b.md > /dev/null"), here("cat > a.md", '"E"')],
+    ...[`${here("cat > README.md")}git add README.md && git commit -m "docs: x"`, `mkdir -p docs && ${here("cat > docs/a.md")}wc -l docs/a.md`, `cd docs && ${here("cat > a.md")}`],
+    ...[here("cat > a.md") + here("cat > b.md"), message, `git add a.md && ${message} && git log -1`, `${here("cat > a.md")}git add a.md && ${message}`],
+    ...[here("rtk cat > a.md"), `export RTK_DB_PATH='${join(tmpdir(), "pi-rtk-optimizer/history.db")}'; ${here("cat > a.md")}`],
+  ]) {
+    assert.equal(shell(command), "run", command);
+  }
+  for (const command of [
+    // Another file, also behind a link, one that nobody knows, and none.
+    ...["Makefile", "package.json", "deploy.sh", "a.md.sh", "link.md", "new.md", '"$F"', '"$D/a.md"', "*.md", "~/a.md"].map((file) => here(`cat > ${file}`)),
+    ...[here("tee a.md run.sh"), here("tee -- run.sh"), here("tee a.md > run.sh"), here("cat > a.md > run.sh"), `cd "$D" && ${here("cat > a.md")}`, here("cat"), here("cat a.txt")],
+    // Something else gets the text or runs it.
+    ...[here("cat | perl"), here("tee a.md | perl"), `(cat <<'E' > a.md >&2) 2>&1 | perl\n${TEXT}\nE`, `cat > a.md <<'E' > >(perl)\n${TEXT}\nE`, here("cat > a.md | bash")],
+    ...["npm test", "perl a.md", "make -f a.md", "mv a.md Makefile", "cat a.md > run.sh", "cat a.md > b.md", "ln -s a.md b", "`cat a.md`", "$(cat a.md)", "source a.md", "cat a.md | xargs rg x"].map((next) => here("cat > a.md") + next),
+    ...["git -c alias.x='!make' x", "git -c core.hooksPath=. commit -m x", "git rebase --exec ./a.md main", "GIT_EDITOR=./a.md git commit", "git log --ext-diff"].map((next) => here("cat > a.md") + next),
+    ...[`cat() { perl; }; ${here("cat > a.md")}`, `bash -c "${here("cat", "'E'").replaceAll("`", "\\`")}" | perl`, `\`cat <<'E'\n${TEXT}\nE\n\``, `$(cat <<'E'\n${TEXT}\nE\n)`, `X=1 ${here("cat > a.md")}`],
+    // The shell fills in the document.
+    here("cat > a.md", "E"),
+    `git commit -m "$(cat <<E\n${TEXT}\nE\n)"`,
+    // What stands beside the document counts as ever.
+    `${here("cat > a.md")}git push`,
+    `${message} && git push`,
+  ]) {
+    assert.equal(shell(command), "refuse", command);
+  }
+});
+
+test("message: an apostrophe or a bracket in a here-document does not hide what follows it", () => {
+  for (const text of ["it's done", "1) done", 'say "x', "(a", "a"]) {
+    const message = `git commit -m "$(cat <<'E'\n${text}\nE\n)"`;
+    assert.equal(outcome("bash", { command: message }), "run", text);
+    assert.equal(outcome("bash", { command: `${message} && git push` }), "refuse", text);
+  }
+  // No document: a shift, and a string for the input.
+  for (const command of ['echo "$((1 << 2))" && git push', 'echo "$(cat <<<"a)")" && git push']) assert.equal(outcome("bash", { command }), "refuse", command);
 });
 
 test("this session: a program that runs any code can be allowed for now, but not what is refused", () => {
