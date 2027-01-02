@@ -211,7 +211,7 @@ export interface Matter {
   state?: unknown;
   /** The thread that waits for the answer, if any. */
   thread?: string;
-  /** Whether nobody needs the answer any more once that thread is over or parked. */
+  /** Whether nobody needs the answer any more once that thread ends or is parked after the question came up. It may be over or parked before. */
   bound?: boolean;
   /** What the model is told when the question stays open. */
   open: string;

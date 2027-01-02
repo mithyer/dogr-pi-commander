@@ -61,6 +61,10 @@ export function keepMessages(context: Context) {
     const [only, ...more] = threads.open;
     const thread = matter.thread ?? (more.length ? undefined : only?.id);
     const round = context.stops;
+    /** How the thread stands. */
+    const stands = () => threads.find(thread)?.state;
+    /** How it stood when the question came up: work of one that is over or parked can be asked about, too. */
+    const before = stands();
     /** Stands in a file as long as an answer could still be lost together with this program. */
     const lost = `A question to the user was closed together with dgrm, and with it an answer that may have come: ${goal}? When that is still wanted, ${again} ${same}, and the user is asked anew.`;
     return questions.ask(ctx, kind, question, {
@@ -81,7 +85,8 @@ export function keepMessages(context: Context) {
         const said = yes
           ? `The question whether to ${goal} was answered with yes. Nothing is done yet: ${again} ${same}. It checks everything once more, and when something changed since, the user is asked again.`
           : `The user said no to this: ${goal}. Nothing was done. Do not ask the same again by yourself; ask how to go on, or go on with other work.`;
-        const over = () => matter.bound === true && threads.find(matter.thread!)?.state !== "open";
+        // One that was taken up again since needs the answer as well.
+        const over = () => matter.bound === true && stands() !== before && stands() !== "open";
         context.untold.push({ call: matter.call, yes, said, over, drop: () => undelivered.drop(lost) });
         tellAnswers(ctx);
       },
@@ -95,10 +100,11 @@ export function keepMessages(context: Context) {
    * @param ctx - whether the model works
    * @returns whether a turn starts with it
    */
-  // TEST:open-questions.test.ts[busy], git.test.ts[busy]
+  // TEST:open-questions.test.ts[busy], git.test.ts[busy], land.test.ts[later], extension.test.ts[failures later]
   const tellAnswers = (ctx: ExtensionContext): boolean => {
     if (!context.untold.length || !ctx.isIdle()) return false;
-    forgetAnswers(({ over }) => over());
+    // With the answer goes what was agreed to: a yes that the model never hears of must not count later.
+    for (const { call } of context.untold.filter(({ over }) => over())) useUp(call);
     const told = context.untold.splice(0);
     if (!told.length) return false;
     reminders.busy();

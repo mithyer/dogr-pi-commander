@@ -670,6 +670,24 @@ test("failures later: a yes lets the work go on that failed until the user was a
   assert.match(await again(), /^Sent/);
 });
 
+for (const state of ["done", "parked", "opened again"]) {
+  test(`failures later, over: the answer about work of a thread that was over or parked already is told (${state})`, async (t) => {
+    const space = await inSpace(t, { limits: { rounds: 1 } }, { askWait: 20 });
+    const { start, call, asked, sent } = space;
+    const answer = answersLater(space);
+    await call("goal_status", { state: "active", summary: "one" });
+    await start("coder", "failed report");
+    await until(() => sent.length);
+    await call("goal_status", { state: state === "done" ? state : "parked", thread: "t1" });
+    const check = () => start("debugger", "report", { checks: "c1" });
+    assert.match(await check(), /^The user is asked/, state);
+    if (state === "opened again") await call("goal_status", { state: "active", thread: "t1" });
+    await answer(true);
+    assert.match(await check(), /^Started/, state);
+    assert.equal(asked.length, 1, state);
+  });
+}
+
 test("failures: work that did not fail goes on without a question", async (t) => {
   const { start, call, user, asked, texts, sent } = await inSpace(t, { limits: { rounds: 1 } });
   await start("planner", "report");

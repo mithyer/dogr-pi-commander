@@ -865,6 +865,58 @@ test("later, gone: with its thread the question goes, and a call that names none
   assert.deepEqual([asked.length, at(folder, "main")], [2, tip]);
 });
 
+for (const busy of [false, true]) {
+  test(`later, done: the answer about a thread that was done before the question wakes the model ${busy ? "after its run" : "at rest"}`, async (t) => {
+    const { call, land, folder, open, word, asked, sent, tip, user, handlers, ctx } = await later(t);
+    const first = at(folder, "main");
+    await call("goal_status", { state: "done", thread: "t1" });
+    /** Answers the newest question, while the model works or at rest, and waits until the model hears of it. */
+    const answer = async (yes: boolean, pattern: RegExp) => {
+      sent.length = 0;
+      user.idle = !busy;
+      open.at(-1)!(yes);
+      if (busy) {
+        await new Promise((resolve) => setTimeout(resolve, 20));
+        assert.deepEqual(sent, [], "it waits for the end of the run");
+        user.idle = true;
+        await handlers.get("agent_settled")!({ aborted: false }, ctx);
+      }
+      await word(pattern);
+      assert.equal(sent.length, 1, "it is told once");
+    };
+    assert.match(await land("t1"), /^The user is asked/);
+    await answer(false, /The user said no to this: bring feat\/one into main\. Nothing was done\./);
+    assert.match(await land("t1"), /^The user is asked/, "a no is no permission");
+    await answer(true, /was answered with yes\. Nothing is done yet: call branch_land for t1 again/);
+    assert.equal(at(folder, "main"), first, "only the call does it");
+    assert.match(await land("t1"), /^Landed: main/);
+    assert.deepEqual([asked.length, at(folder, "main")], [2, tip]);
+  });
+}
+
+test("later, over: an answer that waits is dropped with its yes when its thread ends or is parked meanwhile", async (t) => {
+  for (const state of ["done", "dropped", "parked"]) {
+    const { call, goal, land, folder, open, asked, sent, user, handlers, ctx, r, scope } = await later(t);
+    const first = at(folder, "main");
+    await land();
+    user.idle = false;
+    open[0]!(true);
+    await new Promise((resolve) => setTimeout(resolve, 20));
+    await call("goal_status", { state, thread: "t1" });
+    sent.length = 0;
+    user.idle = true;
+    await handlers.get("agent_settled")!({ aborted: false }, ctx);
+    assert.ok(!sent.some((line) => /answered with yes/.test(line)), `${state}: ${sent.join("\n")}`);
+    assert.deepEqual(new Undelivered(r.env, scope.key).notes.filter(({ text }) => /closed together with dgrm/.test(text)), [], state);
+    if (state === "dropped") await assert.rejects(land("t1"), /t1 is dropped already/);
+    else {
+      if (state === "parked") await goal("one", "t1");
+      assert.match(await land("t1"), /^The user is asked/, `${state}: the yes is gone, too`);
+    }
+    assert.deepEqual([asked.length, at(folder, "main")], [state === "dropped" ? 1 : 2, first], state);
+  }
+});
+
 test("while the question stands: a rejection that arrives while the question is open stops a landing that had not passed either", async (t) => {
   const { folder, goal, land, inTree, ran, start, rests, ctx } = await landing(t);
   await goal("one");

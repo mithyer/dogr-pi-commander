@@ -41,7 +41,7 @@ export interface Untold {
   yes: boolean;
   /** What the model is to be told. */
   said: string;
-  /** Tells whether its thread is over or parked, so that nobody needs it. */
+  /** Tells whether its thread ended or was parked since the question came up, so that nobody needs it. */
   over: () => boolean;
   /** Takes away the note that it could be lost. */
   drop: () => void;
