@@ -321,12 +321,59 @@ test("fold: a thread whose agents are all closed is one line, and a click shows 
   assert.deepEqual(opened, ["d1"], "the line opens no agent");
 });
 
-test("fold: also a thread that is alone, but not the agents without a thread", () => {
-  const { cards, says } = folding();
+test("fold: also a thread that is alone, and the agents without a thread", () => {
+  const { cards, opened, says, click } = folding();
   cards.exchanges = [of("t1", "One", "c1", "gone")];
   assert.deepEqual(says(), ["── ▸ t1 · One · 1 closed"]);
+  const closed = [of(undefined, undefined, "c1", "gone"), of(undefined, undefined, "p1", "gone")];
+  cards.exchanges = closed;
+  const folded = ["── ▸ No thread · 2 closed"];
+  assert.deepEqual(says(), folded);
+  click("No thread");
+  cards.exchanges = closed;
+  assert.deepEqual(says(), ["── ▾ No thread · 2 closed", "Closed", "c1 title of c1 closed", "p1 title of p1 closed"]);
+  click("title of p1");
+  assert.deepEqual(opened, ["p1"]);
+  click("No thread");
+  assert.deepEqual(says(), folded);
+
+  // One that is there shows the closed ones, too, and when it closes they are folded again although they were unfolded before.
+  click("No thread");
+  cards.exchanges = [of(undefined, undefined, "c2", "working"), ...closed];
+  assert.match(says()[0]!, /^╭─ c2 coder/);
+  assert.ok(says().includes("c1 title of c1 closed"));
+  cards.exchanges = closed;
+  assert.deepEqual(says(), folded);
+
+  // Beside a thread each one folds for itself.
+  cards.exchanges = [...closed, of("t1", "One", "c3", "gone")];
+  assert.deepEqual(says(), [...folded, "── ▸ t1 · One · 1 closed"]);
+  click("t1");
+  assert.deepEqual(says(), [...folded, "── ▾ t1 · One · 1 closed", "Closed", "c3 title of c3 closed"]);
+});
+
+test("fold: the keys unfold the agents without a thread and reach them", () => {
+  const { cards, opened, says } = folding();
   cards.exchanges = [of(undefined, undefined, "c1", "gone")];
-  assert.deepEqual(says(), ["Closed", "c1 title of c1 closed"]);
+  for (const key of ["\r", "\x1b[B", "\r", "\x1b[A", "\r"]) {
+    says();
+    cards.handleInput(key);
+  }
+  assert.deepEqual(opened, ["c1"]);
+  assert.deepEqual(says(), ["── ▸ No thread · 1 closed"]);
+});
+
+test("none: without agents the cards say so, and neither keys nor a click do anything", () => {
+  const { cards, opened, says, click } = folding();
+  assert.deepEqual(says(100), ["There are no agents. Each one that the commander starts gets a card here."]);
+  for (const width of [36, 50, 100]) for (const line of cards.render(width)) assert.ok(visibleWidth(line) <= width, `${width}`);
+  assert.equal(click("There are"), undefined);
+  for (const key of ["\r", "\x1b[B"]) cards.handleInput(key);
+  assert.deepEqual([opened, cards.order], [[], []]);
+  // The wheel stays at this side, too.
+  assert.ok(cards.handleMouse({ type: "wheel", wheelDelta: 1, x: 1, y: 9 } as any)?.handled);
+  cards.exchanges = [of("t1", "One", "c1", "gone")];
+  assert.deepEqual(says(), ["── ▸ t1 · One · 1 closed"]);
 });
 
 test("fold: a thread unfolds by itself when an agent is there again, and folds when the last one closes", () => {

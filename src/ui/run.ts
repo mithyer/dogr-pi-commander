@@ -746,6 +746,8 @@ export function runUi(
       // What a restart from the phone waited for can go without another record of pi.
       renewWhenIdle();
     };
+    // At once, or the window would say for a moment that there are no agents.
+    readAgents();
     const timers = [
       setInterval(readAgents, READ_EVERY),
       setInterval(lookAfterPhone, TIDY_EVERY),

@@ -165,7 +165,7 @@ function stateLine(doing: string | undefined, agentsWork: boolean, status: strin
   return truncateToWidth([...spin, ...(doing ? [pill("violet", doing)] : []), grey(space), ...parts].join(" "), width);
 }
 
-/** Tells whether the side with the agents shows an entry of the conversation, too. */
+/** Tells whether the side with the agents tells what an entry of the conversation does. */
 const isBeside = (entry: Entry) => (entry.kind === "news" || entry.kind === "line") && entry.beside === true;
 
 /** Says in one line that another version can take over, with the button for it right behind. Both are red, so that it is not overlooked. */
@@ -345,7 +345,7 @@ export class Transcript implements Component {
   readonly #talk: Talk;
   /** Tells the height of the window. */
   readonly #rows: () => number;
-  /** Tells whether the agents are shown beside the conversation. */
+  /** Tells whether what the side with the agents tells, too, is left out. */
   readonly #beside: () => boolean;
   /** The lines of each entry, for the text and width they were made from. */
   #drawn = new WeakMap<Entry, { of: string; lines: readonly string[] }>();
@@ -681,7 +681,10 @@ export class Screen {
   #agentsWork = false;
   /** Draws the window again and again while something in it moves. */
   #ticker?: NodeJS.Timeout;
-  /** Whether an agent was at work in this conversation. Those that were closed long ago take no room from the conversation. */
+  /**
+   * Whether an agent was there in this conversation that was not closed. Only then the news of agents are left to the side: an earlier
+   * conversation that is opened again keeps them, because its agents are folded away there or gone.
+   */
   #directed = false;
   /** Whether the keys belong to the agents. In a narrow window they are shown then in place of the conversation. */
   #atAgents = false;
@@ -856,8 +859,8 @@ export class Screen {
       place(leftWidth(terminal.columns, this.#share) + by);
       keep();
     };
-    this.#split = (width = terminal.columns) => this.#directed && width >= SPLIT_FROM;
-    const conversation = new Transcript(talk, height, () => this.#wasSplit).view;
+    this.#split = (width = terminal.columns) => width >= SPLIT_FROM;
+    const conversation = new Transcript(talk, height, () => this.#wasSplit && this.#directed).view;
     const split = (width: number) => {
       const now = this.#split(width);
       // The window changed its width. What depends on it is made anew, but not in the middle of a drawing.
@@ -966,7 +969,8 @@ export class Screen {
     const keys = this.#atAgents;
     this.#head.label = split ? undefined : "Back (Esc)";
     const hint = !keys ? "Click one to read everything (Ctrl+T)" : `The arrows choose, Enter opens${split ? ", Shift+←→ moves the line" : ""}`;
-    this.#head.text = () => `${bold("Agents")}  ${grey(hint)}`;
+    // Without an agent there is nothing to click.
+    this.#head.text = () => bold("Agents") + (this.#exchanges.length ? `  ${grey(hint)}` : "");
     // A question floats above whatever is shown and gets the keys.
     const steps = this.#card ? undefined : this.#steps;
     const form = this.#formShown ? this.#form : undefined;

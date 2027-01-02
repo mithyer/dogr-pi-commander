@@ -37,6 +37,9 @@ const [CARD, LOW_CARD] = [14, 7];
 /** How many lines of a text a card shows: of the last round, and of those before. */
 const [LINES, EARLIER_LINES] = [4, 2];
 
+/** What stands in place of the cards when there is no agent. */
+const NONE = "There are no agents. Each one that the commander starts gets a card here.";
+
 /** What a debugger's card says whose finding was repaired without another look. */
 const UNCHECKED = "repaired, not re-checked";
 
@@ -245,19 +248,19 @@ function areasOf(exchanges: Exchange[]): Area[] {
   return [...areas.values()];
 }
 
-/** Tells whether an area is that of a thread whose agents are all closed. Only such a one can be folded. */
-const isOver = ({ thread, live }: Area): boolean => thread !== undefined && !live.length;
+/** Tells whether all agents of an area are closed. Only such a one can be folded. */
+const isOver = ({ live }: Area): boolean => !live.length;
 
-/** The name by which the keys choose the line of a thread. No task has such a one. */
-const keyOf = (thread?: string): string => `thread:${thread}`;
+/** The name by which the keys choose the line of an area. No task has such a one. */
+const keyOf = (thread?: string): string => `thread:${thread ?? ""}`;
 
 /**
- * Draws the line above an area: which thread it is and, as far as there is room, its goal. That of a thread whose agents are all closed
+ * Draws the line above an area: which thread it is and, as far as there is room, its goal. That of an area whose agents are all closed
  * also tells how many they are and, with its mark, whether they are shown below it.
  *
  * @param area - the area
  * @param width - the columns there are
- * @param open - whether the closed agents of such a thread are shown
+ * @param open - whether the closed agents of such an area are shown
  * @param style - draws what the line says
  * @returns the line
  */
@@ -272,12 +275,12 @@ function areaLine(area: Area, width: number, open: boolean, style = (text: strin
   return truncateToWidth(start + grey("─".repeat(Math.max(0, width - visibleWidth(start)))), width, "");
 }
 
-/** What the keys can choose and a click can press: a card, the line of a closed agent, or that of a thread whose agents are all closed. */
+/** What the keys can choose and a click can press: a card, the line of a closed agent, or that of an area whose agents are all closed. */
 interface Place {
-  /** The task of the agent, or the name of the thread, see `keyOf`. */
+  /** The task of the agent, or the name of the area, see `keyOf`. */
   key: string;
-  /** The thread that is folded and unfolded there; missing where an agent is opened. */
-  thread?: string;
+  /** Set where an area is folded and unfolded; missing where an agent is opened. */
+  folds?: true;
   /** The first line. */
   line: number;
   /** How many lines it has. */
@@ -290,7 +293,7 @@ interface Place {
   top: number;
 }
 
-/** The cards of all agents, those of each thread in an area of their own. A thread whose agents are all closed is folded into its line. */
+/** The cards of all agents, those of each thread in an area of their own. An area whose agents are all closed is folded into its line. */
 // TEST:agents.test.ts[cards, badge, threads, fold]
 export class AgentCards implements Component, Focusable {
   /** Whether the keys belong to the cards. */
@@ -304,7 +307,7 @@ export class AgentCards implements Component, Focusable {
   #exchanges: Exchange[] = [];
   /** The key of the place that Enter presses. */
   #chosen?: string;
-  /** The threads that the user unfolded although their agents are all closed. */
+  /** The areas that the user unfolded although their agents are all closed, each by its name, see `keyOf`. */
   readonly #unfolded = new Set<string>();
   /** Where everything was drawn, in the order of the keys. */
   #places: Place[] = [];
@@ -326,8 +329,8 @@ export class AgentCards implements Component, Focusable {
   /** Takes the agents, the most urgent first. */
   set exchanges(exchanges: Exchange[]) {
     this.#exchanges = exchanges;
-    // A thread in which an agent is there again is folded anew when all of them are closed the next time.
-    for (const { agent } of exchanges) if (agent.thread && agent.state !== "gone") this.#unfolded.delete(agent.thread);
+    // An area in which an agent is there again is folded anew when all of them are closed the next time.
+    for (const { agent } of exchanges) if (agent.state !== "gone") this.#unfolded.delete(keyOf(agent.thread));
     this.#drawn = undefined;
   }
 
@@ -358,27 +361,27 @@ export class AgentCards implements Component, Focusable {
 
   /** Tells whether only the line of an area is shown. */
   #isFolded(area: Area): boolean {
-    return isOver(area) && !this.#unfolded.has(area.thread!);
+    return isOver(area) && !this.#unfolded.has(keyOf(area.thread));
   }
 
-  /** Shows the closed agents of a thread below its line, or hides them again. */
-  #toggle(thread: string): void {
-    this.#chosen = keyOf(thread);
+  /** Shows the closed agents of an area below its line, or hides them again. `key` is its name, see `keyOf`. */
+  #toggle(key: string): void {
+    this.#chosen = key;
     this.#drawn = undefined;
-    if (this.#unfolded.delete(thread)) return;
-    this.#unfolded.add(thread);
+    if (this.#unfolded.delete(key)) return;
+    this.#unfolded.add(key);
     const { view } = this;
     const height = this.render(this.#width).length;
-    const at = this.#places.findIndex(({ key }) => key === this.#chosen);
+    const at = this.#places.findIndex((place) => place.key === key);
     if (at < 0 || !view.viewportHeight) return;
-    // Such threads stand at the end, where nothing of what was unfolded would be seen. The view has to know the new height to go there.
+    // Such areas stand at the end, where nothing of what was unfolded would be seen. The view has to know the new height to go there.
     view.updateLayout(height, view.viewportHeight, () => {});
-    const count = areasOf(this.#exchanges).find((area) => area.thread === thread)!.gone.length;
+    const count = areasOf(this.#exchanges).find((area) => keyOf(area.thread) === key)!.gone.length;
     const end = this.#places[at + count]!.line + 1;
     view.scrollTo(Math.max(view.scrollTop, Math.min(this.#places[at]!.line, end - view.viewportHeight)));
   }
 
-  /** Keeps the choice on what is shown: an agent that was folded away leaves it to its thread, the line of a thread to its first agent. */
+  /** Keeps the choice on what is shown: an agent that was folded away leaves it to its area, the line of an area to its first agent. */
   #settle(areas: Area[]): void {
     const tasks = ({ live, gone }: Area) => [...live, ...gone].map(({ agent }) => agent.task);
     /** What can be chosen in an area, from the top. */
@@ -397,14 +400,16 @@ export class AgentCards implements Component, Focusable {
     this.#settle(areas);
     const lines: string[] = [];
     this.#places = [];
+    // An empty side would look broken.
+    if (!areas.length) return marked(" ".repeat(BAR), grey(NONE), Math.max(1, inner - BAR));
     areas.forEach((area, at) => {
       const folded = this.#isFolded(area);
-      // Folded threads stand together like a list.
+      // Folded areas stand together like a list.
       if (at && !(folded && this.#isFolded(areas[at - 1]!))) lines.push("");
       const top = lines.length;
       if (isOver(area)) {
         const key = keyOf(area.thread);
-        this.#places.push({ key, thread: area.thread!, line: top, height: 1, from: 0, to: inner, top });
+        this.#places.push({ key, folds: true, line: top, height: 1, from: 0, to: inner, top });
         lines.push(areaLine(area, inner, !folded, this.focused && key === this.#chosen ? inverse : undefined));
         if (folded) return;
         lines.push("");
@@ -457,8 +462,7 @@ export class AgentCards implements Component, Focusable {
     const count = this.#places.length;
     if (!count) return;
     if (matchesKey(data, Key.enter)) {
-      const thread = this.#places[at]?.thread;
-      return thread === undefined ? this.#open(this.#chosen!) : this.#toggle(thread);
+      return this.#places[at]?.folds ? this.#toggle(this.#chosen!) : this.#open(this.#chosen!);
     }
     const back = matchesKey(data, Key.up) || matchesKey(data, Key.left);
     if (!back && !matchesKey(data, Key.down) && !matchesKey(data, Key.right) && !matchesKey(data, Key.tab)) return;
@@ -476,7 +480,7 @@ export class AgentCards implements Component, Focusable {
     if (event.type !== "click" || event.button !== "left") return wheel(this.view, event);
     const hit = this.#places.find(({ line, height, from, to }) => event.y >= line && event.y < line + height && event.x >= from && event.x < to);
     if (!hit) return undefined;
-    if (hit.thread !== undefined) this.#toggle(hit.thread);
+    if (hit.folds) this.#toggle(hit.key);
     else {
       this.#chosen = hit.key;
       this.#open(hit.key);

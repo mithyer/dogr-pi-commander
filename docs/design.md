@@ -299,25 +299,27 @@ right, a card for each agent with what the commander and it said to each other; 
   of their thread. The goal is read from `threads.json`, also of a thread that ended; when it is forgotten there, the id stands alone.
 - **A thread whose agents are all closed is folded** into its line (asked, 2027-01-02), whether its goal is over or not and also when it
   is the only area: `── ▸ t1 · CSV export · 3 closed ───`. A long goal is cut before the number. Folded threads stand together without
-  empty lines. The rest is proposed, not asked:
+  empty lines. The agents without a thread fold in the same way: `── ▸ No thread · 3 closed ───` (asked, 2027-01-02; before 0.9.66 they
+  did not). The rest is proposed, not asked:
   - A click on the line, or Enter on it after Ctrl+T and the arrows, shows the closed agents (`▾`) and hides them again. What is unfolded
     at the lower edge comes into view.
   - The window keeps what the user unfolded until an agent of that thread is there again. Then the area looks as ever, and it is folded
     anew when the last agent closes. Nothing of it is saved: a new window begins with all of them folded.
   - The arrows of the floating window still lead to agents that are folded away.
-  - Closed agents without a thread are not folded, because they have no thread to name.
 - What an agent thinks and does step by step is only in its own pane. Nothing can be sent from this side, because the commander has to know
   what its agents were told.
 - While the side is there, the conversation leaves out the news of agents and the steps that hand out work. Questions to the user stay in the
-  conversation, and so does the word that an agent takes long.
-- Below 100 columns there is one side only, and the button "Agents" shows the cards in place of the conversation. The side appears with the
-  first agent at work; agents that were closed before this window opened do not take the room.
+  conversation, and so does the word that an agent takes long. A conversation in which every agent was closed from the start, such as an
+  earlier one that is opened again, keeps all of it until an agent is there that is not closed.
+- **The side is always there** from 100 columns on (asked, 2027-01-02), also when all agents are closed and when there never was one; then it
+  says so in a grey sentence. Before 0.9.66 it appeared with the first agent at work. Below 100 columns there is one side only, and the
+  button "Agents" shows the cards in place of the conversation, as soon as there is an agent.
 - Each side scrolls by itself with the wheel. Page Up and Page Down scroll the conversation. The thumb of every scroll bar fills its column
   (asked, 2026-12-25): the toolkit draws a heavy line until the pointer is on it, and many fonts draw that hardly wider than a thin one.
 - The window reads the files of the tasks and `threads.json` once a second (`src/ui/exchange.ts`) and writes nothing there.
 
-**Checked** on 2027-01-02 with made-up agents in tests only: folding and unfolding with a click and with the keys, in the whole window with
-a scripted stand-in for pi as well; that the next look at the files leaves it as it is; an agent that is back or new; and the line at
+**Checked** on 2027-01-02 with made-up agents in tests only: the side without any agent, with closed ones only and after `/new`, and the line
+beside it; folding and unfolding with a click and with the keys, in the whole window with a scripted stand-in for pi as well; that the next look at the files leaves it as it is; an agent that is back or new; and the line at
 widths from 1 to 100 columns. Not looked at in a real terminal or in Dogr Desktop.
 
 **Checked** on 2026-12-31 with made-up agents in tests only: the state in the lower line of a card, for an agent at work, with a

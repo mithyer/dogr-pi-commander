@@ -15,13 +15,16 @@ import { rig } from "./fixture.ts";
 /** The folder of the program. */
 const ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-/** Runs a program in a terminal of its own and passes its keys and its output on. Node.js has no way to open a terminal. */
+/**
+ * Runs a program in a terminal of its own and passes its keys and its output on. Node.js has no way to open a terminal. It is one column too
+ * narrow for the side with the agents, so that the texts that are looked for stand in one line.
+ */
 const TERMINAL = `
 import fcntl, os, pty, select, struct, sys, termios
 pid, fd = pty.fork()
 if pid == 0:
     os.execvp(sys.argv[1], sys.argv[1:])
-fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 100, 0, 0))
+fcntl.ioctl(fd, termios.TIOCSWINSZ, struct.pack("HHHH", 40, 99, 0, 0))
 reading = [fd, 0]
 while True:
     for one in select.select(reading, [], [])[0]:

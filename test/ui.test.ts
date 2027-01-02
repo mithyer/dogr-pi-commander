@@ -17,7 +17,7 @@ import { TaskFolder } from "../src/tasks.ts";
 import { type Resume, asText, records, runUi } from "../src/ui/run.ts";
 import { SEAT_HUES, bold, ink, onBlock, setTerminalColors } from "../src/ui/colors.ts";
 import { Buttons } from "../src/ui/buttons.ts";
-import { Card, Transcript, UpdateLine, leftWidth } from "../src/ui/screen.ts";
+import { Card, Screen, Transcript, UpdateLine, leftWidth } from "../src/ui/screen.ts";
 import { Talk } from "../src/ui/talk.ts";
 import { named } from "../src/ui/text.ts";
 import { VERSION } from "../src/version.ts";
@@ -1737,6 +1737,80 @@ test("window: the agents stand beside the conversation, or on a page of their ow
   await after(() => ((terminal.columns = 80), terminal.resized()), () => terminal.text.includes("Agents (Ctrl+T)"), "the window is narrow again");
 });
 
+test("window: the side with the agents is there from the start, without any agent, and stays when all are closed", async (t) => {
+  const { terminal, told, write, tasks, view } = open(t);
+  /** Draws the whole window anew, which only another width does, and returns what it shows at this one. */
+  const whole = async (columns = 140) => {
+    for (const width of [columns + 1, columns]) {
+      terminal.written = "";
+      terminal.columns = width;
+      terminal.resized();
+      await sleep(100);
+    }
+    return terminal.text;
+  };
+  /** Does something and waits until the window tells this. */
+  const after = async (act: () => void, shown: RegExp) => {
+    terminal.written = "";
+    act();
+    await until(() => shown.test(terminal.text), String(shown));
+  };
+  await until(() => told().length > 1, "pi listens");
+  const fresh = await whole();
+  assert.match(fresh, /Agents[^]*There are no agents\. Each one that the commander starts/);
+  assert.ok(!fresh.includes("Click one"), "there is nothing to click");
+  // Neither the key nor a click takes the keys from the box.
+  const mouse = (code: number, x: number, end = "M") => terminal.press(`\x1b[<${code};${x};3${end}`);
+  terminal.press("\x14");
+  for (const end of ["M", "m"]) mouse(0, 100, end);
+  await after(() => write("hello"), /Heard hello\./);
+  // The line can be moved, and its place is kept.
+  mouse(0, 72);
+  mouse(32, 62);
+  mouse(0, 62, "m");
+  await until(() => existsSync(view), "the line was moved");
+  assert.equal(Math.round(JSON.parse(readFileSync(view, "utf8")).share * 140), 60);
+
+  const folder = TaskFolder.create(tasks, { role: "coder", title: "CSV export", folder: "/made-up/shop", models: [{ model: "a/b" }], since: 1 });
+  await after(() => folder.note({ kind: "started", pid: process.pid }), /Click one[^]*CSV export/);
+  await after(() => {
+    folder.note({ kind: "ended" });
+    folder.markSeen({ notes: 2, gone: true });
+  }, /▸ No thread · 1 closed/);
+  // A new conversation changes nothing about it.
+  write("/new");
+  await until(() => ofType(told, "new_session").length === 1, "a new conversation");
+  assert.match(await whole(), /Agents +Click one[^]*▸ No thread · 1 closed/);
+  // Without room for two sides there is still only one.
+  const narrow = await whole(98);
+  assert.match(narrow, /Agents \(Ctrl\+T\)/);
+  assert.ok(!narrow.includes("No thread"));
+});
+
+test("window: agents that were closed before are there at once, and the conversation keeps their news until one is at work", async (t) => {
+  const talk = new Talk();
+  talk.entries = [{ kind: "news", text: "c1 is done", sense: "good", beside: true }];
+  const terminal = new Memory();
+  terminal.columns = 140;
+  const actions = { shown: () => {}, returned: () => {} } as unknown as ConstructorParameters<typeof Screen>[1];
+  const store = { read: () => ({}) } as unknown as ConstructorParameters<typeof Screen>[2];
+  const screen = new Screen(talk, actions, store, terminal);
+  t.after(() => screen.stop());
+  const agent = (state: string) => ({ task: "c1", role: "coder", title: "Export", folder: "/made-up", model: "a/b", failedModels: [], state, userTyped: false });
+  const drawn = async (state: string) => {
+    screen.exchanges = [{ agent: agent(state), turns: [] }] as unknown as Screen["exchanges"];
+    terminal.written = "";
+    terminal.resized();
+    await sleep(100);
+    return terminal.text;
+  };
+  screen.start();
+  const before = await drawn("gone");
+  assert.ok(before.includes("c1 is done") && before.includes("▸ No thread · 1 closed"));
+  assert.ok(!(await drawn("report")).includes("c1 is done"), "its card tells it");
+  assert.ok(!(await drawn("gone")).includes("c1 is done"), "nothing jumps when it closes");
+});
+
 test("window: a thread whose agents are all closed folds, and the keys and a click unfold it", async (t) => {
   const { terminal, told, tasks } = open(t);
   terminal.columns = 140;
@@ -1767,7 +1841,7 @@ test("window: a thread whose agents are all closed folds, and the keys and a cli
   await after(() => {
     other.note({ kind: "ended" });
     other.markSeen({ notes: 2, gone: true });
-  }, /Login page/);
+  }, /▸ No thread · 1 closed/);
   await after(() => terminal.press("\r"), /▸ t1 · 1 closed/);
 });
 
@@ -1780,8 +1854,10 @@ test("window: Enter in the window of a closed agent has the extension bring it b
   folder.note({ kind: "ended" });
   folder.markSeen({ notes: 2, gone: true });
   terminal.press("\x14");
-  await until(() => terminal.text.includes("Closed"), "it is closed");
+  await until(() => terminal.text.includes("▸ No thread · 1 closed"), "it is closed");
   terminal.press("\r");
+  await until(() => terminal.text.includes("▾ No thread"), "it is unfolded");
+  for (const key of ["\x1b[B", "\r"]) terminal.press(key);
   await until(() => terminal.text.includes("Bring back"), "its window is open");
   terminal.written = "";
   terminal.press("\r");

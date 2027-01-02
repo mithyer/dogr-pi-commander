@@ -97,7 +97,7 @@ A slash in the empty box lists the commands. They belong to the window: pi and t
 `/new`, `/resume` and `/stop` ask first when something is at work. A path such as `/tmp/log.txt` goes to the commander as text.
 
 At the right stands a card for each agent: how long it works, what came of it, and in a sentence each what it was asked (`→`) and what it
-answered (`←`), the newest at the bottom. With several goals side by side, the agents of each one stand below a line with its name. When all agents of a goal are closed, only that line is left, with their number (`▸ t1 · CSV export · 3 closed`); a click on it, or Enter, shows them and hides them again. Click an agent, or press Ctrl+T and choose, to read everything in a floating window. Drag the line between the two sides to give one of them more room; two clicks on it bring
+answered (`←`), the newest at the bottom. With several goals side by side, the agents of each one stand below a line with its name. When all agents of a goal are closed, only that line is left, with their number (`▸ t1 · CSV export · 3 closed`); a click on it, or Enter, shows them and hides them again. Agents that belong to no goal fold in the same way (`▸ No thread · 3 closed`). This side stays when no agent is at work. Click an agent, or press Ctrl+T and choose, to read everything in a floating window. Drag the line between the two sides to give one of them more room; two clicks on it bring
 it back. In a window of less than 100 columns the button "Agents" shows them instead.
 
 The last line shows the numbers of the commander's own session as pi writes them (tokens, cache, cost, context in use) and what plugins tell.
