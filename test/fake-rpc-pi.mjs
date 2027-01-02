@@ -127,6 +127,22 @@ process.stdin.on("data", (piece) => {
       card("Landing");
     } else if (record.type === "prompt" && record.message === "ask beside") {
       beside("Landing");
+    } else if (record.type === "prompt" && record.message === "ask beside in a run") {
+      // The answer comes right before the end of the run, so it is told after it.
+      next = [
+        () => {
+          send({ type: "agent_settled" });
+          setTimeout(() => say("Landed."), 1_000);
+        },
+      ];
+      send({ type: "agent_start" });
+      beside("Landing");
+    } else if (record.type === "prompt" && record.message === "ask beside for nobody") {
+      // Nobody needs the answer any more, so no turn comes of it.
+      next = [() => {}];
+      send({ type: "agent_start" });
+      beside("Landing");
+      send({ type: "agent_settled" });
     } else if (record.type === "prompt" && record.message === "ask beside passed") {
       beside("Landing, passed by a debugger");
     } else if (record.type === "prompt" && record.message === "take back") {

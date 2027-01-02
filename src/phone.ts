@@ -80,6 +80,7 @@ type Open =
 
 /** A newer version that is installed, or the change to one that is under way, as it stands in the file. */
 export interface OpenRenewal {
+  /** The version that is offered or being changed to: the installed one, or the published one while it is being installed. */
   version: string;
   /** The phone may ask for the restart, or how far it is: being installed, tried out, or waiting until the commander may stop. */
   step: "offered" | "installing" | "trying" | "waiting";

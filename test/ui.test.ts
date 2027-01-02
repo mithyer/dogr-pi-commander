@@ -1387,6 +1387,141 @@ test("renew: from the phone it is refused while a form is open, and waits for on
   assert.equal(renewed, 1);
 });
 
+test("renew: answering a card beside the work from the phone keeps the receipt and lets pi finish before the restart", async (t) => {
+  t.mock.timers.enable({ apis: ["setInterval"] });
+  const dir = mkdtempSync(join(tmpdir(), "dgrm-ui-beside-renew-"));
+  const terminal = new Memory();
+  const settings = join(dir, "settings.json");
+  writeFileSync(settings, JSON.stringify({ templates: [{ id: "m1", model: "local/strong", thinking: "high" }] }));
+  writeFileSync(join(dir, "session-1.jsonl"), `${JSON.stringify({ type: "session", version: 3, id: "made-up", cwd: "/made-up/shop" })}\n`);
+  const agent = join(dir, "pi");
+  mkdirSync(agent);
+  writeFileSync(join(agent, "settings.json"), JSON.stringify({ packages: [] }));
+  // Stand-in for pi --mode rpc: exits on stdin EOF (as pi does), opens a beside card and finishes its turn, and starts a turn on the answer.
+  const pi = join(dir, "beside-pi.mjs");
+  const base = readFileSync(fileURLToPath(new URL("fake-rpc-pi.mjs", import.meta.url)), "utf8")
+    .replace(
+      'else if (record.type === "prompt" && record.message === "ask beside") {\n      beside("Landing");',
+      'else if (record.type === "prompt" && record.message === "ask beside") {\n      send({ type: "agent_start" });\n      beside("Landing");\n      send({ type: "agent_settled" });',
+    )
+    .replace(
+      'else if (record.type === "extension_ui_response") say("Thank you.");',
+      'else if (record.type === "extension_ui_response") setTimeout(() => { send({ type: "agent_start" }); setTimeout(() => { note({ type: "landed" }); say("Landed."); }, 50); }, 50);',
+    )
+    .replace('process.stdin.on("end", () => note({ type: "end" }));', 'process.stdin.on("end", () => { note({ type: "end" }); process.exit(0); });');
+  writeFileSync(pi, base);
+  const tasks = join(dir, "tasks");
+  const env = { FAKE_DIR: dir, DOGR_COMMANDER_CONFIG: settings, PI_CODING_AGENT_DIR: agent, XDG_STATE_HOME: join(dir, "state") };
+  let renewed = 0;
+  let tried = () => {};
+  const ended = runUi(
+    process.execPath,
+    [pi],
+    env,
+    terminal,
+    { ...ALONE, newer: () => "99.0.0", tryNewer: () => new Promise((resolve) => (tried = () => resolve(undefined))), renew: () => void renewed++ },
+    tasks,
+    { folder: askFolder(tasks)!, token: "made-up-token" },
+  );
+  t.after(async () => {
+    terminal.press("\x07");
+    for (let step = 0; step < 3; step++) terminal.press("\x1b");
+    terminal.press("\x04");
+    await ended;
+    rmSync(dir, { recursive: true, force: true });
+  }, { timeout: 20_000 });
+  const phone = (): AskDocument => JSON.parse(readFileSync(join(tasks, "ask.json"), "utf8"));
+  const put = (wish: object) => {
+    const request = randomUUID();
+    const file = join(tasks, "replies", request);
+    writeFileSync(`${file}.tmp`, JSON.stringify({ schema: "dogr-pi-commander.reply/1", at: Date.now(), token: "made-up-token", ...wish }));
+    renameSync(`${file}.tmp`, `${file}.json`);
+    return request;
+  };
+  const records = (): string[] => {
+    try {
+      return readFileSync(join(dir, "rpc.jsonl"), "utf8").trim().split("\n").map((line) => JSON.parse(line).type);
+    } catch {
+      return [];
+    }
+  };
+  const states = () => {
+    try {
+      return readFileSync(join(dir, "rpc.jsonl"), "utf8").split("\n").filter((line) => line.includes('"get_state"')).length;
+    } catch {
+      return 0;
+    }
+  };
+
+  await until(() => states() > 0 && existsSync(join(tasks, "ask.json")) && phone().renewal?.step === "offered", "pi listens and the offer is written");
+  const renewRequest = put({ renew: "99.0.0" });
+  t.mock.timers.tick(250);
+  assert.equal(phone().replies?.find((one) => one.request === renewRequest)?.outcome, "taken");
+
+  const before = states();
+  for (const key of "ask beside\r") terminal.press(key);
+  await until(() => phone().open?.kind === "card" && states() > before, "the card beside the work is open and the turn ended");
+  tried();
+  await until(() => phone().renewal?.step === "waiting", "the restart waits for the card");
+  // Advance to 4,500 ms so the next 250 ms beat takes the answer and the 5,000 ms beat follows right after.
+  t.mock.timers.tick(4_250);
+  assert.equal(renewed, 0, "waits while the card beside the work is open");
+
+  const answerRequest = put({ ask: phone().open!.id, button: 0 });
+  t.mock.timers.tick(250);
+  t.mock.timers.tick(250);
+  assert.equal(existsSync(join(tasks, "ask.json")), true, "ask.json stays so Collie can read the receipt");
+  assert.equal(phone().replies?.find((one) => one.request === answerRequest)?.outcome, "taken");
+  assert.equal(renewed, 0, "pi is not stopped before it acts on the answer");
+
+  await until(() => (t.mock.timers.tick(250), renewed === 1), "the restart runs once pi is done");
+  assert.equal(await ended, 0);
+  const events = records();
+  const [landed, end] = [events.indexOf("landed"), events.indexOf("end")];
+  assert.ok(landed >= 0 && end > landed, "pi finished the turn started by the answer before stdin closed");
+});
+
+test("renew: an answer at the end of a run holds the restart until it was told, and one that nobody needs does not hold it for good", async (t) => {
+  for (const [prompt, landed] of [["ask beside in a run", true], ["ask beside for nobody", false]] as const) {
+    const seen: boolean[] = [];
+    const rig = open(t, { ...ALONE, newer: () => "99.0.0", renew: () => void seen.push(rig.terminal.text.includes("Landed.")) });
+    const { ended, write, told, phone } = rig;
+    const reply = phoneOf(rig);
+    await until(() => told().length > 1, "pi listens");
+    write(prompt);
+    await until(() => phone().open !== undefined, "the card is open");
+    assert.equal(await reply({ button: 0 }), "taken");
+    assert.equal(await reply({ renew: "99.0.0", ask: undefined }), "taken");
+    await until(() => existsSync(join(rig.tasks, "ask.json")) && phone().renewal?.step === "waiting", "the restart waits");
+    assert.deepEqual(seen, []);
+    await until(() => seen.length > 0, "the restart comes");
+    assert.equal(await ended, 0);
+    assert.deepEqual(seen, [landed], prompt);
+  }
+});
+
+test("renew: what is installed by then is tried, and a newer published version is offered again when the phone's restart fails", async (t) => {
+  let installed = "99.0.0";
+  let published: string | undefined;
+  const rig = open(t, { ...ALONE, newer: () => installed, published: async () => published, tryNewer: async () => "It is made up." });
+  const { terminal, told, phone } = rig;
+  await until(() => told().length > 1 && phone().renewal !== undefined, "the version is offered");
+  installed = "99.0.1";
+  terminal.press("\x12");
+  await until(() => terminal.text.includes("dgrm 99.0.1 does not start"), "the version that was tried is named");
+  assert.deepEqual(phone().renewal, { version: "99.0.1", step: "offered", failed: "check" });
+
+  let installs = 0;
+  published = "99.0.2";
+  const install = async () => (installs++, "No made-up network.");
+  const other = open(t, { ...ALONE, newer: () => installed, published: async () => published, install, tryNewer: async () => "It is made up." });
+  await until(() => other.terminal.text.includes("Update and restart") && other.phone().renewal !== undefined, "the published version is offered");
+  assert.equal(await phoneOf(other)({ renew: "99.0.1" }, undefined), "taken");
+  await until(() => other.terminal.text.includes("dgrm 99.0.1 does not start"), "the installed one fails");
+  other.terminal.press("\x12");
+  await until(() => installs === 1, "the button is for the published one again");
+});
+
 test("window: the commander starts again for its plugins, once its work is done", async (t) => {
   const drafts: string[] = [];
   // A published version is not installed by the way: the button of the plugins does not say so.

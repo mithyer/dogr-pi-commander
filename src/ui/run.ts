@@ -46,6 +46,12 @@ const READ_EVERY = 1000;
 /** The time between two looks for an answer from the phone while one can come, in milliseconds. */
 const REPLY_EVERY = 250;
 
+/**
+ * How long pi has to stay at rest after an answer until no turn is expected of it any more, in milliseconds. Our extension tells the model
+ * at once, or right after the run that is under way; what has to go first is looked at every second.
+ */
+const TURN_WITHIN = 5000;
+
 /** What lets the commander come back as it was, after its terminal restarted or as a newer version. */
 export interface Resume {
   /** The command that starts this commander again. */
@@ -286,6 +292,7 @@ export function runUi(
       if (alone === undefined) once.renew();
       else if (onlyOnce(question.title)) once.use();
       send(choice.reply);
+      expectTurn();
       if (question.beside !== undefined) besideAnswered = true;
       talk.answered(question, choice.label, alone, request !== undefined);
       screen.update();
@@ -308,6 +315,27 @@ export function runUi(
     };
     /** Whether the user said something that pi has not begun to work on. */
     let asked = false;
+    /** Whether a turn can still come of an answer. */
+    let expected = false;
+    /** Ends that, unless pi works by then. */
+    let expectation: NodeJS.Timeout | undefined;
+    /**
+     * Holds the change to a newer version after an answer, because pi loses what it has not worked on when it ends. Whether a turn comes of
+     * it cannot be known here: a call that still waits just goes on, and nobody needs the answer when its thread is over. One that comes at
+     * the end of a run is told only after that run. So this ends once pi was at rest for a while, and not with the next turn.
+     */
+    // TEST:ui.test.ts[renew]
+    const expectTurn = () => {
+      expected = true;
+      clearTimeout(expectation);
+      expectation = setTimeout(() => {
+        // The end of the run begins it anew.
+        if (talk.busy) return;
+        expected = false;
+        renewWhenIdle();
+      }, TURN_WITHIN);
+      expectation.unref();
+    };
     /** How far the change to a newer version is. */
     let renewal: Renewal | undefined;
     /** Whether that change was asked for from the phone. */
@@ -362,13 +390,14 @@ export function runUi(
     const renewWhenIdle = () => {
       // Whoever is at the phone may be filling in a form by now, which would be lost. At the computer one sees it and decides oneself.
       if (fromPhone && screen.asks.length) return;
-      if (renewal?.step !== "waiting" || talk.busy || talk.shortening || asked || talk.questions.some(({ beside }) => beside === undefined) || ending) return;
+      if (closed || renewal?.step !== "waiting" || talk.busy || talk.shortening || asked || expected || talk.questions.some(({ beside }) => beside === undefined) || ending) return;
       try {
         resume!.renew(screen.draft);
       } catch (error) {
         talk.note(`dgrm could not restart: ${clean((error as Error).message)}`, "error");
         failed = { version: renewal.version, how: "restart" };
-        return showRenewal({ ...renewal, step: "offered" });
+        showRenewal({ ...renewal, step: "offered" });
+        return look();
       }
       // The terminal keeps its command: should the change fail, a restart of the terminal still brings the commander back.
       quit();
@@ -394,6 +423,9 @@ export function runUi(
           return showRenewal({ version, step: "offered", away: true });
         }
         version = installed;
+      } else {
+        // What starts is what is installed now, which can be newer than what was offered here.
+        version = newer() ?? version;
       }
       failed = undefined;
       showRenewal({ version, step: "trying" });
@@ -404,6 +436,8 @@ export function runUi(
         failed = { version, how: "check" };
       }
       showRenewal({ version, step: problem ? "offered" : "waiting" });
+      // One that is only published may have been offered here before the phone asked for the installed one.
+      if (problem) look();
       renewWhenIdle();
     };
     /**
@@ -421,6 +455,8 @@ export function runUi(
     /** Gives pi a text of the user. While the commander works it steers it; otherwise it starts a run. */
     const tell = ({ text, pictures }: Said) => {
       asked = !talk.busy;
+      // The run may be over already although its end was not read here yet: then this begins a turn of its own.
+      if (talk.busy) expectTurn();
       send({ id: "say", type: "prompt", message: asText(text), ...(pictures.length ? { images: pictures } : {}), streamingBehavior: "steer" });
     };
     /**
@@ -657,7 +693,11 @@ export function runUi(
           }
         } else {
           // The commander may have gone on with another of its models, and pi does not tell.
-          if (record.type === "agent_settled") askState();
+          if (record.type === "agent_settled") {
+            askState();
+            // What was answered during the run is told only now.
+            if (expected) expectTurn();
+          }
           if (reply) send(reply);
         }
         status.take(record);
