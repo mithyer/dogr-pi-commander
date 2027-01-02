@@ -57,8 +57,10 @@ const GONE = ".gone";
  * - `unknown`: a question that was never written down, or one that was over long ago
  * - `computer`: it can only be answered at the computer
  * - `unfit`: the answer does not belong to the question, such as a number out of range
+ * - `open`: no restart while something waits for an answer, because what was filled in would be lost
+ * - `none`: no restart, because no newer version is installed
  */
-export type Why = "file" | "large" | "schema" | "invalid" | "token" | "late" | "closed" | "covered" | "unknown" | "computer" | "unfit";
+export type Why = "file" | "large" | "schema" | "invalid" | "token" | "late" | "closed" | "covered" | "unknown" | "computer" | "unfit" | "open" | "none";
 
 /** The answer to one question of a form, as it was sent. The options are named by their numbers. */
 export interface Filled {
@@ -67,19 +69,19 @@ export interface Filled {
   own?: string;
 }
 
-/** What a request wants: a button, the answers of a form, or only that the time starts anew. */
+/** What a request wants of a question: a button, the answers of a form, or only that the time starts anew. */
 export type Wish = { button: number } | { answers: Filled[] } | { touch: true };
 
-/** A request whose form is right. */
-export interface Reply {
+/** A request whose form is right. `ask` is the id of the question; a restart is about none, and `renew` is the version that was offered. */
+export type Reply = {
   /** When it was written, in milliseconds since 1970. */
   at: number;
   /** The token of the claim. */
   token: string;
-  /** The id of the question. */
-  ask: string;
-  wish: Wish;
-}
+} & ({ ask: string; wish: Wish } | { renew: string });
+
+/** What a version begins with. */
+const A_VERSION = /^\d+\.\d+\.\d+/;
 
 /** Whether a value is an object with no other fields than these. */
 function has(value: unknown, fields: string[]): value is Record<string, unknown> {
@@ -127,11 +129,15 @@ export function parseReply(bytes: Uint8Array): Reply | Why {
   if (!isObject(value) || typeof value.schema !== "string") return "invalid";
   // Before the fields: a later form may have others.
   if (value.schema !== SCHEMA) return "schema";
+  const { at, token, ask, renew } = value;
+  if (!Number.isSafeInteger(at) || typeof token !== "string") return "invalid";
+  if ("renew" in value) {
+    const fits = has(value, ["schema", "at", "token", "renew"]) && typeof renew === "string" && A_VERSION.test(renew);
+    return fits ? { at: at as number, token, renew } : "invalid";
+  }
   if (!has(value, ["schema", "at", "token", "ask", "button", "answers", "touch"])) return "invalid";
-  const { at, token, ask } = value;
   const wish = wishOf(value);
-  if (!wish || !Number.isSafeInteger(at) || typeof token !== "string" || typeof ask !== "string") return "invalid";
-  return { at: at as number, token, ask, wish };
+  return wish && typeof ask === "string" ? { at: at as number, token, ask, wish } : "invalid";
 }
 
 /**

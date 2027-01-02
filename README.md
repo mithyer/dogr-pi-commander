@@ -37,7 +37,7 @@ dgrm
 `~/.local/bin/dgrm` to it; `dgrm update` brings the newest released version (the highest tag `vX.Y.Z`), or run the script again. The
 window of a commander looks for a newer version, too: when it starts and when you use it again after a break. It asks GitHub for the list
 of tags then, at most every ten minutes, and sends nothing about you; with `PI_OFFLINE` or `PI_SKIP_VERSION_CHECK`, the variables of pi, it
-does not ask. It installs nothing by itself: a line with the button "Update and restart" appears, or "Restart dgrm" when the version is
+does not ask. The window installs nothing by itself: a line with the button "Update and restart" appears, or "Restart dgrm" when the version is
 installed already. A commander keeps its old files until then, and goes on with the new version in the same terminal, with the same
 conversation, the text you had not sent and its agents. Versions that nobody uses any more are removed, except for the last one before that worked. `dgrm --version` tells which one is installed. The script edits no shell
 profile. `~/.local/bin` has to be on the `PATH` of your login shell; Dogr Desktop looks for `dgrm`,

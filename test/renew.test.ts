@@ -2,7 +2,8 @@
 
 import assert from "node:assert/strict";
 import { spawn, spawnSync } from "node:child_process";
-import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
+import { randomUUID } from "node:crypto";
+import { cpSync, existsSync, mkdirSync, mkdtempSync, readFileSync, readdirSync, realpathSync, renameSync, rmSync, symlinkSync, writeFileSync } from "node:fs";
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
@@ -123,7 +124,7 @@ test("renew: the newer version goes on in the same terminal, with the conversati
   assert.equal(folder, join(realpathSync(r.dir), "state/dogr-pi-commander", /[^/]*$/.exec(folder)![0]));
   assert.match(folder, /\/[0-9a-f]{16}$/);
   const ask = () => JSON.parse(readFileSync(join(folder, "ask.json"), "utf8"));
-  assert.deepEqual(ask(), { schema: "dogr-pi-commander.ask/1", token, closed: [] });
+  assert.deepEqual(ask(), { schema: "dogr-pi-commander.ask/1", token, version: "0.2.0", closed: [] });
   assert.deepEqual(readdirSync(join(home, "0.2.0", "users")), [String(pid)]);
   assert.ok(!text().includes("is installed"));
   child.stdin.write("half a text");
@@ -160,6 +161,65 @@ test("renew: the newer version goes on in the same terminal, with the conversati
   assert.equal(holder() ?? null, null);
   assert.equal(existsSync(join(folder, "ask.json")), false);
   assert.deepEqual(readdirSync(join(home, "0.3.0", "users")), []);
+});
+
+test("phone: the restart asked from there keeps the process, the conversation and the draft, but not while a form is open", async (t) => {
+  const { home, use } = install(t, ["0.2.0", "0.2.1", "0.3.0"]);
+  writeFileSync(join(home, "0.2.1", "src", "ui", "run.ts"), 'throw new Error("made-up damage");\n');
+  const { r, child, ended, text, holder, starts } = start(t, home, []);
+  await until(() => text().includes("dgrm 0.2.0 · first"), "the older version runs", text);
+  const { pid, folder, token } = holder();
+  /** What the phone is told; empty while the file is not there, as during the change. */
+  const ask = (): any => {
+    try {
+      return JSON.parse(readFileSync(join(folder, "ask.json"), "utf8"));
+    } catch {
+      return {};
+    }
+  };
+  /** Sends a request as Collie does and waits for what became of it. */
+  const send = async (wish: object) => {
+    const request = randomUUID();
+    const file = join(folder, "replies", request);
+    writeFileSync(`${file}.tmp`, JSON.stringify({ schema: "dogr-pi-commander.reply/1", at: Date.now(), token, ...wish }));
+    renameSync(`${file}.tmp`, `${file}.json`);
+    const result = () => ask().replies?.find((one: any) => one.request === request);
+    await until(() => result() !== undefined, "the phone is told what became of it", text);
+    return result().why ?? result().outcome;
+  };
+
+  // The window looks at the start, and once more when the question on the network is answered.
+  await sleep(1_000);
+  use("0.2.1");
+  await until(() => ask().renewal?.version === "0.2.1", "the phone is told, although nobody is at the computer", text);
+  assert.ok(!text().includes("is installed."));
+  assert.equal(await send({ renew: "0.2.1" }), "taken");
+  await until(() => ask().renewal?.failed === "check", "a version that cannot start is not taken", text);
+  assert.deepEqual([ask().version, holder().token, starts().length], ["0.2.0", token, 1]);
+  assert.ok(!JSON.stringify(ask()).includes("made-up damage"));
+
+  use("0.3.0");
+  await until(() => ask().renewal?.version === "0.3.0", "the next one is offered", text);
+  assert.deepEqual(ask().renewal, { version: "0.3.0", step: "offered" });
+  child.stdin.write("ask me\r");
+  await until(() => ask().open?.kind === "form", "a form is open", text);
+  assert.equal(await send({ renew: "0.3.0" }), "open");
+  const { id, questions } = ask().open;
+  assert.equal(await send({ ask: id, answers: [{ question: questions[0].id, chosen: [0] }] }), "taken");
+  await sleep(600);
+  child.stdin.write("half a text");
+  await until(() => text().includes("half a text"), "a draft is in the box", text);
+  assert.equal(await send({ renew: "0.3.0" }), "taken");
+  await until(() => ask().version === "0.3.0", "the newer version runs", text);
+  assert.equal(holder().pid, pid, "it is the same process");
+  assert.notEqual(holder().token, token);
+  assert.equal(ask().renewal, undefined);
+  await until(() => starts().length === 2, "pi runs again", text);
+  const { args } = starts()[1];
+  assert.equal(args[args.indexOf("--session") + 1], join(r.dir, "session-1.jsonl"));
+  await until(() => text().split("Commander · dgrm 0.3.0")[1]?.includes("half a text") === true, "the draft is in the box again", text);
+  child.stdin.write("\x03\x04");
+  assert.equal(await ended, 0, text());
 });
 
 test("published: the button installs the newest version and goes on with it in the same terminal", async (t) => {

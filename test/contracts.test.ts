@@ -10,7 +10,7 @@ import { type TestContext, test } from "node:test";
 import { fileURLToPath } from "node:url";
 import { type Claim, SpaceTaken, claimSpace, holdsSpace, releaseSpace } from "../src/claim.ts";
 import type { AgentFacts } from "../src/crew.ts";
-import { ASK_FILE, type Ask, type AskDocument, AskFile, type How, type Move } from "../src/phone.ts";
+import { ASK_FILE, type Ask, type AskDocument, AskFile, type Change, type How, type Move, type OpenRenewal } from "../src/phone.ts";
 import type { Asked } from "../src/questions.ts";
 import { type Why, parseReply } from "../src/reply.ts";
 import { ROLES } from "../src/roles.ts";
@@ -35,7 +35,10 @@ const labels = read("labels");
  * Samples, as `<file>/<name>`, from before a field was added that is always written now. They stay for the readers that are out, so what
  * they hold still has to be written, beside whatever came later.
  */
-const OUTGROWN: string[] = [];
+const OUTGROWN: string[] = [
+  // `version`, since 0.9.63: see "nothing, with the version".
+  ...["nothing", "buttons", "buttons beside the work", "buttons of a plugin", "form", "form put aside", "local", "how questions ended", "what became of requests"].map((name) => `ask/${name}`),
+];
 
 /** Compares what the code writes with a sample. */
 function same(file: string, name: string, actual: unknown, sample: unknown): void {
@@ -131,6 +134,9 @@ test("claims: the start command writes such a claim, with a window and without o
 const AT = 1_798_000_000_000;
 const TOKEN: string = ask.samples.nothing.token;
 
+/** The version that runs in the samples. */
+const RUNS: string = ask.samples["nothing, with the version"].version;
+
 /** The form of the ids that dgrm and Collie make. */
 const ID = /[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}/g;
 
@@ -151,13 +157,19 @@ const withIds = (value: unknown, ids: Map<string, string>) => JSON.parse(JSON.st
 function desk(t: TestContext) {
   const dir = realpathSync(mkdtempSync(join(tmpdir(), "dgrm-contracts-")));
   t.after(() => rmSync(dir, { recursive: true, force: true }));
-  const file = new AskFile(dir, TOKEN, () => AT);
+  const file = new AskFile(dir, TOKEN, () => AT, undefined, RUNS);
   let open: Ask[] = [];
+  let change: Change = {};
   const moves: Move[] = [];
   let requests = 0;
   const document = (): AskDocument => JSON.parse(readFileSync(join(dir, ask.file), "utf8"));
   /** Shows these questions, the one on top first. */
-  const show = (...asks: Ask[]) => file.show((open = asks));
+  const show = (...asks: Ask[]) => file.show((open = asks), change.renewal);
+  /** A newer version is installed, or the change to it goes on. */
+  const renewal = (next: Omit<OpenRenewal, "version">) => {
+    change = { renewal: { version: reply.samples.restart.renew, ...next }, underWay: next.step !== "offered" };
+    show(...open);
+  };
   /** Puts a request there, by default as a file with this text, and lets the window look. An answer ends the question on top. */
   const send = (text: string, put: (path: string) => void = (path) => writeFileSync(path, text)) => {
     const id = `00000000-0000-4000-9000-${String(++requests).padStart(12, "0")}`;
@@ -166,15 +178,17 @@ function desk(t: TestContext) {
       () => open,
       (move, request) => {
         moves.push(move);
-        if (move.kind === "touch") return;
+        if (move.kind === "renew" && !change.underWay) renewal({ step: "trying" });
+        if (move.kind === "touch" || move.kind === "renew") return;
         const [top] = open;
         open = open.slice(1);
         file.ended(top!.about, { how: "phone", request, ...(move.kind === "card" ? { button: move.button } : {}) });
       },
+      () => change,
     );
     return document().replies?.at(-1);
   };
-  return { file, document, show, send, moves };
+  return { file, document, show, renewal, send, moves };
 }
 
 type Desk = ReturnType<typeof desk>;
@@ -248,7 +262,7 @@ const ASKED: Record<string, (at: Desk) => void> = {
     const covered = document().open!.id;
     show(card("made-up: note", "The commander wants to use a tool of a plugin.", [ALWAYS, YES, NO]), below);
     const { id } = document().open!;
-    const refused: Record<Why, Parameters<typeof send>> = {
+    const refused: Record<Exclude<Why, "open" | "none">, Parameters<typeof send>> = {
       file: ["", (path) => symlinkSync("made-up", path)],
       large: [" ".repeat(64 * 1024 + 1)],
       schema: [request({ schema: "dogr-pi-commander.reply/0", ask: id })],
@@ -263,6 +277,24 @@ const ASKED: Record<string, (at: Desk) => void> = {
     };
     for (const [why, sent] of Object.entries(refused)) assert.equal((send(...sent) as { why?: Why }).why, why);
   },
+  "nothing, with the version": ({ show }) => show(),
+  "a newer version is installed": ({ renewal }) => renewal({ step: "offered" }),
+  "a newer version is being installed": ({ renewal }) => renewal({ step: "installing" }),
+  "a newer version is tried out": ({ renewal }) => renewal({ step: "trying" }),
+  "the restart waits for the commander": ({ renewal }) => renewal({ step: "waiting" }),
+  "a newer version does not start": ({ renewal }) => renewal({ step: "offered", failed: "check" }),
+  "the change to a newer version failed": ({ renewal }) => renewal({ step: "offered", failed: "restart" }),
+  "what became of requests to restart": ({ show, renewal, send }) => {
+    const restart = () => send(JSON.stringify(reply.samples.restart));
+    restart();
+    renewal({ step: "offered" });
+    show(push());
+    restart();
+    show();
+    restart();
+    // Under way already.
+    restart();
+  },
 };
 
 test("ask.json: every question, its end and the receipts are written as in the samples", (t) => {
@@ -275,6 +307,10 @@ test("ask.json: every question, its end and the receipts are written as in the s
     const ids = idsOf(actual, sample);
     assert.equal(new Set(ids.values()).size, ids.size, `${name}: two ids of dgrm are one in the sample`);
     same("ask", name, withIds(actual, ids), sample);
+    // Nothing else may have come to an outgrown one.
+    const { version, ...others } = withIds(actual, ids);
+    assert.equal(version, RUNS);
+    if (!("version" in sample)) assert.deepEqual(others, sample, name);
   }
 });
 
@@ -284,6 +320,7 @@ const ANSWERED: Record<string, [string, Move]> = {
   answers: ["form", { kind: "form", answers: [{ chosen: ["CSV"] }, { chosen: ["Date", "Note"], own: "The name of who wrote it" }] }],
   "own words, and a question left open": ["form", { kind: "form", answers: [{ chosen: [], own: "Both, in two files" }, { chosen: [] }] }],
   "more time": ["form", { kind: "touch" }],
+  restart: ["a newer version is installed", { kind: "renew" }],
 };
 
 test("reply: the answers from the phone in the samples are read and carried out", (t) => {
@@ -295,7 +332,7 @@ test("reply: the answers from the phone in the samples are read and carried out"
     ASKED[question]!({ document, send, moves, ...at });
     // The sample names the question as the sample of `ask.json` does; here it has a random id.
     const ids = new Map([...idsOf(document(), ask.samples[question])].map(([random, id]) => [id, random]));
-    assert.ok(ids.has(sample.ask), `${name} answers the question "${question}"`);
+    assert.ok("renew" in sample || ids.has(sample.ask), `${name} answers the question "${question}"`);
     assert.equal(send(JSON.stringify(withIds(sample, ids)))?.outcome, "taken", name);
     assert.deepEqual(moves, [move], name);
   }

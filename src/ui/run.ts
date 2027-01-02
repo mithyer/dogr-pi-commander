@@ -7,7 +7,7 @@ import { type Terminal, formatProgramResume, formatProgramResumeClear, takeProgr
 import { findBridge } from "../antigravity.ts";
 import { conversationsOf, folderOf } from "../conversation.ts";
 import { BRING_BACK, NEWEST_PI, STOP_ALL, STOP_RUN } from "../launch.ts";
-import { AskFile, type Move } from "../phone.ts";
+import { AskFile, type Change, type Move, type OpenRenewal } from "../phone.ts";
 import { installedPlugins, pluginsFor } from "../plugins.ts";
 import { answersText } from "../questions.ts";
 import { crashed } from "../resume.ts";
@@ -175,7 +175,7 @@ export function runUi(
       writing = true;
       queueMicrotask(() => {
         writing = false;
-        askFile.show(screen.asks);
+        askFile.show(screen.asks, change().renewal);
       });
     };
     const environment = { ...process.env, ...env };
@@ -310,6 +310,26 @@ export function runUi(
     let asked = false;
     /** How far the change to a newer version is. */
     let renewal: Renewal | undefined;
+    /** Whether that change was asked for from the phone. */
+    let fromPhone = false;
+    /** The installed version when it was newer than this one at the last look. */
+    let installed: string | undefined;
+    /** Which change to a version went wrong the last time, and how. */
+    let failed: { version: string; how: OpenRenewal["failed"] } | undefined;
+    /** Looks which newer version is installed. It only reads a file. */
+    const newer = () => (installed = resume?.newer());
+    /**
+     * What the phone is told about a newer version. One that is only published is no matter for it, and neither is a restart for the plugins.
+     */
+    // TEST:ui.test.ts[renew]
+    const change = (): Change => {
+      if (renewal && renewal.step !== "offered") {
+        const { version, step } = renewal;
+        return { underWay: true, ...(version === VERSION ? {} : { renewal: { version, step } }) };
+      }
+      if (!installed) return {};
+      return { renewal: { version: installed, step: "offered", ...(failed?.version === installed ? { failed: failed.how } : {}) } };
+    };
     const showRenewal = (next?: Renewal) => {
       renewal = next;
       screen.renewal = next;
@@ -322,7 +342,7 @@ export function runUi(
     /** Looks whether a newer version was installed or is published. While the user waits for one, that one stays named. */
     const look = () => {
       if (closed || (renewal && renewal.step !== "offered")) return;
-      const installed = resume?.newer();
+      newer();
       const away = published !== undefined && isNewer(published, installed ?? VERSION);
       const version = away ? published : installed;
       if (version === renewal?.version && away === (renewal?.away === true)) return;
@@ -340,18 +360,21 @@ export function runUi(
     };
     /** Gives the place to the newer version as soon as nothing is under way. */
     const renewWhenIdle = () => {
+      // Whoever is at the phone may be filling in a form by now, which would be lost. At the computer one sees it and decides oneself.
+      if (fromPhone && screen.asks.length) return;
       if (renewal?.step !== "waiting" || talk.busy || talk.shortening || asked || talk.questions.some(({ beside }) => beside === undefined) || ending) return;
       try {
         resume!.renew(screen.draft);
       } catch (error) {
         talk.note(`dgrm could not restart: ${clean((error as Error).message)}`, "error");
+        failed = { version: renewal.version, how: "restart" };
         return showRenewal({ ...renewal, step: "offered" });
       }
       // The terminal keeps its command: should the change fail, a restart of the terminal still brings the commander back.
       quit();
     };
-    /** Changes to the version that is offered, or takes that back while it waits. */
-    const renew = async () => {
+    /** Changes to the version that is offered, or takes that back while it waits. `phone` tells that it was asked for there. */
+    const renew = async (phone = false) => {
       if (!renewal || renewal.step === "trying" || renewal.step === "installing") return;
       let { version } = renewal;
       if (renewal.step === "waiting") {
@@ -359,22 +382,27 @@ export function runUi(
         showRenewal(version === VERSION ? undefined : { version, step: "offered" });
         return look();
       }
+      fromPhone = phone;
       if (renewal.away) {
         showRenewal({ version, step: "installing", away: true });
         const failure = await resume!.install();
         if (ending || closed) return;
         // An even newer one can have come out since it was offered.
-        const installed = resume!.newer();
+        newer();
         if (failure || !installed) {
           talk.note(`dgrm ${version} was not installed, so ${VERSION} goes on here. ${clean(failure ?? "")}`.trim(), "error");
           return showRenewal({ version, step: "offered", away: true });
         }
         version = installed;
       }
+      failed = undefined;
       showRenewal({ version, step: "trying" });
       const problem = await resume!.tryNewer();
       if (ending || closed) return;
-      if (problem) talk.note(`dgrm ${version} does not start, so ${VERSION} goes on here. ${clean(problem)}`, "error");
+      if (problem) {
+        talk.note(`dgrm ${version} does not start, so ${VERSION} goes on here. ${clean(problem)}`, "error");
+        failed = { version, how: "check" };
+      }
       showRenewal({ version, step: problem ? "offered" : "waiting" });
       renewWhenIdle();
     };
@@ -413,10 +441,21 @@ export function runUi(
       // It may have been the answer that the terminal was told about.
       tellStatus();
     };
-    /** Does what a phone wants with the question on top, as if it was done here. */
-    // TEST:ui.test.ts[reply]
+    /** Starts the installed version as the button here does. One that is only published was not asked for. */
+    const renewInstalled = (version: string, phone = false) => {
+      showRenewal({ version, step: "offered" });
+      void renew(phone);
+    };
+    /** Does what a phone wants with the question on top, as if it was done here, or the restart it asks for. */
+    // TEST:ui.test.ts[reply, renew]
     const actFor = (move: Move, request: string) => {
       if (move.kind === "touch") return screen.touch();
+      if (move.kind === "renew") {
+        // Under way already: asking once more would take it back.
+        if (change().underWay || !installed) return;
+        talk.note("Restart asked from the phone", "info");
+        return renewInstalled(installed, true);
+      }
       screen.restKeys();
       if (move.kind === "card") {
         const top = screen.asks[0]?.about;
@@ -430,7 +469,8 @@ export function runUi(
     };
     /** Looks for answers from the phone. */
     const takeReplies = () => {
-      if (!ending) askFile?.look(() => screen.asks, actFor);
+      // Only asked for when there is a request, so what is installed is looked at right then.
+      if (!ending) askFile?.look(() => screen.asks, actFor, () => (newer(), change()));
     };
     /** Moves the commander to a model. */
     const use = (choice: Choice, quiet = false) => {
@@ -442,16 +482,17 @@ export function runUi(
     const screen: Screen = new Screen(
       talk,
       {
-        renew,
+        renew: () => void renew(),
         returned: () => void setTimeout(lookEverywhere, LOOK_DELAY).unref(),
         // TEST:ui.test.ts[plugins]
         reload: () => {
           if (renewal && renewal.step !== "offered") return;
           // Whatever is installed is what starts next, so a newer version is tried out first here, too. One that is only published was
           // not asked for with this button.
-          const installed = resume?.newer();
-          showRenewal(installed ? { version: installed, step: "offered" } : { version: VERSION, step: "waiting" });
-          if (installed) return void renew();
+          newer();
+          if (installed) return renewInstalled(installed);
+          fromPhone = false;
+          showRenewal({ version: VERSION, step: "waiting" });
           renewWhenIdle();
         },
         say: (text, own) => say(text, own),
@@ -649,10 +690,16 @@ export function runUi(
         // The folder cannot be read. The commander needs it, too, and says so.
       }
     };
-    /** Tidies up what was sent although nothing waits, and writes the question once more when that did not work. */
+    /**
+     * Tidies up what was sent although nothing waits, writes the question once more when that did not work, and tells the phone of a version
+     * that was installed meanwhile. The line in this window waits until the user comes back (owner's decision of 2026-12-27).
+     */
     const lookAfterPhone = () => {
+      newer();
       takeReplies();
       writeAsks();
+      // What a restart from the phone waited for can go without another record of pi.
+      renewWhenIdle();
     };
     const timers = [
       setInterval(readAgents, READ_EVERY),

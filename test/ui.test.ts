@@ -620,7 +620,7 @@ const ends = (phone: () => AskDocument) => phone().closed.map(({ how, button }) 
 test("phone: the form is written with everything in it, also while it is aside or covered", async (t) => {
   const { terminal, told, write, phone, tasks } = open(t);
   await until(() => told().length > 1, "pi listens");
-  assert.deepEqual(phone(), { schema: "dogr-pi-commander.ask/1", token: "made-up-token", closed: [] });
+  assert.deepEqual(phone(), { schema: "dogr-pi-commander.ask/1", token: "made-up-token", version: VERSION, closed: [] });
   write("ask me");
   await until(() => phone().open !== undefined, "the form is written");
   const form = phone().open as any;
@@ -768,7 +768,7 @@ test("phone: a folder that takes no file disturbs nothing, and is tried again", 
 
 /** Sends requests as Collie does for a phone, and tells what became of each. */
 function phoneOf({ tasks, phone }: { tasks: string; phone: () => AskDocument }) {
-  return async (wish: object, ask = phone().open!.id): Promise<string> => {
+  return async (wish: object, ask = phone().open?.id): Promise<string> => {
     const request = randomUUID();
     const file = join(tasks, "replies", request);
     writeFileSync(`${file}.tmp`, JSON.stringify({ schema: "dogr-pi-commander.reply/1", at: Date.now(), token: phone().token, ask, ...wish }));
@@ -1248,13 +1248,13 @@ test("window: a newer version takes over when the work is done, unless the user 
 
 test("window: a newer version is looked for at the start and when the user comes back, and installed only with the button", async (t) => {
   t.mock.timers.enable({ apis: ["Date"], now: Date.now() });
-  const count = { newer: 0, published: 0, install: 0 };
+  const count = { published: 0, install: 0 };
   let installed: string | undefined;
   let out: string | undefined;
   const drafts: string[] = [];
-  const { terminal, ended } = open(t, {
+  const { terminal, ended, phone } = open(t, {
     ...ALONE,
-    newer: () => (count.newer++, installed),
+    newer: () => installed,
     published: async () => (count.published++, out),
     install: async () => {
       if (!count.install++) return "No made-up network.";
@@ -1271,17 +1271,18 @@ test("window: a newer version is looked for at the start and when the user comes
   };
   await sleep(800);
   assert.equal(count.published, 1);
-  let looks = count.newer;
-  assert.ok(looks > 0);
+  installed = "97.0.0";
   await pressAfter(4_000);
-  assert.equal(count.newer, looks, "the user was not away");
+  assert.ok(!terminal.text.includes("is installed."), "the user was not away");
   await pressAfter(5_000);
-  assert.ok(count.newer > looks, "this computer is looked at each time");
+  assert.ok(terminal.text.includes("Update dgrm 97.0.0 is installed."), "this computer is looked at each time");
   assert.equal(count.published, 1, "the network is not asked again so soon");
-  looks = count.newer;
+  installed = "98.0.0";
   t.mock.timers.tick(600_000);
-  await sleep(800);
-  assert.deepEqual([count.newer, count.published], [looks, 1], "nothing happens while nobody is there");
+  // The phone is told by a timer, the window and the network wait for the user.
+  await until(() => phone().renewal?.version === "98.0.0", "the phone knows");
+  assert.ok(!terminal.text.includes("98.0.0"), "nothing moves here while nobody is there");
+  assert.equal(count.published, 1);
 
   out = "99.0.0";
   await pressAfter(0);
@@ -1289,6 +1290,7 @@ test("window: a newer version is looked for at the start and when the user comes
   assert.ok(terminal.text.includes("Update dgrm 99.0.0 is out."));
   assert.ok(terminal.text.includes("[ Update and restart (Ctrl+R) ]"));
   assert.equal(count.install, 0);
+  assert.deepEqual(phone().renewal, { version: "98.0.0", step: "offered" }, "only what is installed is for the phone");
   terminal.press("\x12");
   await until(() => terminal.text.includes("dgrm 99.0.0 was not installed, so"), "a failure is told");
   assert.match(terminal.text, /No made-up network\./);
@@ -1298,11 +1300,98 @@ test("window: a newer version is looked for at the start and when the user comes
   assert.deepEqual([count.install, drafts], [2, [""]]);
 });
 
+test("renew: asked from the phone, the restart is tried, waits for the work, and a second wish does not take it back", async (t) => {
+  const drafts: string[] = [];
+  let installed: string | undefined;
+  let problem: string | undefined = "It is made up, in /made-up/place.";
+  let refused = true;
+  let tried = () => {};
+  const rig = open(t, {
+    ...ALONE,
+    newer: () => installed,
+    tryNewer: () => new Promise((resolve) => (tried = () => resolve(problem))),
+    renew: (draft) => {
+      if (refused) throw new Error("No room in /made-up/place.");
+      drafts.push(draft);
+    },
+  });
+  const { terminal, ended, write, told, phone, tasks } = rig;
+  const reply = phoneOf(rig);
+  const renew = () => reply({ renew: "99.0.0" }, undefined);
+  await until(() => told().length > 1, "pi listens");
+  assert.equal("renewal" in phone(), false);
+  assert.equal(await renew(), "none");
+  installed = "99.0.0";
+  await until(() => phone().renewal !== undefined, "the phone is told without a key");
+  assert.deepEqual(phone().renewal, { version: "99.0.0", step: "offered" });
+
+  assert.equal(await renew(), "taken");
+  await until(() => terminal.text.includes("Restart asked from the phone"), "the conversation says so");
+  assert.deepEqual(phone().renewal, { version: "99.0.0", step: "trying" });
+  tried();
+  await until(() => phone().renewal?.step === "offered", "it does not start");
+  assert.deepEqual(phone().renewal, { version: "99.0.0", step: "offered", failed: "check" });
+  await until(() => terminal.text.includes("It is made up"), "the reason is here");
+
+  problem = undefined;
+  assert.equal(await renew(), "taken");
+  tried();
+  await until(() => phone().renewal?.step === "offered", "the change fails");
+  assert.deepEqual(phone().renewal, { version: "99.0.0", step: "offered", failed: "restart" });
+  assert.doesNotMatch(readFileSync(join(tasks, "ask.json"), "utf8"), /place/, "the reason can hold paths, so it stays here");
+
+  refused = false;
+  write("work");
+  await until(() => terminal.text.includes("Stop (Esc)"), "the commander works");
+  assert.equal(await renew(), "taken");
+  tried();
+  await until(() => phone().renewal?.step === "waiting", "it waits");
+  assert.deepEqual(phone().renewal, { version: "99.0.0", step: "waiting" });
+  assert.equal(await renew(), "taken");
+  assert.equal(phone().renewal?.step, "waiting", "it is not taken back");
+  assert.deepEqual(drafts, []);
+  write("finish");
+  for (const key of "half") terminal.press(key);
+  assert.equal(await ended, 0);
+  assert.deepEqual(drafts, ["half"]);
+  assert.equal(existsSync(join(tasks, "ask.json")), false);
+});
+
+test("renew: from the phone it is refused while a form is open, and waits for one that came meanwhile", async (t) => {
+  let renewed = 0;
+  let tried = () => {};
+  const rig = open(t, { ...ALONE, newer: () => "99.0.0", tryNewer: () => new Promise((resolve) => (tried = () => resolve(undefined))), renew: () => void renewed++ });
+  const { ended, write, told, phone } = rig;
+  const reply = phoneOf(rig);
+  const renew = () => reply({ renew: "99.0.0", ask: undefined });
+  await until(() => told().length > 1, "pi listens");
+  write("ask me");
+  await until(() => phone().open !== undefined, "the form is open");
+  assert.equal(await renew(), "open");
+  assert.equal(phone().renewal?.step, "offered");
+  assert.equal(await reply(answerWith(phone, { chosen: [0] })), "taken");
+  await until(() => phone().open === undefined, "it is answered");
+
+  assert.equal(await renew(), "taken");
+  await sleep(600);
+  write("ask me");
+  await until(() => phone().open !== undefined, "another form came");
+  tried();
+  await until(() => phone().renewal?.step === "waiting", "it waits");
+  await sleep(600);
+  assert.equal(renewed, 0, "what is filled in on the phone is not lost");
+  const request = answerWith(phone, { chosen: [0] });
+  // The window closes right after it, so the receipt may be gone already.
+  void reply(request).catch(() => {});
+  assert.equal(await ended, 0);
+  assert.equal(renewed, 1);
+});
+
 test("window: the commander starts again for its plugins, once its work is done", async (t) => {
   const drafts: string[] = [];
   // A published version is not installed by the way: the button of the plugins does not say so.
   const more = { published: async () => "99.0.0", install: () => assert.fail("nobody asked for it") };
-  const { terminal, ended, write, told, settings } = open(t, { ...ALONE, ...more, renew: (draft) => drafts.push(draft) }, undefined, ["npm:made-up"]);
+  const { terminal, ended, write, told, settings, phone } = open(t, { ...ALONE, ...more, renew: (draft) => drafts.push(draft) }, undefined, ["npm:made-up"]);
   await until(() => told().length > 1, "pi listens");
   write("work");
   await until(() => terminal.text.includes("Stop (Esc)"), "the commander works");
@@ -1315,6 +1404,7 @@ test("window: the commander starts again for its plugins, once its work is done"
   assert.deepEqual(readSettings(settings).plugins, { "npm:made-up": { commander: true } });
   for (const key of ["\x1b[A", "\r"]) terminal.press(key);
   await until(() => terminal.text.includes("The commander starts again to change its plugins."), "it waits for the work");
+  assert.equal("renewal" in phone(), false, "the version stays the same, so that is nothing for the phone");
   assert.deepEqual(drafts, []);
   // Taken back, no installed version is offered: there is none.
   terminal.written = "";

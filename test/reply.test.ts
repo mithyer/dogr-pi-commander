@@ -44,6 +44,14 @@ test("content: a button, the answers of a form, or the time", () => {
   assert.deepEqual(parse({ ...good, touch: true }), { ...rest, wish: { touch: true } });
 });
 
+test("content: the wish for a restart is about no question", () => {
+  const { schema, ask, ...rest } = good;
+  const wish = { ...rest, schema, renew: "99.0.0" };
+  assert.deepEqual(parse(wish), { ...rest, renew: "99.0.0" });
+  const wrong = [{ ask }, { button: 0 }, { touch: true }, { more: 1 }, { at: "1" }, { token: 1 }, ...[true, null, 1, "", "newest", "v99.0.0", ["99.0.0"]].map((renew) => ({ renew }))];
+  for (const each of wrong) assert.equal(parse({ ...wish, ...each }), "invalid", JSON.stringify(each));
+});
+
 test("content: whatever is not exactly right is refused", () => {
   const answer = { question: "a", chosen: [0] };
   const { at: _at, ...timeless } = good;

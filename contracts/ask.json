@@ -1,5 +1,5 @@
 {
-  "about": "The question that is open in the window of a commander. Each sample is the whole file, which lies in the folder that the claim names, with the token of that claim. The ids are random UUIDs. In `closed` and `replies` the newest is the last.",
+  "about": "The question that is open in the window of a commander. Each sample is the whole file, which lies in the folder that the claim names, with the token of that claim. `version` is the dgrm that runs, and is always there since 0.9.63; `renewal` is a newer one that is installed, or the change to it. The ids are random UUIDs. In `closed` and `replies` the newest is the last.",
   "file": "ask.json",
   "samples": {
     "nothing": {
@@ -203,6 +203,67 @@
         { "request": "00000000-0000-4000-9000-000000000010", "outcome": "refused", "why": "unknown" },
         { "request": "00000000-0000-4000-9000-000000000011", "outcome": "refused", "why": "computer" },
         { "request": "00000000-0000-4000-9000-000000000012", "outcome": "refused", "why": "unfit" }
+      ]
+    },
+    "nothing, with the version": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "version": "0.9.63",
+      "closed": []
+    },
+    "a newer version is installed": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "version": "0.9.63",
+      "renewal": { "version": "0.9.64", "step": "offered" },
+      "closed": []
+    },
+    "a newer version is being installed": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "version": "0.9.63",
+      "renewal": { "version": "0.9.64", "step": "installing" },
+      "closed": []
+    },
+    "a newer version is tried out": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "version": "0.9.63",
+      "renewal": { "version": "0.9.64", "step": "trying" },
+      "closed": []
+    },
+    "the restart waits for the commander": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "version": "0.9.63",
+      "renewal": { "version": "0.9.64", "step": "waiting" },
+      "closed": []
+    },
+    "a newer version does not start": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "version": "0.9.63",
+      "renewal": { "version": "0.9.64", "step": "offered", "failed": "check" },
+      "closed": []
+    },
+    "the change to a newer version failed": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "version": "0.9.63",
+      "renewal": { "version": "0.9.64", "step": "offered", "failed": "restart" },
+      "closed": []
+    },
+    "what became of requests to restart": {
+      "schema": "dogr-pi-commander.ask/1",
+      "token": "00000000-0000-4000-8000-000000000001",
+      "version": "0.9.63",
+      "renewal": { "version": "0.9.64", "step": "trying" },
+      "closed": [{ "id": "00000000-0000-4000-a000-000000000013", "how": "gone" }],
+      "replies": [
+        { "request": "00000000-0000-4000-9000-000000000001", "outcome": "refused", "why": "none" },
+        { "request": "00000000-0000-4000-9000-000000000002", "outcome": "refused", "why": "open" },
+        { "request": "00000000-0000-4000-9000-000000000003", "outcome": "taken" },
+        { "request": "00000000-0000-4000-9000-000000000004", "outcome": "taken" }
       ]
     }
   }

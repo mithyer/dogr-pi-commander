@@ -9,6 +9,7 @@ import type { Answer, Asked, Option } from "./questions.ts";
 import { type Filled, MOST_OWN, Replies, type Reply, type Why, ownWords } from "./reply.ts";
 import { replaceFile } from "./tasks.ts";
 import { NO, NOT_READ, VERBS, YES, changeButtons } from "./unattended.ts";
+import { VERSION } from "./version.ts";
 
 /** Marks the file as ours and names its form. */
 const SCHEMA = "dogr-pi-commander.ask/1";
@@ -77,11 +78,32 @@ type Open =
   | { id: string; kind: "local" }
   | { id: string; kind: "form"; aside: boolean; answersAt?: number; questions: OpenQuestion[] };
 
+/** A newer version that is installed, or the change to one that is under way, as it stands in the file. */
+export interface OpenRenewal {
+  version: string;
+  /** The phone may ask for the restart, or how far it is: being installed, tried out, or waiting until the commander may stop. */
+  step: "offered" | "installing" | "trying" | "waiting";
+  /** What went wrong the last time with this version: it does not start, or the change to it failed. Why stays at the computer. */
+  failed?: "check" | "restart";
+}
+
+/** How it stands with a restart. */
+export interface Change {
+  /** What the phone is told of it. */
+  renewal?: OpenRenewal;
+  /** Whether a restart is under way, also one that the phone is not told of because the version stays the same. */
+  underWay?: boolean;
+}
+
 /** The whole file. */
 export interface AskDocument {
   schema: string;
   /** The token of the claim. With another one than that the file was left behind by an earlier commander. */
   token: string;
+  /** The version of dgrm that runs. Up to 0.9.62 it was missing. */
+  version: string;
+  /** Missing when no newer version is installed and no change to one is under way. */
+  renewal?: OpenRenewal;
   /** What the user at the computer would answer now, if anything waits. */
   open?: Open;
   /** What was open before, the newest last. */
@@ -93,8 +115,8 @@ export interface AskDocument {
 /** What became of a request. */
 export type Result = { request: string; outcome: "taken" } | { request: string; outcome: "refused"; why: Why };
 
-/** What a request does to the question on top, after everything about it was found right. */
-export type Move = { kind: "card"; button: number } | { kind: "form"; answers: Answer[] } | { kind: "touch" };
+/** What a request does to the question on top, or that it restarts the commander, after everything about it was found right. */
+export type Move = { kind: "card"; button: number } | { kind: "form"; answers: Answer[] } | { kind: "touch" } | { kind: "renew" };
 
 /**
  * Checks the answers to a form against its questions. Each has to be there once; one that is left open has nothing chosen.
@@ -169,6 +191,10 @@ function isSame(one: object, other: object): boolean {
 export class AskFile {
   readonly #file: string;
   readonly #token: string;
+  /** The version that runs. */
+  readonly #version: string;
+  /** Whether the file tells of a newer version. */
+  #offers = false;
   /** What was open in the file and is not over yet, and how it ended when it is about to leave the window. Other than the newest these are
    * covered at the moment. */
   #issued: { id: string; about: object; end?: End }[] = [];
@@ -194,10 +220,12 @@ export class AskFile {
    * @param token - the token of the claim
    * @param now - the clock that the times in the requests are compared with; only tests give another
    * @param steady - the clock that nobody can set; only tests give another
+   * @param version - the version that runs; only tests give another
    */
-  constructor(folder: string, token: string, now = Date.now, steady = () => performance.now()) {
+  constructor(folder: string, token: string, now = Date.now, steady = () => performance.now(), version = VERSION) {
     this.#file = join(folder, ASK_FILE);
     this.#token = token;
+    this.#version = version;
     this.#steady = steady;
     this.#inbox = new Replies(folder, now);
     this.#clear();
@@ -220,9 +248,11 @@ export class AskFile {
    * Writes what is open now, when that is something else than before.
    *
    * @param asks - everything that waits for the user, first what they would answer now, then what that covers
+   * @param renewal - the newer version that is installed, or the change that is under way, if there is one
    */
-  show(asks: Ask[]): void {
+  show(asks: Ask[], renewal?: OpenRenewal): void {
     if (this.#over) return;
+    this.#offers = renewal !== undefined;
     for (const { id, about, end } of this.#issued.filter((one) => !asks.some((ask) => isSame(ask.about, one.about)))) {
       const replaced = Array.isArray(about) && asks.some(({ kind }) => kind === "form");
       this.#closed.push({ id, ...(end ?? { how: replaced ? "replaced" : "gone" }) });
@@ -231,7 +261,13 @@ export class AskFile {
     }
     this.#closed = this.#closed.slice(-KEPT);
     const [top] = asks;
-    const value: AskDocument = { schema: SCHEMA, token: this.#token, ...(top ? { open: this.#open(top) } : {}), closed: this.#closed, ...(this.#results.length ? { replies: this.#results } : {}) };
+    const value: AskDocument = {
+      ...{ schema: SCHEMA, token: this.#token, version: this.#version },
+      ...(renewal ? { renewal } : {}),
+      ...(top ? { open: this.#open(top) } : {}),
+      closed: this.#closed,
+      ...(this.#results.length ? { replies: this.#results } : {}),
+    };
     const text = JSON.stringify(value);
     if (text === this.#written) return;
     try {
@@ -243,9 +279,9 @@ export class AskFile {
     }
   }
 
-  /** Whether an answer can come at any moment. Otherwise a rare look is enough, which only tidies up. */
+  /** Whether an answer or the wish for a restart can come at any moment. Otherwise a rare look is enough, which only tidies up. */
   get awaits(): boolean {
-    return !this.#over && (this.#issued.length > 0 || this.#steady() - this.#lastEnd < LATE);
+    return !this.#over && (this.#offers || this.#issued.length > 0 || this.#steady() - this.#lastEnd < LATE);
   }
 
   /**
@@ -253,26 +289,35 @@ export class AskFile {
    * can change in between. What became of it is in the file together with the end of the question.
    *
    * @param asks - tells what waits for the user, as for {@link show}
-   * @param act - carries out an answer to what is on top. For an answer it has to call {@link ended} with the number of the request
+   * @param act - carries out an answer to what is on top, or the restart. For an answer it has to call {@link ended} with the number of the
+   *   request. A restart that is under way already has to stay as it is
+   * @param change - tells how it stands with a restart
    */
   // TEST:phone.test.ts[reply], ui.test.ts[reply]
-  look(asks: () => Ask[], act: (move: Move, request: string) => void): void {
+  look(asks: () => Ask[], act: (move: Move, request: string) => void, change: () => Change = () => ({})): void {
     if (this.#over) return;
     for (const { request, reply } of this.#inbox.take()) {
       // Sent once more, because the result did not arrive. It stands in the file.
       if (this.#results.some((one) => one.request === request)) continue;
-      this.show(asks());
-      const move = typeof reply === "string" ? reply : this.#judge(reply, asks()[0]);
+      this.show(asks(), change().renewal);
+      const move = typeof reply === "string" ? reply : this.#judge(reply, asks()[0], change());
       if (typeof move !== "string") act(move, request);
       const result: Result = typeof move === "string" ? { request, outcome: "refused", why: move } : { request, outcome: "taken" };
       this.#results = [...this.#results, result].slice(-KEPT_RESULTS);
-      this.show(asks());
+      this.show(asks(), change().renewal);
     }
   }
 
   /** Compares a request with what is on top. Gives what is to be done, or why it is refused. */
-  #judge({ token, ask, wish }: Reply, top: Ask | undefined): Move | Why {
-    if (token !== this.#token) return "token";
+  #judge(reply: Reply, top: Ask | undefined, { renewal, underWay }: Change): Move | Why {
+    if (reply.token !== this.#token) return "token";
+    if ("renew" in reply) {
+      // Which version was offered does not matter: what is installed by now is what starts.
+      if (underWay) return { kind: "renew" };
+      if (top) return "open";
+      return renewal ? { kind: "renew" } : "none";
+    }
+    const { ask, wish } = reply;
     if (!top || this.#idOf(top.about) !== ask) {
       if (this.#issued.some(({ id }) => id === ask)) return "covered";
       return this.#closed.some(({ id }) => id === ask) ? "closed" : "unknown";

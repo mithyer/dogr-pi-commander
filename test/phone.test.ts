@@ -6,11 +6,12 @@ import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { type TestContext, test } from "node:test";
 import { randomUUID } from "node:crypto";
-import { type Ask, type AskDocument, AskFile, type Move, askFolder, fromPhone } from "../src/phone.ts";
+import { type Ask, type AskDocument, AskFile, type Change, type Move, askFolder, fromPhone } from "../src/phone.ts";
 import { type Kind, QUESTIONS, type Subject, askChoice, askYesNo } from "../src/ask.ts";
 import { type Asked, answersText } from "../src/questions.ts";
 import { ALWAYS, NO, NOT_READ, SESSION, VERBS, YES, agreesAt, changeButtons } from "../src/unattended.ts";
 import { Talk } from "../src/ui/talk.ts";
+import { VERSION } from "../src/version.ts";
 
 /** A folder that is gone after the test. */
 function folderFor(t: TestContext): string {
@@ -162,7 +163,7 @@ test("folder: for this user alone, named without links, and no reason to stop wh
 test("file: a card, for this user alone, and nothing without a question", (t) => {
   const { file, asks, read } = made(t);
   asks.show([]);
-  assert.deepEqual(read(), { schema: "dogr-pi-commander.ask/1", token: "made-up-token", closed: [] });
+  assert.deepEqual(read(), { schema: "dogr-pi-commander.ask/1", token: "made-up-token", version: VERSION, closed: [] });
   asks.show([{ ...card("Push", [ALWAYS, YES, NO]), answersAt: 1_766_800_000_000, answersWith: 1 }]);
   const { open } = read();
   assert.match(open!.id, /^[0-9a-f-]{36}$/);
@@ -298,7 +299,7 @@ function answering(t: TestContext, ...first: Ask[]) {
   let steady = 0;
   const dir = folderFor(t);
   const asks = new AskFile(dir, "made-up-token", () => now, () => steady);
-  const state = { asks: first, did: [] as [Move, string][] };
+  const state = { asks: first, did: [] as [Move, string][], change: {} as Change };
   const read = (): AskDocument => JSON.parse(readFileSync(join(dir, "ask.json"), "utf8"));
   /** Puts a request there as Collie does. */
   const put = (wish: object, request: string = randomUUID()) => {
@@ -311,10 +312,12 @@ function answering(t: TestContext, ...first: Ask[]) {
       () => state.asks,
       (move, request) => {
         state.did.push([move, request]);
-        if (move.kind === "touch") return;
+        if (move.kind === "renew" && !state.change.underWay) state.change = { underWay: true, renewal: { version: "99.0.0", step: "trying" } };
+        if (move.kind === "touch" || move.kind === "renew") return;
         const [top] = state.asks.splice(0, 1);
         asks.ended(top!.about, { how: "phone", request, ...(move.kind === "card" ? { button: move.button } : {}) });
       },
+      () => state.change,
     );
   /** Puts a request there and tells what became of it. */
   const send = (wish: object, request?: string) => {
@@ -529,6 +532,48 @@ test("reply: results stay bounded, and what cannot be written down still counts 
   writeFileSync(join(dir, "replies", `${request}.json`), JSON.stringify({ schema: "dogr-pi-commander.reply/1", at: Date.now(), token: "made-up-token", ask: "x", button: 0 }));
   look();
   assert.equal(state.did.length, 1);
+});
+
+test("renew: a restart is taken while a newer version is offered and nothing is asked, and only begun once", (t) => {
+  const { asks, state, read, send } = answering(t);
+  /** A request without a question, as Collie sends it. */
+  const renew = (more: object = {}) => send({ ask: undefined, renew: "99.0.0", ...more });
+  assert.equal(renew(), "none");
+  const offered = { version: "99.0.0", step: "offered" } as const;
+  state.change = { renewal: offered };
+  assert.equal(renew({ token: "older" }), "token");
+  assert.deepEqual(read().renewal, offered);
+  // Whatever waits, also aside: what is filled in on another phone would be lost.
+  for (const ask of [card(), form([asked("One?")]), form([asked("One?")], true), { kind: "local" as const, about: {} }]) {
+    state.asks = [ask];
+    assert.equal(renew(), "open");
+  }
+  state.asks = [];
+  assert.equal(state.did.length, 0);
+  // Another one was installed since the phone looked: that one starts.
+  assert.equal(renew({ renew: "98.0.0" }), "taken");
+  assert.deepEqual(state.did.map(([move]) => move), [{ kind: "renew" }]);
+  assert.deepEqual(read().renewal, { version: "99.0.0", step: "trying" }, "the result and the step come together");
+  state.asks = [card()];
+  assert.equal(renew(), "taken", "it is under way, whatever is asked meanwhile");
+  // One for the plugins is not told of, but it is a restart.
+  state.change = { underWay: true };
+  assert.equal(renew(), "taken");
+  assert.equal(read().renewal, undefined);
+  asks.remove();
+});
+
+test("renew: a request is looked for often as long as a newer version is offered", (t) => {
+  const { asks } = made(t);
+  asks.show([]);
+  assert.equal(asks.awaits, false);
+  asks.show([], { version: "99.0.0", step: "offered" });
+  assert.equal(asks.awaits, true);
+  asks.show([]);
+  assert.equal(asks.awaits, false);
+  asks.show([], { version: "99.0.0", step: "offered" });
+  asks.remove();
+  assert.equal(asks.awaits, false);
 });
 
 test("file: a folder that is gone disturbs nobody", (t) => {
